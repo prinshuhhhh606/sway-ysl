@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /seller
+Disallow: /admin
+Disallow: /super-admin
+Disallow: /buyer
+Disallow: /profile
+Sitemap: /api/public/sitemap.xml

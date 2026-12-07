@@ -1,0 +1,497 @@
+import { Router } from 'express';
+import authRoutes from '../routes/auth.routes.js';
+import userRoutes from '../routes/user.routes.js';
+import superAdminRoutes from '../routes/superAdmin.routes.js';
+import sellerRoutes from '../routes/seller.routes.js';
+import listingRoutes from '../routes/listing.routes.js';
+import categoryRoutes from '../routes/category.routes.js';
+import messageRoutes from '../routes/message.routes.js';
+import orderRoutes from '../routes/order.routes.js';
+import paymentRoutes from '../routes/payment.routes.js';
+import promotionRoutes from '../routes/promotion.routes.js';
+import analyticsRoutes from '../routes/analytics.routes.js';
+import notificationRoutes from '../routes/notification.routes.js';
+import supportRoutes from '../routes/support.routes.js';
+import reviewRoutes from '../routes/review.routes.js';
+import adminRoutes from '../routes/admin.routes.js';
+import offerRoutes from '../routes/offer.routes.js';
+import leadRoutes from '../routes/lead.routes.js';
+import storeRoutes from '../routes/store.routes.js';
+import marketingRoutes from '../routes/marketing.routes.js';
+import aiRoutes from '../routes/ai.routes.js';
+import staffRoutes from '../routes/staff.routes.js';
+import savedSearchRoutes from '../routes/savedSearch.routes.js';
+import customerRoutes from '../routes/customer.routes.js';
+import publicRoutes from '../routes/public.routes.js';
+import { getFastCacheStats } from '../utils/fastCache.js';
+
+/**
+ * Unified catalog of all SWAYYSL backend API modules mounted under `/api`.
+ * Keeping all route registrations and sub-path summaries in one central file
+ * while preserving modular route handlers across `backend/src/routes/`.
+ */
+export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
+  {
+    prefix: '/health',
+    module: 'system',
+    description: 'Service health check & RAM cache telemetry',
+    endpoints: ['GET /api/health', 'GET /api/cache-stats'],
+  },
+  {
+    prefix: '/auth',
+    module: 'auth.routes.js',
+    router: authRoutes,
+    endpoints: [
+      'POST /api/auth/register',
+      'POST /api/auth/login',
+      'POST /api/auth/refresh',
+      'POST /api/auth/logout',
+      'GET /api/auth/me',
+      'POST /api/auth/forgot-password',
+      'POST /api/auth/reset-password',
+    ],
+  },
+  {
+    prefix: '/users',
+    module: 'user.routes.js',
+    router: userRoutes,
+    endpoints: [
+      'GET /api/users/profile',
+      'PUT /api/users/profile',
+      'GET /api/users/buyer-dashboard',
+      'GET /api/users/seller-dashboard',
+      'GET /api/users/admin-dashboard',
+    ],
+  },
+  {
+    prefix: '/super-admin',
+    module: 'superAdmin.routes.js',
+    router: superAdminRoutes,
+    endpoints: [
+      'GET /api/super-admin/overview',
+      'GET /api/super-admin/admins',
+      'POST /api/super-admin/admins',
+      'PATCH /api/super-admin/admins/:adminId/access',
+      'GET /api/super-admin/audit-logs',
+      'GET /api/super-admin/security-center',
+    ],
+  },
+  {
+    prefix: '/seller/staff',
+    module: 'staff.routes.js',
+    router: staffRoutes,
+    endpoints: [
+      'GET /api/seller/staff',
+      'POST /api/seller/staff/invite',
+      'POST /api/seller/staff/accept-invite',
+      'PATCH /api/seller/staff/:staffId/permissions',
+      'DELETE /api/seller/staff/:staffId',
+      'GET /api/seller/staff/business/inventory',
+      'GET /api/seller/staff/business/export',
+    ],
+  },
+  {
+    prefix: '/seller',
+    module: 'seller.routes.js',
+    router: sellerRoutes,
+    endpoints: [
+      'GET /api/seller/providers',
+      'POST /api/seller/register',
+      'POST /api/seller/onboard',
+      'POST /api/seller/login',
+      'POST /api/seller/google-login',
+      'POST /api/seller/verify-email',
+      'POST /api/seller/resend-email-otp',
+      'POST /api/seller/forgot-password',
+      'POST /api/seller/reset-password',
+      'POST /api/seller/logout',
+      'GET /api/seller/profile',
+      'PUT /api/seller/profile',
+      'POST /api/seller/avatar',
+      'POST /api/seller/send-phone-otp',
+      'POST /api/seller/verify-phone',
+      'POST /api/seller/change-password',
+      'DELETE /api/seller/sessions/:sessionId',
+      'POST /api/seller/block-user/:userId',
+      'DELETE /api/seller/block-user/:userId',
+      'DELETE /api/seller/account',
+      'GET /api/seller/dashboard',
+      'GET /api/seller/security',
+      'POST /api/seller/2fa/setup',
+      'POST /api/seller/2fa/verify',
+      'POST /api/seller/2fa/disable',
+      'POST /api/seller/kyc-upload',
+      'GET /api/seller/kyc-document/:userId?',
+      'POST /api/seller/appeal',
+      'POST /api/seller/fraud-report',
+      'PUT /api/seller/notification-preferences',
+      'GET /api/seller/store',
+      'PUT /api/seller/store',
+      'POST /api/seller/store/upload',
+      'GET /api/seller/store/analytics',
+    ],
+  },
+  {
+    prefix: '/listings',
+    module: 'listing.routes.js',
+    router: listingRoutes,
+    endpoints: [
+      'GET /api/listings/public',
+      'POST /api/listings/voice-parse',
+      'GET /api/listings/discover',
+      'GET /api/listings/compare',
+      'GET /api/listings/:id/similar',
+      'POST /api/listings/:id/track',
+      'POST /api/listings/:id/report',
+      'GET /api/listings/my-listings',
+      'GET /api/listings/export',
+      'GET /api/listings/duplicates',
+      'GET /api/listings/templates',
+      'POST /api/listings/templates',
+      'DELETE /api/listings/templates/:templateId',
+      'POST /api/listings/bulk-import',
+      'PATCH /api/listings/bulk-update',
+      'POST /api/listings/auto-draft',
+      'PATCH /api/listings/:id/auto-draft',
+      'POST /api/listings/jobs/run-due',
+      'POST /api/listings/upload-media',
+      'POST /api/listings/upload-video',
+      'POST /api/listings',
+      'GET /api/listings/:id',
+      'PUT /api/listings/:id',
+      'DELETE /api/listings/:id',
+      'PATCH /api/listings/:id/status',
+      'POST /api/listings/:id/mark-sold',
+      'POST /api/listings/:id/duplicate',
+      'GET /api/listings/:id/versions',
+      'POST /api/listings/:id/versions/:versionId/restore',
+      'POST /api/listings/:id/favourite',
+      'POST /api/listings/:id/enquire',
+      'POST /api/listings/:id/order',
+    ],
+  },
+  {
+    prefix: '/categories',
+    module: 'category.routes.js',
+    router: categoryRoutes,
+    endpoints: ['GET /api/categories'],
+  },
+  {
+    prefix: '/messages',
+    module: 'message.routes.js',
+    router: messageRoutes,
+    endpoints: [
+      'GET /api/messages/conversations',
+      'GET /api/messages/quick-replies',
+      'PUT /api/messages/quick-replies',
+      'POST /api/messages/upload-image',
+      'POST /api/messages/upload-voice',
+      'POST /api/messages/upload-document',
+      'POST /api/messages',
+      'GET /api/messages/:conversationId',
+      'PATCH /api/messages/:id/read',
+      'PATCH /api/messages/:id/pin',
+      'POST /api/messages/:id/translate',
+      'PATCH /api/messages/conversations/:conversationId/archive',
+      'POST /api/messages/conversations/:conversationId/block',
+      'POST /api/messages/conversations/:conversationId/report',
+    ],
+  },
+  {
+    prefix: '/orders',
+    module: 'order.routes.js',
+    router: orderRoutes,
+    endpoints: [
+      'GET /api/orders/seller',
+      'GET /api/orders/buyer',
+      'POST /api/orders/listing/:listingId',
+      'GET /api/orders/:id',
+      'GET /api/orders/:id/invoice',
+      'PATCH /api/orders/:id/status',
+      'POST /api/orders/:id/payment/initiate',
+      'POST /api/orders/:id/payment/verify',
+      'POST /api/orders/:id/return',
+      'POST /api/orders/:id/cancel',
+    ],
+  },
+  {
+    prefix: '/payments',
+    module: 'payment.routes.js',
+    router: paymentRoutes,
+    endpoints: [
+      'POST /api/payments/razorpay/webhook',
+      'GET /api/payments/seller',
+      'GET /api/payments/earnings',
+      'POST /api/payments/payout-request',
+    ],
+  },
+  {
+    prefix: '/promotions',
+    module: 'promotion.routes.js',
+    router: promotionRoutes,
+    endpoints: [
+      'GET /api/promotions/plans',
+      'GET /api/promotions/seller',
+      'POST /api/promotions/checkout',
+      'POST /api/promotions/verify',
+    ],
+  },
+  {
+    prefix: '/analytics',
+    module: 'analytics.routes.js',
+    router: analyticsRoutes,
+    endpoints: ['GET /api/analytics/seller', 'GET /api/analytics/seller/export'],
+  },
+  {
+    prefix: '/notifications',
+    module: 'notification.routes.js',
+    router: notificationRoutes,
+    endpoints: [
+      'GET /api/notifications',
+      'PATCH /api/notifications/:id/read',
+      'PATCH /api/notifications/read-all',
+      'DELETE /api/notifications/:id',
+      'DELETE /api/notifications',
+    ],
+  },
+  {
+    prefix: '/support',
+    module: 'support.routes.js',
+    router: supportRoutes,
+    endpoints: [
+      'GET /api/support/tickets',
+      'POST /api/support/tickets',
+      'GET /api/support/tickets/:id',
+      'POST /api/support/tickets/:id/reply',
+      'POST /api/support/upload-attachment',
+    ],
+  },
+  {
+    prefix: '/reviews',
+    module: 'review.routes.js',
+    router: reviewRoutes,
+    endpoints: [
+      'GET /api/reviews/my',
+      'GET /api/reviews/seller',
+      'GET /api/reviews/seller/:sellerId',
+      'POST /api/reviews',
+      'PATCH /api/reviews/:id',
+      'DELETE /api/reviews/:id',
+      'POST /api/reviews/:reviewId/respond',
+      'POST /api/reviews/:reviewId/report',
+    ],
+  },
+  {
+    prefix: '/admin',
+    module: 'admin.routes.js',
+    router: adminRoutes,
+    endpoints: [
+      'GET /api/admin/permissions',
+      'GET /api/admin/analytics/overview',
+      'GET /api/admin/analytics/export',
+      'GET /api/admin/customers',
+      'GET /api/admin/customers/:userId',
+      'PATCH /api/admin/customers/:userId',
+      'GET /api/admin/listings',
+      'PATCH /api/admin/listings/:id/moderate',
+      'PATCH /api/admin/listings/:id/feature',
+      'GET /api/admin/sellers',
+      'PATCH /api/admin/sellers/:userId/verify',
+      'PATCH /api/admin/sellers/:userId/suspend',
+      'PATCH /api/admin/stores/:userId/featured',
+      'GET /api/admin/categories',
+      'POST /api/admin/categories',
+      'PUT /api/admin/categories/:id',
+      'DELETE /api/admin/categories/:id',
+      'GET /api/admin/platform-config',
+      'PUT /api/admin/platform-config',
+      'GET /api/admin/finance',
+      'PATCH /api/admin/payouts/:transactionId',
+      'POST /api/admin/orders/:orderId/refund',
+      'GET /api/admin/monitoring',
+      'PATCH /api/admin/reviews/:id/moderate',
+      'POST /api/admin/notifications/broadcast',
+      'GET /api/admin/promotion-plans',
+      'PUT /api/admin/promotion-plans/:planKey',
+      'GET /api/admin/reports',
+      'PATCH /api/admin/reports/:id',
+      'PATCH /api/admin/disputes/:id',
+      'GET /api/admin/conversations/flagged',
+      'GET /api/admin/conversations/:id/messages',
+      'GET /api/admin/marketing-oversight',
+      'PATCH /api/admin/coupons/:id/toggle',
+      'PATCH /api/admin/promotions/:id/status',
+      'GET /api/admin/cms',
+      'PUT /api/admin/cms/:slug',
+      'GET /api/admin/system-settings',
+      'PUT /api/admin/system-settings',
+      'GET /api/admin/support-tickets',
+      'GET /api/admin/support-tickets/:id',
+      'POST /api/admin/support-tickets/:id/reply',
+      'PATCH /api/admin/support-tickets/:id',
+    ],
+  },
+  {
+    prefix: '/offers',
+    module: 'offer.routes.js',
+    router: offerRoutes,
+    endpoints: [
+      'POST /api/offers',
+      'GET /api/offers/seller',
+      'GET /api/offers/buyer',
+      'GET /api/offers/reservations/seller',
+      'POST /api/offers/listings/:listingId/reserve',
+      'PATCH /api/offers/reservations/:reservationId/release',
+      'GET /api/offers/:id',
+      'PATCH /api/offers/:id/accept',
+      'PATCH /api/offers/:id/reject',
+      'PATCH /api/offers/:id/counter',
+      'PATCH /api/offers/:id/withdraw',
+    ],
+  },
+  {
+    prefix: '/leads',
+    module: 'lead.routes.js',
+    router: leadRoutes,
+    endpoints: [
+      'GET /api/leads/seller',
+      'GET /api/leads/:leadId',
+      'PATCH /api/leads/:leadId',
+      'POST /api/leads/:leadId/notes',
+      'GET /api/leads/export',
+    ],
+  },
+  {
+    prefix: '/store',
+    module: 'store.routes.js',
+    router: storeRoutes,
+    endpoints: [
+      'GET /api/store/:username',
+      'POST /api/store/:username/follow',
+      'POST /api/store/:username/contact',
+      'POST /api/store/:username/report',
+    ],
+  },
+  {
+    prefix: '/marketing',
+    module: 'marketing.routes.js',
+    router: marketingRoutes,
+    endpoints: [
+      'GET /api/marketing/coupons',
+      'POST /api/marketing/coupons',
+      'PATCH /api/marketing/coupons/:id/toggle',
+      'DELETE /api/marketing/coupons/:id',
+      'POST /api/marketing/coupons/validate',
+      'GET /api/marketing/campaigns',
+      'POST /api/marketing/campaigns',
+      'PATCH /api/marketing/listings/:listingId/seo',
+    ],
+  },
+  {
+    prefix: '/ai',
+    module: 'ai.routes.js',
+    router: aiRoutes,
+    endpoints: [
+      'GET /api/ai/status',
+      'POST /api/ai/listing/create',
+      'POST /api/ai/listing/price-advice',
+      'POST /api/ai/listing/analyze-image',
+      'POST /api/ai/seller/performance-advice',
+      'POST /api/ai/chat/reply',
+    ],
+  },
+  {
+    prefix: '/saved-searches',
+    module: 'savedSearch.routes.js',
+    router: savedSearchRoutes,
+    endpoints: [
+      'GET /api/saved-searches',
+      'POST /api/saved-searches',
+      'PATCH /api/saved-searches/:id',
+      'DELETE /api/saved-searches/:id',
+    ],
+  },
+  {
+    prefix: '/customer',
+    module: 'customer.routes.js',
+    router: customerRoutes,
+    endpoints: [
+      'GET /api/customer/seller-status',
+      'GET /api/customer/wishlist',
+      'GET /api/customer/activity',
+      'GET /api/customer/blocked-users',
+      'POST /api/customer/avatar',
+      'POST /api/customer/addresses',
+      'PATCH /api/customer/addresses/:addressId',
+      'DELETE /api/customer/addresses/:addressId',
+      'GET /api/customer/price-alerts',
+      'POST /api/customer/price-alerts',
+      'PATCH /api/customer/price-alerts/:alertId',
+      'DELETE /api/customer/price-alerts/:alertId',
+      'PUT /api/customer/preferences',
+      'POST /api/customer/block/:targetUserId',
+      'DELETE /api/customer/block/:targetUserId',
+      'GET /api/customer/data-export',
+      'POST /api/customer/delete-request',
+      'GET /api/customer/reports',
+      'POST /api/customer/reports',
+      'GET /api/customer/disputes',
+      'POST /api/customer/disputes',
+      'GET /api/customer/disputes/:id',
+      'POST /api/customer/disputes/:id/reply',
+    ],
+  },
+  {
+    prefix: '/public',
+    module: 'public.routes.js',
+    router: publicRoutes,
+    endpoints: [
+      'GET /api/public/settings',
+      'GET /api/public/cms',
+      'GET /api/public/cms/:slug',
+      'POST /api/public/subscribe',
+    ],
+  },
+]);
+
+export function mountAllProjectApis(targetRouter = Router()) {
+  targetRouter.get('/health', (_req, res) => {
+    res.status(200).json({
+      success: true,
+      service: 'voicemarket-backend',
+      status: 'ok',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  targetRouter.get('/cache-stats', (_req, res) => {
+    res.status(200).json({
+      success: true,
+      cache: getFastCacheStats(),
+    });
+  });
+
+  targetRouter.get('/catalog', (_req, res) => {
+    res.status(200).json({
+      success: true,
+      totalModules: SWAYYSL_BACKEND_API_CATALOG.length,
+      totalEndpoints: SWAYYSL_BACKEND_API_CATALOG.reduce(
+        (acc, item) => acc + item.endpoints.length,
+        0
+      ),
+      modules: SWAYYSL_BACKEND_API_CATALOG.map(({ prefix, module, endpoints }) => ({
+        prefix: `/api${prefix}`,
+        module,
+        endpoints,
+      })),
+    });
+  });
+
+  for (const entry of SWAYYSL_BACKEND_API_CATALOG) {
+    if (entry.router) {
+      targetRouter.use(entry.prefix, entry.router);
+    }
+  }
+
+  return targetRouter;
+}

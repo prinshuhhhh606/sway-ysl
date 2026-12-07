@@ -1,0 +1,956 @@
+import { after, before, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import request from 'supertest';
+import mongoose from 'mongoose';
+import { io as ioClient } from 'socket.io-client';
+
+process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = 'test_jwt_secret_key_for_prod_readiness_verification';
+process.env.JWT_REFRESH_SECRET = 'test_refresh_secret_key_for_prod_readiness_verification';
+
+const { default: app } = await import('../src/app.js');
+const { initSocket } = await import('../src/socket/index.js');
+const { env } = await import('../src/config/env.js');
+const { resetSeedCache } = await import('../src/config/seedDefaults.js');
+const { User, USER_ROLES } = await import('../src/models/User.js');
+const { Seller } = await import('../src/models/Seller.js');
+const { Listing } = await import('../src/models/Listing.js');
+const { Offer } = await import('../src/models/Offer.js');
+const { Order } = await import('../src/models/Order.js');
+const { Transaction } = await import('../src/models/Transaction.js');
+const { ScheduledJob } = await import('../src/models/ScheduledJob.js');
+const { Notification } = await import('../src/models/Notification.js');
+const { AuditLog } = await import('../src/models/AuditLog.js');
+const { PriceAlert } = await import('../src/models/PriceAlert.js');
+const { runDueJobs } = await import('../src/services/jobQueue.service.js');
+const { recordAuditLog } = await import('../src/services/audit.service.js');
+
+const SYSTEM_MONGOD = 'C:\\Program Files\\MongoDB\\Server\\8.0\\bin\\mongod.exe';
+const TEST_PORT = 27103;
+let mongodProcess = null;
+let tempDbPath = null;
+let httpServer = null;
+let serverUrl = '';
+
+function startLocalMongod(dbPath, port) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(SYSTEM_MONGOD, [
+      '--dbpath',
+      dbPath,
+      '--port',
+      String(port),
+      '--bind_ip',
+      '127.0.0.1',
+      '--quiet',
+    ]);
+    const timer = setTimeout(() => reject(new Error('Timed out starting mongod')), 15000);
+    proc.stdout.on('data', (chunk) => {
+      if (chunk.toString().includes('Waiting for connections')) {
+        clearTimeout(timer);
+        resolve(proc);
+      }
+    });
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+before(async () => {
+  let uri = process.env.TEST_MONGO_URI;
+  if (!uri && fs.existsSync(SYSTEM_MONGOD)) {
+    tempDbPath = fs.mkdtempSync(path.join(os.tmpdir(), 'swayysl-prod-mongo-'));
+    mongodProcess = await startLocalMongod(tempDbPath, TEST_PORT);
+    uri = `mongodb://127.0.0.1:${TEST_PORT}/swayysl_prod_readiness_test`;
+  } else if (!uri) {
+    const { MongoMemoryServer } = await import('mongodb-memory-server');
+    const mem = await MongoMemoryServer.create();
+    mongodProcess = { kill: () => mem.stop() };
+    uri = mem.getUri();
+  }
+  await mongoose.connect(uri);
+  httpServer = http.createServer(app);
+  initSocket(httpServer);
+  await new Promise((resolve) => {
+    httpServer.listen(0, '127.0.0.1', () => {
+      const addr = httpServer.address();
+      serverUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  await new Promise((resolve) => {
+    if (httpServer) httpServer.close(() => resolve());
+    else resolve();
+  });
+  await mongoose.disconnect();
+  if (mongodProcess) {
+    if (typeof mongodProcess.once === 'function') {
+      await new Promise((resolve) => {
+        mongodProcess.once('exit', resolve);
+        mongodProcess.kill('SIGTERM');
+        setTimeout(resolve, 3000);
+      });
+    } else {
+      await mongodProcess.kill();
+    }
+  }
+  if (tempDbPath && fs.existsSync(tempDbPath)) {
+    try {
+      fs.rmSync(tempDbPath, { recursive: true, force: true });
+    } catch {
+      // Ignore Windows cleanup lock
+    }
+  }
+});
+
+beforeEach(async () => {
+  resetSeedCache();
+  await Promise.all(
+    Object.values(mongoose.connection.collections).map((c) => c.deleteMany({}))
+  );
+});
+
+async function registerCustomerUser({ name, email, phone, password = 'Password123' }) {
+  const res = await request(app).post('/api/auth/register').send({
+    name,
+    email,
+    phone,
+    password,
+    confirmPassword: password,
+  });
+  assert.equal(res.status, 201);
+  return {
+    token: res.body.data.accessToken,
+    user: res.body.data.user,
+  };
+}
+
+async function createSellerAndBuyer() {
+  const sellerAuth = await registerCustomerUser({
+    name: 'Aarav Seller',
+    email: 'aarav.seller@test.in',
+    phone: '9826011111',
+  });
+  const onboard = await request(app)
+    .post('/api/seller/onboard')
+    .set('Authorization', `Bearer ${sellerAuth.token}`)
+    .send({
+      phone: '9826011111',
+      city: 'Indore',
+      state: 'Madhya Pradesh',
+      pincode: '452001',
+      businessName: 'Aarav Tech Studio',
+      acceptTerms: true,
+    });
+  assert.equal(onboard.status, 201);
+
+  const buyerAuth = await registerCustomerUser({
+    name: 'Meera Buyer',
+    email: 'meera.buyer@test.in',
+    phone: '9826022222',
+  });
+
+  await User.create({
+    name: 'Root Super Admin',
+    email: 'root@swayysl.in',
+    password: 'Password123',
+    role: USER_ROLES.SUPER_ADMIN,
+    isVerified: true,
+  });
+  const saLogin = await request(app).post('/api/auth/login').send({
+    email: 'root@swayysl.in',
+    password: 'Password123',
+  });
+  assert.equal(saLogin.status, 200);
+
+  return {
+    seller: { ...sellerAuth, token: onboard.body.data.accessToken || sellerAuth.token },
+    buyer: buyerAuth,
+    superAdmin: { user: saLogin.body.data.user, token: saLogin.body.data.accessToken },
+  };
+}
+
+describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBAC, Jobs, Sockets & Voice', () => {
+  it('onboards unified USER via /api/seller/onboard without duplicating User records and blocks phone collision', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+
+    const userCount = await User.countDocuments({ email: 'aarav.seller@test.in' });
+    assert.equal(userCount, 1);
+
+    const sellerDoc = await Seller.findOne({ userId: seller.user.id });
+    assert.ok(sellerDoc);
+    assert.equal(sellerDoc.city, 'Indore');
+
+    const dash = await request(app)
+      .get('/api/seller/dashboard')
+      .set('Authorization', `Bearer ${seller.token}`);
+    assert.equal(dash.status, 200);
+
+    // Another customer cannot claim a phone number already registered to seller
+    const collision = await request(app)
+      .post('/api/seller/onboard')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        phone: '9826011111',
+        city: 'Bhopal',
+        state: 'Madhya Pradesh',
+        pincode: '462001',
+        acceptTerms: true,
+      });
+    assert.equal(collision.status, 409);
+  });
+
+  it('prevents order price tampering, keeps new prepaid orders PENDING, enforces atomic coupon limits, and refunds on buyer cancel when PAID', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+
+    const listing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Apple iPhone 15 128GB Black',
+      category: 'Mobiles & Tablets',
+      condition: 'Like New',
+      priceType: 'Negotiable',
+      negotiable: true,
+      description: 'Mint condition box and original cable available in Indore.',
+      price: 50000,
+      inventoryQuantity: 2,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+    });
+
+    const offerRes = await request(app)
+      .post('/api/offers')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: listing._id.toString(), offeredPrice: 42000, quantity: 1 });
+    assert.equal(offerRes.status, 201);
+    const offerId = offerRes.body.data.offer._id;
+
+    const acceptRes = await request(app)
+      .patch(`/api/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${seller.token}`);
+    assert.equal(acceptRes.status, 200);
+
+    const couponRes = await request(app)
+      .post('/api/marketing/coupons')
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({
+        code: 'ONCE2000',
+        title: 'One-time flat 2000 off',
+        discountType: 'FLAT',
+        discountValue: 2000,
+        maxUses: 1,
+        expiresAt: new Date(Date.now() + 86400000).toISOString(),
+      });
+    assert.equal(couponRes.status, 201);
+
+    // Attacker tries to forge agreedPrice: 1 on order payload — server MUST ignore and use DB Offer (42000 - 2000 = 40000)
+    const orderRes = await request(app)
+      .post(`/api/orders/listing/${listing._id}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        quantity: 1,
+        paymentMethod: 'UPI_ESCROW',
+        couponCode: 'ONCE2000',
+        agreedPrice: 1,
+      });
+    assert.equal(orderRes.status, 201);
+    const createdOrder = orderRes.body.data.order;
+    assert.equal(createdOrder.itemPrice, 40000);
+    assert.equal(createdOrder.totalAmount, 40000);
+    assert.equal(createdOrder.paymentStatus, 'PENDING');
+
+    // Second order trying same single-use coupon MUST fail cleanly and keep inventory = 1
+    const secondTry = await request(app)
+      .post(`/api/orders/listing/${listing._id}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ quantity: 1, paymentMethod: 'COD', couponCode: 'ONCE2000' });
+    assert.equal(secondTry.status, 400);
+
+    const listingAfter = await Listing.findById(listing._id);
+    assert.equal(listingAfter.inventoryQuantity, 1);
+
+    // Mark order PAID as if settled via payment gateway, then buyer cancels -> must refund cleanly
+    await Order.updateOne({ _id: createdOrder._id }, { $set: { paymentStatus: 'PAID' } });
+    const cancelRes = await request(app)
+      .post(`/api/orders/${createdOrder._id}/cancel`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ reason: 'Buyer changed mind' });
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.body.data.order.status, 'CANCELLED');
+    assert.equal(cancelRes.body.data.order.paymentStatus, 'REFUNDED');
+
+    const refundTx = await Transaction.findOne({ orderId: createdOrder._id, type: 'REFUND' });
+    assert.ok(refundTx);
+    assert.equal(refundTx.netAmount, -40000);
+
+    const listingRestored = await Listing.findById(listing._id);
+    assert.equal(listingRestored.inventoryQuantity, 2);
+  });
+
+  it('verifies order Razorpay HMAC signatures and idempotent raw-body webhook events', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+    const listing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Sony WH-1000XM5 Headphones',
+      category: 'Electronics',
+      description: 'Original packaging with warranty card in Indore.',
+      price: 18000,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+    });
+
+    const ordRes = await request(app)
+      .post(`/api/orders/listing/${listing._id}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ quantity: 1, paymentMethod: 'RAZORPAY' });
+    assert.equal(ordRes.status, 201);
+    const order = ordRes.body.data.order;
+
+    // When unconfigured, initiateOrderPayment reports razorpayConfigured: false transparently
+    const unconfiguredInit = await request(app)
+      .post(`/api/orders/${order._id}/payment/initiate`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(unconfiguredInit.status, 200);
+    assert.equal(unconfiguredInit.body.data.razorpayConfigured, false);
+
+    // Simulate configured HMAC secret for verification & raw webhook tests
+    const prevKey = env.razorpayKeyId;
+    const prevSecret = env.razorpayKeySecret;
+    const prevWebhookSecret = env.razorpayWebhookSecret;
+    env.razorpayKeyId = 'rzp_test_key';
+    env.razorpayKeySecret = 'rzp_test_secret_12345';
+    env.razorpayWebhookSecret = 'whsec_test_secret_999';
+
+    try {
+      const tx = await Transaction.findOne({ orderId: order._id, type: 'ORDER_PAYMENT' });
+      tx.providerOrderId = 'order_rzp_1001';
+      await tx.save();
+
+      // Reject forged client HMAC signature
+      const badVerify = await request(app)
+        .post(`/api/orders/${order._id}/payment/verify`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          razorpayOrderId: 'order_rzp_1001',
+          razorpayPaymentId: 'pay_rzp_1001',
+          razorpaySignature: '0'.repeat(64),
+        });
+      assert.equal(badVerify.status, 400);
+
+      // Valid client HMAC signature marks order PAID
+      const validHmac = crypto
+        .createHmac('sha256', env.razorpayKeySecret)
+        .update('order_rzp_1001|pay_rzp_1001')
+        .digest('hex');
+
+      const goodVerify = await request(app)
+        .post(`/api/orders/${order._id}/payment/verify`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          razorpayOrderId: 'order_rzp_1001',
+          razorpayPaymentId: 'pay_rzp_1001',
+          razorpaySignature: validHmac,
+        });
+      assert.equal(goodVerify.status, 200);
+      assert.equal(goodVerify.body.data.order.paymentStatus, 'PAID');
+
+      // Second order verified via raw-body Razorpay webhook (invalid sig -> 401; valid sig -> 200 idempotent)
+      const listing2 = await Listing.create({
+        sellerId: seller.user.id,
+        title: 'Keychron K2 Keyboard',
+        category: 'Electronics',
+        description: 'Hot-swappable mechanical keyboard lightly used.',
+        price: 6000,
+        location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+        status: 'ACTIVE',
+      });
+      const ord2 = (
+        await request(app)
+          .post(`/api/orders/listing/${listing2._id}`)
+          .set('Authorization', `Bearer ${buyer.token}`)
+          .send({ quantity: 1, paymentMethod: 'RAZORPAY' })
+      ).body.data.order;
+      await Transaction.updateOne(
+        { orderId: ord2._id, type: 'ORDER_PAYMENT' },
+        { $set: { providerOrderId: 'order_rzp_2002' } }
+      );
+
+      const whPayload = JSON.stringify({
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: 'pay_rzp_2002', order_id: 'order_rzp_2002' } } },
+      });
+
+      const badWebhook = await request(app)
+        .post('/api/payments/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', 'deadbeef'.repeat(8))
+        .send(whPayload);
+      assert.equal(badWebhook.status, 401);
+
+      const goodWhSig = crypto
+        .createHmac('sha256', env.razorpayWebhookSecret)
+        .update(whPayload)
+        .digest('hex');
+
+      const whRes1 = await request(app)
+        .post('/api/payments/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', goodWhSig)
+        .send(whPayload);
+      assert.equal(whRes1.status, 200);
+      assert.equal(whRes1.body.data.processed, true);
+
+      const ord2After = await Order.findById(ord2._id);
+      assert.equal(ord2After.paymentStatus, 'PAID');
+
+      // Replay must succeed idempotently
+      const whRes2 = await request(app)
+        .post('/api/payments/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', goodWhSig)
+        .send(whPayload);
+      assert.equal(whRes2.status, 200);
+      assert.equal(whRes2.body.data.idempotent, true);
+    } finally {
+      env.razorpayKeyId = prevKey;
+      env.razorpayKeySecret = prevSecret;
+      env.razorpayWebhookSecret = prevWebhookSecret;
+    }
+  });
+
+  it('requires Admin finance approval for seller payouts, enforces granular Admin RBAC, and keeps AuditLogs immutable', async () => {
+    const { seller, buyer, superAdmin } = await createSellerAndBuyer();
+
+    // Seed completed order earnings for seller
+    const listing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Nintendo Switch OLED',
+      category: 'Gaming',
+      description: 'Dock + joycons in box, mint condition in Indore.',
+      price: 20000,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+    });
+    const order = await Order.create({
+      orderNumber: 'SW-PAY-1001',
+      listingId: listing._id,
+      sellerId: seller.user.id,
+      buyerId: buyer.user.id,
+      quantity: 1,
+      itemPrice: 20000,
+      totalAmount: 20000,
+      platformFee: 400,
+      netSellerAmount: 19600,
+      status: 'DELIVERED',
+      paymentStatus: 'PAID',
+      paymentMethod: 'UPI_ESCROW',
+    });
+    await Transaction.create({
+      sellerId: seller.user.id,
+      orderId: order._id,
+      type: 'ORDER_PAYMENT',
+      grossAmount: 20000,
+      platformFee: 400,
+      netAmount: 19600,
+      status: 'COMPLETED',
+      provider: 'PLATFORM',
+      reference: order.orderNumber,
+    });
+
+    // Save payout details & request payout -> MUST stay PENDING until admin approves
+    await request(app)
+      .put('/api/seller/profile')
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ bankDetails: { accountHolderName: 'Aarav Seller', upiId: 'aarav@okicici' } });
+
+    const payoutRes = await request(app)
+      .post('/api/payments/payout-request')
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ amount: 5000, method: 'UPI' });
+    assert.equal(payoutRes.status, 201);
+    assert.equal(payoutRes.body.data.payout.status, 'PENDING');
+    const payoutTxId = payoutRes.body.data.payout._id;
+
+    // Create a Read-Only Analyst admin -> MUST get 403 on write finance/refund/suspend actions
+    const analystRes = await request(app)
+      .post('/api/super-admin/admins')
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({
+        name: 'Analyst Admin',
+        email: 'analyst@swayysl.in',
+        password: 'Password123',
+        roleTitle: 'Read-only Analyst',
+        permissions: ['READ_ONLY', 'VIEW_ANALYTICS'],
+      });
+    assert.equal(analystRes.status, 201);
+    const analystToken = (
+      await request(app).post('/api/auth/login').send({
+        email: 'analyst@swayysl.in',
+        password: 'Password123',
+      })
+    ).body.data.accessToken;
+
+    const deniedPayout = await request(app)
+      .patch(`/api/admin/payouts/${payoutTxId}`)
+      .set('Authorization', `Bearer ${analystToken}`)
+      .send({ decision: 'APPROVE' });
+    assert.equal(deniedPayout.status, 403);
+
+    const deniedRefund = await request(app)
+      .post(`/api/admin/orders/${order._id}/refund`)
+      .set('Authorization', `Bearer ${analystToken}`)
+      .send({ reason: 'Not allowed' });
+    assert.equal(deniedRefund.status, 403);
+
+    // Super Admin approves payout once; re-approving returns 404 (not PENDING)
+    const approveRes = await request(app)
+      .patch(`/api/admin/payouts/${payoutTxId}`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ decision: 'APPROVE' });
+    assert.equal(approveRes.status, 200);
+    assert.equal(approveRes.body.data.transaction.status, 'COMPLETED');
+
+    const replayApprove = await request(app)
+      .patch(`/api/admin/payouts/${payoutTxId}`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ decision: 'APPROVE' });
+    assert.equal(replayApprove.status, 404);
+
+    // Admin refunds order once -> second refund blocked with 409
+    const refund1 = await request(app)
+      .post(`/api/admin/orders/${order._id}/refund`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ reason: 'Verified buyer dispute' });
+    assert.equal(refund1.status, 200);
+
+    const refund2 = await request(app)
+      .post(`/api/admin/orders/${order._id}/refund`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ reason: 'Duplicate attempt' });
+    assert.equal(refund2.status, 409);
+
+    // Immutable AuditLog blocks updates cleanly
+    const logDoc = await recordAuditLog({
+      actorId: superAdmin.user.id,
+      actorRole: 'SUPER_ADMIN',
+      action: 'TEST_IMMUTABILITY_CHECK',
+      entityType: 'Order',
+      entityId: order._id,
+    });
+    await assert.rejects(
+      async () => AuditLog.updateOne({ _id: logDoc._id }, { $set: { action: 'TAMPERED' } }),
+      /immutable/i
+    );
+  });
+
+  it('hides suspended sellers and expired listings from public discovery and enforces bidirectional chat blocks', async () => {
+    const { seller, buyer, superAdmin } = await createSellerAndBuyer();
+
+    const validListing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Canon EOS R50 Camera',
+      category: 'Electronics',
+      description: 'Clean mirrorless camera kit in Indore.',
+      price: 55000,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+      expiresAt: new Date(Date.now() + 86400000),
+    });
+
+    const expiredListing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Expired Nikon DSLR',
+      category: 'Electronics',
+      description: 'Should never show publicly because expiresAt is in the past.',
+      price: 22000,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+      expiresAt: new Date(Date.now() - 86400000),
+    });
+
+    const pubList = await request(app).get('/api/listings/public');
+    assert.equal(pubList.status, 200);
+    const pubIds = pubList.body.data.items.map((l) => l._id);
+    assert.ok(pubIds.includes(validListing._id.toString()));
+    assert.ok(!pubIds.includes(expiredListing._id.toString()));
+
+    const expDetail = await request(app).get(`/api/listings/${expiredListing._id}`);
+    assert.equal(expDetail.status, 404);
+
+    // Buyer blocks seller directly on User.blockedUsers -> chat must return 403
+    await User.updateOne({ _id: buyer.user.id }, { $addToSet: { blockedUsers: seller.user.id } });
+    const blockedChat = await request(app)
+      .post('/api/messages')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: validListing._id.toString(), text: 'Hi, available?' });
+    assert.equal(blockedChat.status, 403);
+
+    // Suspend seller -> hides even valid active listings from public feeds & detail view
+    const suspendRes = await request(app)
+      .patch(`/api/admin/sellers/${seller.user.id}/suspend`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ suspended: true, reason: 'Policy check' });
+    assert.equal(suspendRes.status, 200);
+
+    const afterSuspendList = await request(app).get('/api/listings/public');
+    assert.equal(afterSuspendList.body.data.items.length, 0);
+
+    const afterSuspendDetail = await request(app).get(`/api/listings/${validListing._id}`);
+    assert.equal(afterSuspendDetail.status, 404);
+  });
+
+  it('enforces authorized Socket.IO sellerTenant:join rooms and disconnects active sockets upon logout', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+
+    const buyerSock = ioClient(serverUrl, {
+      auth: { token: buyer.token },
+      transports: ['websocket'],
+    });
+    const sellerSock = ioClient(serverUrl, {
+      auth: { token: seller.token },
+      transports: ['websocket'],
+    });
+
+    try {
+      await Promise.all([
+        new Promise((res) => buyerSock.on('connect', res)),
+        new Promise((res) => sellerSock.on('connect', res)),
+      ]);
+
+      // Buyer cannot join seller's tenant room
+      const unauthorizedJoin = await new Promise((resolve) => {
+        buyerSock.emit('sellerTenant:join', seller.user.id, resolve);
+      });
+      assert.equal(unauthorizedJoin.ok, false);
+
+      // Seller owner CAN join their own tenant room
+      const authorizedJoin = await new Promise((resolve) => {
+        sellerSock.emit('sellerTenant:join', seller.user.id, resolve);
+      });
+      assert.equal(authorizedJoin.ok, true);
+
+      // Logout immediately disconnects seller's active sockets
+      const disconnectedPromise = new Promise((resolve) => {
+        sellerSock.on('disconnect', (reason) => resolve(reason));
+      });
+      const logoutRes = await request(app)
+        .post('/api/auth/logout')
+        .set('Authorization', `Bearer ${seller.token}`);
+      assert.equal(logoutRes.status, 200);
+
+      const reason = await disconnectedPromise;
+      assert.ok(reason);
+    } finally {
+      buyerSock.disconnect();
+      sellerSock.disconnect();
+    }
+  });
+
+  it('recovers stale locked ScheduledJobs, runs DAILY saved-search digests without duplicates, and parses multilingual voice search queries', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+
+    const listing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Samsung Galaxy S23 256GB Indore',
+      category: 'Mobiles & Tablets',
+      condition: 'Good',
+      description: 'Second hand Galaxy S23 5G under warranty in Indore.',
+      price: 18500,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+      expiresAt: new Date(Date.now() + 30 * 86400000),
+    });
+
+    const expiringListing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Old OnePlus 8 Indore',
+      category: 'Mobiles & Tablets',
+      condition: 'Fair',
+      description: 'Older phone due for scheduled expiration cleanup.',
+      price: 11000,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+      expiresAt: new Date(Date.now() + 86400000),
+    });
+
+    // Simulate a worker crash: RUNNING job whose lockedAt is 10 minutes old (> 5 min stale threshold)
+    const staleJob = await ScheduledJob.create({
+      jobType: 'EXPIRE_LISTING',
+      entityType: 'Listing',
+      entityId: expiringListing._id,
+      runAt: new Date(Date.now() - 60000),
+      status: 'RUNNING',
+      lockedAt: new Date(Date.now() - 10 * 60 * 1000),
+      lockedBy: 'crashed-worker',
+    });
+
+    // Save a DAILY search matching Galaxy / Mobiles & Tablets under 20k in Indore
+    const savedSearchRes = await request(app)
+      .post('/api/saved-searches')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        name: 'Indore Mobiles under 20k',
+        query: 'Galaxy',
+        category: 'Mobiles & Tablets',
+        city: 'Indore',
+        maxPrice: 20000,
+        frequency: 'DAILY',
+        alertsEnabled: true,
+      });
+    assert.equal(savedSearchRes.status, 201);
+
+    // Run job sweep as of 2 days from now -> stale job recovered & DAILY digest fires once
+    const futureNow = new Date(Date.now() + 2 * 86400000);
+    await runDueJobs(futureNow);
+
+    const recoveredJob = await ScheduledJob.findById(staleJob._id);
+    assert.equal(recoveredJob.status, 'COMPLETED');
+
+    const digests1 = await Notification.find({ userId: buyer.user.id, type: 'SAVED_SEARCH_MATCH' });
+    assert.equal(digests1.length, 1);
+
+    // Running immediately again within the 24h window must NOT send a duplicate digest
+    await runDueJobs(futureNow);
+    const digests2 = await Notification.find({ userId: buyer.user.id, type: 'SAVED_SEARCH_MATCH' });
+    assert.equal(digests2.length, 1);
+
+    const voiceRes = await request(app)
+      .post('/api/listings/voice-parse')
+      .send({ transcript: 'Mujhe 20000 ke andar second hand mobile Indore me chahiye' });
+    assert.equal(voiceRes.status, 200);
+    assert.equal(voiceRes.body.data.filters.category, 'Mobiles & Tablets');
+    assert.equal(voiceRes.body.data.filters.city, 'Indore');
+    assert.equal(voiceRes.body.data.filters.maxPrice, '20000');
+    assert.equal(voiceRes.body.data.filters.condition, 'Good');
+    assert.equal(voiceRes.body.data.capabilities.ruleBasedMultilingualSearch, true);
+    assert.equal(voiceRes.body.data.capabilities.aiConfigured, false);
+    assert.ok(voiceRes.body.data.results.some((r) => r._id === listing._id.toString()));
+  });
+
+  it('serves unified /api/catalog and ultra-fast RAM X-Cache HIT with immediate mutation invalidation', async () => {
+    const { seller, superAdmin } = await createSellerAndBuyer();
+
+    const catalogRes = await request(app).get('/api/catalog');
+    assert.equal(catalogRes.status, 200);
+    assert.ok(catalogRes.body.totalModules >= 24);
+    assert.ok(catalogRes.body.totalEndpoints >= 100);
+
+    const hit1 = await request(app).get('/api/listings/public');
+    assert.equal(hit1.status, 200);
+    assert.equal(hit1.headers['x-cache'], 'MISS');
+    assert.equal(hit1.body.data.items.length, 0);
+
+    const hit2 = await request(app).get('/api/listings/public');
+    assert.equal(hit2.status, 200);
+    assert.equal(hit2.headers['x-cache'], 'HIT');
+
+    // Creating + moderating a listing must invalidate cached public reads cleanly
+    const created = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Fast Cached Macbook Air M2',
+      category: 'Computers & Laptops',
+      condition: 'Like New',
+      description: 'Ultra clean M2 Macbook Air ready for fast API invalidation verification.',
+      price: 72000,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'PENDING_APPROVAL',
+    });
+    const modRes = await request(app)
+      .patch(`/api/admin/listings/${created._id}/moderate`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ decision: 'APPROVE' });
+    assert.equal(modRes.status, 200);
+
+    const afterMutation = await request(app).get('/api/listings/public');
+    assert.equal(afterMutation.status, 200);
+    assert.equal(afterMutation.headers['x-cache'], 'MISS');
+    assert.equal(afterMutation.body.data.items.length, 1);
+
+    const statsRes = await request(app).get('/api/cache-stats');
+    assert.equal(statsRes.status, 200);
+    assert.ok(statsRes.body.cache.hits >= 1);
+  });
+
+  it('enforces PriceAlert isolation, triggers price drop alerts, manages default addresses, and recalculates review ratings on edit/delete', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+    const otherUser = await registerCustomerUser({
+      name: 'Other Customer',
+      email: 'other.cust@test.in',
+      phone: '9826033333',
+    });
+
+    const listing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Sony WH-1000XM5 Headphones',
+      category: 'Electronics & Appliances',
+      condition: 'Like New',
+      priceType: 'Negotiable',
+      negotiable: true,
+      description: 'Mint Sony XM5 wireless noise cancelling headphones with carrying case.',
+      price: 22000,
+      inventoryQuantity: 1,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+    });
+
+    // 1. PriceAlert create + cross-user isolation + automatic price drop notification
+    const createAlert = await request(app)
+      .post('/api/customer/price-alerts')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: listing._id.toString(), targetPrice: 19000 });
+    assert.equal(createAlert.status, 201);
+    const alertId = createAlert.body.data.alert._id;
+
+    const hijackPatch = await request(app)
+      .patch(`/api/customer/price-alerts/${alertId}`)
+      .set('Authorization', `Bearer ${otherUser.token}`)
+      .send({ targetPrice: 15000 });
+    assert.equal(hijackPatch.status, 404);
+
+    const hijackDelete = await request(app)
+      .delete(`/api/customer/price-alerts/${alertId}`)
+      .set('Authorization', `Bearer ${otherUser.token}`);
+    assert.equal(hijackDelete.status, 404);
+
+    const lowerPriceRes = await request(app)
+      .put(`/api/listings/${listing._id}`)
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ price: 18500 });
+    assert.equal(lowerPriceRes.status, 200);
+
+    const dropNotif = await Notification.findOne({
+      userId: buyer.user.id,
+      type: 'PRICE_DROP',
+    });
+    assert.ok(dropNotif);
+
+    const triggeredAlert = await PriceAlert.findById(alertId);
+    assert.ok(triggeredAlert.triggeredAt);
+    assert.equal(triggeredAlert.triggeredPrice, 18500);
+
+    // 2. Saved Address editing & single isDefault exclusivity
+    const addr1Res = await request(app)
+      .post('/api/customer/addresses')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        label: 'Home',
+        fullName: 'Meera Buyer',
+        line1: '101 Vijay Nagar',
+        city: 'Indore',
+        state: 'Madhya Pradesh',
+        pincode: '452010',
+        phone: '9826022222',
+        isDefault: true,
+      });
+    assert.equal(addr1Res.status, 201);
+    const addr1Id = addr1Res.body.data.savedAddresses[0]._id;
+
+    const addr2Res = await request(app)
+      .post('/api/customer/addresses')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        label: 'Office',
+        fullName: 'Meera Office',
+        line1: '22 Palasia Square',
+        city: 'Indore',
+        state: 'Madhya Pradesh',
+        pincode: '452001',
+        phone: '9826022222',
+        isDefault: false,
+      });
+    assert.equal(addr2Res.status, 201);
+    const addr2Id = addr2Res.body.data.savedAddresses[1]._id;
+
+    const editAddrRes = await request(app)
+      .patch(`/api/customer/addresses/${addr2Id}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ city: 'Bhopal', isDefault: true });
+    assert.equal(editAddrRes.status, 200);
+    const updatedAddrs = editAddrRes.body.data.savedAddresses;
+    const updatedFirst = updatedAddrs.find((a) => a._id === addr1Id);
+    const updatedSecond = updatedAddrs.find((a) => a._id === addr2Id);
+    assert.equal(updatedFirst.isDefault, false);
+    assert.equal(updatedSecond.isDefault, true);
+    assert.equal(updatedSecond.city, 'Bhopal');
+
+    // 3. Verified Buyer Review lifecycle (eligibleToReview -> POST -> PATCH -> DELETE + rating sync)
+    await Offer.create({
+      listingId: listing._id,
+      sellerId: seller.user.id,
+      buyerId: buyer.user.id,
+      originalListingPrice: 22000,
+      offeredPrice: 18000,
+      status: 'ACCEPTED',
+      expiresAt: new Date(Date.now() + 86400000),
+    });
+
+    const myRevBefore = await request(app)
+      .get('/api/reviews/my')
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(myRevBefore.status, 200);
+    assert.equal(myRevBefore.body.data.eligibleToReview.length, 1);
+
+    const createRev = await request(app)
+      .post('/api/reviews')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        sellerId: seller.user.id,
+        listingId: listing._id.toString(),
+        rating: 5,
+        title: 'Great headphones',
+        comment: 'Genuine product with quick seller handover.',
+      });
+    assert.equal(createRev.status, 201);
+    assert.equal(createRev.body.data.ratingAverage, 5);
+    assert.equal(createRev.body.data.ratingCount, 1);
+    const reviewId = createRev.body.data.review._id;
+
+    const hijackRev = await request(app)
+      .patch(`/api/reviews/${reviewId}`)
+      .set('Authorization', `Bearer ${otherUser.token}`)
+      .send({ rating: 1 });
+    assert.equal(hijackRev.status, 404);
+
+    const updateRev = await request(app)
+      .patch(`/api/reviews/${reviewId}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ rating: 3, comment: 'Updated comment after extended testing.' });
+    assert.equal(updateRev.status, 200);
+    assert.equal(updateRev.body.data.ratingAverage, 3);
+
+    const sellerDocAfterEdit = await Seller.findOne({ userId: seller.user.id });
+    assert.equal(sellerDocAfterEdit.ratingAverage, 3);
+    assert.equal(sellerDocAfterEdit.ratingCount, 1);
+
+    const deleteRev = await request(app)
+      .delete(`/api/reviews/${reviewId}`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(deleteRev.status, 200);
+    assert.equal(deleteRev.body.data.ratingAverage, 0);
+    assert.equal(deleteRev.body.data.ratingCount, 0);
+
+    // 4. Accurate Buyer Dashboard summary KPIs
+    const favRes = await request(app)
+      .post(`/api/listings/${listing._id}/favourite`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(favRes.status, 200);
+
+    const buyerDash = await request(app)
+      .get('/api/users/buyer-dashboard')
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(buyerDash.status, 200);
+    assert.equal(buyerDash.body.data.summary.favouritesCount, 1);
+    assert.equal(buyerDash.body.data.summary.priceAlertsCount, 1);
+    assert.ok(buyerDash.body.data.summary.unreadNotificationsCount >= 1);
+    assert.equal(buyerDash.body.data.summary.offersCount, 1);
+  });
+});

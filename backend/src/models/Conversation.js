@@ -1,0 +1,51 @@
+import mongoose from 'mongoose';
+
+const reportSchema = new mongoose.Schema(
+  {
+    reporterId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    reason: { type: String, required: true, trim: true, maxlength: 500 },
+    createdAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
+const conversationSchema = new mongoose.Schema(
+  {
+    listingId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Listing',
+      required: true,
+      index: true,
+    },
+    buyerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
+    sellerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
+    lastMessageText: { type: String, default: '' },
+    lastMessageAt: { type: Date, default: Date.now, index: true },
+    lastSenderId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    unreadBySeller: { type: Number, default: 0, min: 0 },
+    unreadByBuyer: { type: Number, default: 0, min: 0 },
+    archivedBySeller: { type: Boolean, default: false },
+    archivedByBuyer: { type: Boolean, default: false },
+    blockedBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    pinnedMessageIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Message' }],
+    spamScore: { type: Number, default: 0 },
+    suspiciousFlagged: { type: Boolean, default: false },
+    autoFaqEnabled: { type: Boolean, default: true },
+    reports: { type: [reportSchema], default: [] },
+  },
+  { timestamps: true }
+);
+
+conversationSchema.index({ listingId: 1, buyerId: 1, sellerId: 1 }, { unique: true });
+
+export const Conversation = mongoose.model('Conversation', conversationSchema);

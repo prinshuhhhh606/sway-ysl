@@ -1,0 +1,266 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import { getAccessToken } from '../api/axiosInstance';
+import { sellerApi } from '../api/seller.api';
+import { useAuth } from './AuthContext';
+import { getSocketBaseUrl } from '../utils/mediaUrl';
+import type { MessageItem, NotificationItem } from '../types/seller.types';
+
+interface DeliveryUpdate {
+  conversationId: string;
+  messageId: string;
+  deliveryStatus: 'SENT' | 'DELIVERED' | 'READ';
+}
+
+interface PinUpdate {
+  conversationId: string;
+  messageId: string;
+  pinned: boolean;
+}
+
+interface SellerSocketContextValue {
+  socket: Socket | null;
+  connected: boolean;
+  onlineUserIds: Set<string>;
+  lastSeenByUser: Record<string, string>;
+  typingByConversation: Record<string, boolean>;
+  unreadMessages: number;
+  unreadNotifications: number;
+  soundEnabled: boolean;
+  setSoundEnabled: (enabled: boolean) => void;
+  refreshBadges: () => Promise<void>;
+  onIncomingMessage: (cb: (msg: MessageItem) => void) => () => void;
+  onIncomingNotification: (cb: (notif: NotificationItem) => void) => () => void;
+  onDeliveryUpdated: (cb: (u: DeliveryUpdate) => void) => () => void;
+  onPinUpdated: (cb: (u: PinUpdate) => void) => () => void;
+  onOfferUpdated: (cb: (u: { offerId: string; status: string }) => void) => () => void;
+}
+
+const SellerSocketContext = createContext<SellerSocketContextValue | undefined>(undefined);
+
+function playSoftPing() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(720, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(980, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.22);
+  } catch {
+    // Ignore autoplay restriction
+  }
+}
+
+export function SellerSocketProvider({
+  children,
+  conversationRole = 'seller',
+}: {
+  children: ReactNode;
+  conversationRole?: 'seller' | 'buyer';
+}) {
+  const { user, isAuthenticated } = useAuth();
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
+  const [lastSeenByUser, setLastSeenByUser] = useState<Record<string, string>>({});
+  const [typingByConversation, setTypingByConversation] = useState<Record<string, boolean>>({});
+  const [unreadMessages, setUnreadMessages] = useState(0);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+
+  const msgListenersRef = useRef<Set<(msg: MessageItem) => void>>(new Set());
+  const notifListenersRef = useRef<Set<(notif: NotificationItem) => void>>(new Set());
+  const deliveryListenersRef = useRef<Set<(u: DeliveryUpdate) => void>>(new Set());
+  const pinListenersRef = useRef<Set<(u: PinUpdate) => void>>(new Set());
+  const offerListenersRef = useRef<Set<(u: { offerId: string; status: string }) => void>>(
+    new Set()
+  );
+  const soundRef = useRef(soundEnabled);
+  soundRef.current = soundEnabled;
+
+  const refreshBadges = useCallback(async () => {
+    if (!isAuthenticated) return;
+    try {
+      const [convRes, notifRes] = await Promise.all([
+        sellerApi.getConversations({ role: conversationRole, archived: 'false' }),
+        sellerApi.getNotifications('ALL'),
+      ]);
+      const msgCount = (convRes.data.data.conversations || []).reduce(
+        (sum, c) => sum + (c.unreadCount || 0),
+        0
+      );
+      setUnreadMessages(msgCount);
+      setUnreadNotifications(notifRes.data.data.unreadCount || 0);
+    } catch {
+      // Ignore badge fetch errors on initial load
+    }
+  }, [isAuthenticated, conversationRole]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !user) return;
+    const token = getAccessToken();
+    if (!token) return;
+
+    refreshBadges();
+
+    let disposed = false;
+    let sock: Socket | null = null;
+
+    const connectTimer = window.setTimeout(() => {
+      if (disposed) return;
+      sock = io(getSocketBaseUrl(), {
+        auth: { token },
+        transports: ['polling', 'websocket'],
+      });
+
+      sock.on('connect', () => setConnected(true));
+      sock.on('disconnect', () => setConnected(false));
+
+      sock.on('presence:sync', (data: { onlineUserIds: string[] }) => {
+        setOnlineUserIds(new Set(data.onlineUserIds || []));
+      });
+
+      sock.on(
+        'user:presence',
+        ({ userId, online, lastSeenAt }: { userId: string; online: boolean; lastSeenAt?: string }) => {
+          setOnlineUserIds((prev) => {
+            const next = new Set(prev);
+            if (online) next.add(userId);
+            else next.delete(userId);
+            return next;
+          });
+          if (lastSeenAt) {
+            setLastSeenByUser((prev) => ({ ...prev, [userId]: lastSeenAt }));
+          }
+        }
+      );
+
+      sock.on(
+        'conversation:typing',
+        ({ conversationId, isTyping }: { conversationId: string; isTyping: boolean }) => {
+          setTypingByConversation((prev) => ({ ...prev, [conversationId]: Boolean(isTyping) }));
+        }
+      );
+
+      sock.on('message:new', (msg: MessageItem) => {
+        if (msg.senderId !== user.id) {
+          if (soundRef.current) playSoftPing();
+          sock?.emit('message:delivered', {
+            messageId: msg._id,
+            conversationId: msg.conversationId,
+          });
+        }
+        refreshBadges();
+        msgListenersRef.current.forEach((cb) => cb(msg));
+      });
+
+      sock.on('message:delivery-status', (update: DeliveryUpdate) => {
+        deliveryListenersRef.current.forEach((cb) => cb(update));
+      });
+
+      sock.on('message:pinned', (update: PinUpdate) => {
+        pinListenersRef.current.forEach((cb) => cb(update));
+      });
+
+      sock.on('offer:updated', (update: { offerId: string; status: string }) => {
+        offerListenersRef.current.forEach((cb) => cb(update));
+      });
+
+      sock.on('notification:new', (notif: NotificationItem) => {
+        setUnreadNotifications((c) => c + 1);
+        if (soundRef.current) playSoftPing();
+        notifListenersRef.current.forEach((cb) => cb(notif));
+      });
+
+      setSocket(sock);
+    }, 0);
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(connectTimer);
+      if (sock) {
+        sock.disconnect();
+        sock = null;
+      }
+      setSocket(null);
+      setConnected(false);
+    };
+  }, [isAuthenticated, user, refreshBadges]);
+
+  const onIncomingMessage = useCallback((cb: (msg: MessageItem) => void) => {
+    msgListenersRef.current.add(cb);
+    return () => {
+      msgListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const onIncomingNotification = useCallback((cb: (notif: NotificationItem) => void) => {
+    notifListenersRef.current.add(cb);
+    return () => {
+      notifListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const onDeliveryUpdated = useCallback((cb: (u: DeliveryUpdate) => void) => {
+    deliveryListenersRef.current.add(cb);
+    return () => {
+      deliveryListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const onPinUpdated = useCallback((cb: (u: PinUpdate) => void) => {
+    pinListenersRef.current.add(cb);
+    return () => {
+      pinListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const onOfferUpdated = useCallback((cb: (u: { offerId: string; status: string }) => void) => {
+    offerListenersRef.current.add(cb);
+    return () => {
+      offerListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  return (
+    <SellerSocketContext.Provider
+      value={{
+        socket,
+        connected,
+        onlineUserIds,
+        lastSeenByUser,
+        typingByConversation,
+        unreadMessages,
+        unreadNotifications,
+        soundEnabled,
+        setSoundEnabled,
+        refreshBadges,
+        onIncomingMessage,
+        onIncomingNotification,
+        onDeliveryUpdated,
+        onPinUpdated,
+        onOfferUpdated,
+      }}
+    >
+      {children}
+    </SellerSocketContext.Provider>
+  );
+}
+
+export function useSellerSocket() {
+  const ctx = useContext(SellerSocketContext);
+  if (!ctx) {
+    throw new Error('useSellerSocket must be used inside SellerSocketProvider');
+  }
+  return ctx;
+}

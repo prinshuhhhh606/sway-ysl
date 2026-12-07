@@ -1,0 +1,437 @@
+import { useEffect, useState } from 'react';
+import { Activity, Database, Lock, ShieldCheck, UserPlus, Users } from 'lucide-react';
+import { superAdminApi, type PlatformOverview } from '../../api/superAdmin.api';
+import { SkeletonBlock } from '../../components/common/SkeletonLoader';
+import type { AdminAccount, AdminPermission, AuditLogItem } from '../../types/auth.types';
+
+const ALL_PERMISSIONS: AdminPermission[] = [
+  'MANAGE_USERS',
+  'MODERATE_LISTINGS',
+  'MANAGE_CATEGORIES',
+  'MANAGE_REPORTS',
+  'MANAGE_FEATURED_ADS',
+  'MANAGE_SUPPORT',
+  'VERIFY_SELLERS',
+  'MANAGE_ORDERS_REFUNDS',
+  'MANAGE_DISPUTES',
+  'MANAGE_CMS',
+  'MANAGE_FINANCE',
+  'VIEW_ANALYTICS',
+  'VIEW_SECURITY',
+  'READ_ONLY',
+];
+
+export function SuperAdminDashboardPage() {
+  const [overview, setOverview] = useState<PlatformOverview | null>(null);
+  const [admins, setAdmins] = useState<AdminAccount[]>([]);
+  const [logs, setLogs] = useState<AuditLogItem[]>([]);
+  const [security, setSecurity] = useState<{
+    rolePresets: Record<string, AdminPermission[]>;
+    suspendedUsers: Array<Record<string, unknown>>;
+    highRiskSellers: Array<Record<string, unknown>>;
+    recentSuspiciousSessions: Array<Record<string, unknown>>;
+    securityLogs: AuditLogItem[];
+  }>({ rolePresets: {}, suspendedUsers: [], highRiskSellers: [], recentSuspiciousSessions: [], securityLogs: [] });
+
+  const [tab, setTab] = useState<'staff' | 'security' | 'audit'>('staff');
+  const [logActionFilter, setLogActionFilter] = useState('ALL');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [roleTitle, setRoleTitle] = useState('Admin');
+  const [selectedPerms, setSelectedPerms] = useState<AdminPermission[]>([
+    'MODERATE_LISTINGS',
+    'MANAGE_REPORTS',
+  ]);
+  const [creating, setCreating] = useState(false);
+
+  async function loadAll() {
+    setLoading(true);
+    setError('');
+    try {
+      const [ovRes, admRes, logRes, secRes] = await Promise.all([
+        superAdminApi.getOverview(),
+        superAdminApi.getAdmins(),
+        superAdminApi.getAuditLogs(1, 25, { action: logActionFilter }),
+        superAdminApi.getSecurityCenter().catch(() => null),
+      ]);
+      setOverview(ovRes.data.data);
+      setAdmins(admRes.data.data.admins);
+      setLogs(logRes.data.data.items);
+      if (secRes?.data?.data) setSecurity(secRes.data.data);
+    } catch {
+      setError('Failed to load Super Admin platform data.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logActionFilter]);
+
+  const togglePerm = (perm: AdminPermission) => {
+    setSelectedPerms((prev) =>
+      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+    );
+  };
+
+  const applyPreset = (title: string) => {
+    setRoleTitle(title);
+    const preset = security.rolePresets[title];
+    if (preset) setSelectedPerms(preset);
+  };
+
+  const handleCreateAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    setCreating(true);
+    try {
+      await superAdminApi.createAdmin({
+        name,
+        email,
+        password,
+        roleTitle,
+        permissions: selectedPerms,
+      });
+      setName('');
+      setEmail('');
+      setPassword('');
+      setSuccess(`${roleTitle} account created and permissions assigned.`);
+      await loadAll();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Could not create admin account.';
+      setError(msg);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleToggleAdminStatus = async (admin: AdminAccount) => {
+    setError('');
+    setSuccess('');
+    try {
+      await superAdminApi.updateAdminAccess(admin.id, { isActive: !admin.isActive });
+      setSuccess(`Admin ${admin.name} ${!admin.isActive ? 'activated' : 'suspended'}.`);
+      await loadAll();
+    } catch {
+      setError('Failed to update admin status.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="market-card p-5">
+          <div className="flex items-center justify-between text-sm text-[var(--color-text-muted)]">
+            <span>Marketplace Users</span>
+            <Users className="h-4 w-4 text-[var(--color-primary)]" />
+          </div>
+          {loading ? (
+            <SkeletonBlock className="mt-3 h-9 w-20" />
+          ) : (
+            <p className="mt-3 text-3xl font-bold">{overview?.users.totalUsers ?? 0}</p>
+          )}
+        </div>
+
+        <div className="market-card p-5">
+          <div className="flex items-center justify-between text-sm text-[var(--color-text-muted)]">
+            <span>Active Staff Admins</span>
+            <ShieldCheck className="h-4 w-4 text-[var(--color-primary)]" />
+          </div>
+          {loading ? (
+            <SkeletonBlock className="mt-3 h-9 w-24" />
+          ) : (
+            <p className="mt-3 text-3xl font-bold">
+              {`${overview?.users.activeAdmins ?? 0} / ${overview?.users.totalAdmins ?? 0}`}
+            </p>
+          )}
+        </div>
+
+        <div className="market-card p-5">
+          <div className="flex items-center justify-between text-sm text-[var(--color-text-muted)]">
+            <span>Database &amp; Uptime</span>
+            <Database className="h-4 w-4 text-[var(--color-primary)]" />
+          </div>
+          {loading ? (
+            <SkeletonBlock className="mt-3 h-7 w-36" />
+          ) : (
+            <p className="mt-3 text-xl font-bold capitalize">
+              {`${overview?.system.databaseStatus ?? 'unknown'} · ${overview?.system.uptimeSeconds ?? 0}s`}
+            </p>
+          )}
+        </div>
+
+        <div className="market-card p-5">
+          <div className="flex items-center justify-between text-sm text-[var(--color-text-muted)]">
+            <span>Immutable Audit Events</span>
+            <Activity className="h-4 w-4 text-[var(--color-primary)]" />
+          </div>
+          {loading ? (
+            <SkeletonBlock className="mt-3 h-9 w-20" />
+          ) : (
+            <p className="mt-3 text-3xl font-bold">{overview?.system.totalAuditLogs ?? 0}</p>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-3.5 text-sm text-[var(--color-danger-text)]">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-xl border border-[var(--color-success-border)] bg-[var(--color-success-bg)] p-3.5 text-sm text-[var(--color-success-text)]">
+          {success}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ['staff', 'Enterprise Staff & RBAC Permissions'],
+            ['security', 'Security Center & Threats'],
+            ['audit', 'Immutable Audit Trail'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setTab(k)}
+            className={`rounded-full px-4 py-2 text-xs font-semibold ${tab === k ? 'btn-primary' : 'btn-soft'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'staff' && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className="market-card p-6">
+            <div className="flex items-center gap-2">
+              <UserPlus className="h-5 w-5 text-[var(--color-primary)]" />
+              <h2 className="font-serif-display text-lg font-bold">Provision Enterprise Admin Staff</h2>
+            </div>
+
+            <form onSubmit={handleCreateAdmin} className="mt-4 space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Full Name"
+                  className="market-input rounded-xl px-3.5 py-2 text-sm"
+                />
+                <select
+                  value={roleTitle}
+                  onChange={(e) => applyPreset(e.target.value)}
+                  className="market-input rounded-xl px-3.5 py-2 text-sm font-semibold"
+                >
+                  {Object.keys(security.rolePresets).length > 0 ? (
+                    Object.keys(security.rolePresets).map((presetName) => (
+                      <option key={presetName} value={presetName}>
+                        Role Preset: {presetName}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="Admin">Role Preset: Admin</option>
+                  )}
+                </select>
+              </div>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="staff@swayysl.in"
+                className="market-input w-full rounded-xl px-3.5 py-2 text-sm"
+              />
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Strong Password (Aa1...)"
+                className="market-input w-full rounded-xl px-3.5 py-2 text-sm"
+              />
+
+              <div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
+                  Granular Permissions ({selectedPerms.length} selected)
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {ALL_PERMISSIONS.map((perm) => (
+                    <label
+                      key={perm}
+                      className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-input)] px-2.5 py-1.5 text-[11px]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedPerms.includes(perm)}
+                        onChange={() => togglePerm(perm)}
+                      />
+                      <span className="truncate">{perm}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={creating || selectedPerms.length === 0}
+                className="btn-primary w-full rounded-full py-2.5 text-sm font-semibold disabled:opacity-60"
+              >
+                {creating ? 'Provisioning Account...' : 'Create Staff Account'}
+              </button>
+            </form>
+          </div>
+
+          <div className="market-card p-6">
+            <h2 className="font-serif-display text-lg font-bold">Staff &amp; Admin Directory ({admins.length})</h2>
+            <div className="mt-4 space-y-3">
+              {admins.length === 0 ? (
+                <p className="text-sm text-[var(--color-text-muted)]">No admin staff created yet.</p>
+              ) : (
+                admins.map((admin) => (
+                  <div
+                    key={admin.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-input)] p-3.5"
+                  >
+                    <div>
+                      <p className="text-sm font-bold">
+                        {admin.name}{' '}
+                        <span className="rounded bg-[var(--color-surface-soft)] px-2 py-0.5 text-[10px] text-[var(--color-primary)]">
+                          {admin.roleTitle || 'Admin'}
+                        </span>
+                      </p>
+                      <p className="text-xs text-[var(--color-text-muted)]">{admin.email}</p>
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {admin.permissions.map((perm) => (
+                          <span key={perm} className="rounded-full bg-[var(--color-surface-soft)] px-2 py-0.5 text-[10px] font-semibold">
+                            {perm}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleAdminStatus(admin)}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+                        admin.isActive
+                          ? 'border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)]'
+                          : 'border border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-text)]'
+                      }`}
+                    >
+                      {admin.isActive ? 'Suspend' : 'Activate'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'security' && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className="market-card space-y-3 p-6 text-xs">
+            <h2 className="font-serif-display flex items-center gap-2 text-lg font-bold">
+              <Lock className="h-5 w-5 text-[var(--color-primary)]" /> Security &amp; High-Risk Monitoring
+            </h2>
+            <p className="text-[var(--color-text-muted)]">
+              Suspended Accounts: <strong>{security.suspendedUsers.length}</strong> · High-Risk Sellers:{' '}
+              <strong>{security.highRiskSellers.length}</strong> · Suspicious Sessions:{' '}
+              <strong>{security.recentSuspiciousSessions.length}</strong>
+            </p>
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {security.highRiskSellers.map((s) => (
+                <div key={String(s._id)} className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-amber-950">
+                  <p className="font-bold">{String(s.displayName || 'Seller')} · Risk Score: {String(s.riskScore ?? 0)}</p>
+                  <p>Status: {String(s.suspensionStatus || 'ACTIVE')}</p>
+                </div>
+              ))}
+              {security.suspendedUsers.map((u) => (
+                <div key={String(u._id)} className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-red-900">
+                  <p className="font-bold">{String(u.name)} ({String(u.email)}) · {String(u.role)}</p>
+                  <p>Reason: {String(u.suspensionReason || 'Suspended by moderation')}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="market-card space-y-3 p-6 text-xs">
+            <h2 className="font-serif-display text-lg font-bold">Sensitive Security Audit Events</h2>
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {security.securityLogs.map((l) => (
+                <div key={l._id} className="rounded-xl border border-[var(--color-border)] p-2.5">
+                  <p className="font-bold">{l.action} · {l.actorRole}</p>
+                  <p className="text-[var(--color-text-muted)]">{new Date(l.createdAt).toLocaleString()}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'audit' && (
+        <div className="market-card p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-serif-display text-lg font-bold">Immutable Audit Logs</h2>
+            <select
+              value={logActionFilter}
+              onChange={(e) => setLogActionFilter(e.target.value)}
+              className="market-input rounded-xl px-3 py-1.5 text-xs font-semibold"
+            >
+              <option value="ALL">All Actions</option>
+              <option value="APPROVE_LISTING">APPROVE_LISTING</option>
+              <option value="REJECT_LISTING">REJECT_LISTING</option>
+              <option value="VERIFY_SELLER">VERIFY_SELLER</option>
+              <option value="SUSPEND_SELLER">SUSPEND_SELLER</option>
+              <option value="ADMIN_VIEW_CONVERSATION">ADMIN_VIEW_CONVERSATION</option>
+              <option value="ADMIN_VIEW_KYC_DOCUMENT">ADMIN_VIEW_KYC_DOCUMENT</option>
+              <option value="UPDATE_SYSTEM_SETTINGS">UPDATE_SYSTEM_SETTINGS</option>
+              <option value="CREATE_ADMIN">CREATE_ADMIN</option>
+            </select>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                  <th className="py-2 pr-4 font-semibold">Timestamp</th>
+                  <th className="py-2 pr-4 font-semibold">Action</th>
+                  <th className="py-2 pr-4 font-semibold">Actor</th>
+                  <th className="py-2 font-semibold">Entity &amp; Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {logs.map((log) => (
+                  <tr key={log._id} className="border-b border-[var(--color-border)]/60">
+                    <td className="py-2.5 pr-4 whitespace-nowrap text-[var(--color-text-muted)]">
+                      {new Date(log.createdAt).toLocaleString()}
+                    </td>
+                    <td className="py-2.5 pr-4 font-semibold text-[var(--color-primary)]">{log.action}</td>
+                    <td className="py-2.5 pr-4">
+                      {typeof log.actorId === 'object' ? `${log.actorId.name} (${log.actorRole})` : log.actorRole}
+                    </td>
+                    <td className="py-2.5 text-[var(--color-text-muted)]">
+                      {log.entityType} ({log.entityId || '—'})
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

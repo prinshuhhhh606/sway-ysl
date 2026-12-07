@@ -1,0 +1,780 @@
+export type ListingStatus =
+  | 'DRAFT'
+  | 'PENDING_APPROVAL'
+  | 'ACTIVE'
+  | 'REJECTED'
+  | 'SOLD'
+  | 'EXPIRED'
+  | 'INACTIVE';
+
+export type InventoryStatus = 'AVAILABLE' | 'RESERVED' | 'SOLD' | 'OUT_OF_STOCK';
+export type ListingCondition = 'New' | 'Like New' | 'Good' | 'Fair';
+
+export interface CategorySpecField {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'select';
+  options?: string[];
+  required?: boolean;
+  placeholder?: string;
+}
+
+export interface CategoryItem {
+  _id: string;
+  name: string;
+  slug: string;
+  description: string;
+  icon: string;
+  subcategories: string[];
+  policyNote?: string;
+  specFields: CategorySpecField[];
+  isActive?: boolean;
+}
+
+export interface ListingImage {
+  url: string;
+  filename?: string;
+  isCover: boolean;
+  order: number;
+}
+
+export interface ListingItem {
+  _id: string;
+  sellerId: string | { _id: string; name: string; profileImage?: string; location?: { city?: string } };
+  sellerProfileId?: {
+    displayName?: string;
+    businessName?: string;
+    about?: string;
+    city?: string;
+    state?: string;
+    memberSince?: string;
+    ratingAverage?: number;
+    ratingCount?: number;
+    emailVerified?: boolean;
+    phoneVerified?: boolean;
+    kycStatus?: string;
+    isVerifiedSeller?: boolean;
+    businessVerified?: boolean;
+    phone?: string;
+  };
+  title: string;
+  brand: string;
+  model: string;
+  category: string;
+  subcategory: string;
+  description: string;
+  condition: ListingCondition;
+  ageOfProduct: string;
+  warrantyAvailable: boolean;
+  price: number;
+  originalPrice?: number | null;
+  negotiable: boolean;
+  priceType: 'Fixed' | 'Negotiable';
+  checkoutEnabled: boolean;
+  images: ListingImage[];
+  videoUrl?: string;
+  location: {
+    state: string;
+    city: string;
+    area: string;
+    pincode: string;
+    lat?: number | null;
+    lng?: number | null;
+  };
+  specifications: Record<string, string | number | boolean>;
+  sku?: string;
+  inventoryQuantity?: number;
+  reservedQuantity?: number;
+  inventoryStatus?: InventoryStatus;
+  lowInventoryThreshold?: number;
+  branchName?: string;
+  scheduledPublishAt?: string | null;
+  lastAutoSavedAt?: string | null;
+  seoTitle?: string;
+  seoDescription?: string;
+  tags?: string[];
+  qualityScore?: number;
+  completenessPercent?: number;
+  seoSuggestions?: string[];
+  prohibitedFlags?: string[];
+  status: ListingStatus;
+  rejectionReason?: string;
+  publishedAt?: string | null;
+  expiresAt?: string | null;
+  soldAt?: string | null;
+  impressionsCount?: number;
+  viewsCount: number;
+  uniqueViewsCount: number;
+  enquiriesCount: number;
+  favouritesCount: number;
+  shareClicksCount?: number;
+  contactClicksCount?: number;
+  activePromotion?: {
+    planKey?: string;
+    planTitle?: string;
+    boostScore?: number;
+    expiresAt?: string | null;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListingTemplateItem {
+  _id: string;
+  name: string;
+  category: string;
+  subcategory?: string;
+  brand?: string;
+  condition?: ListingCondition;
+  priceType?: 'Fixed' | 'Negotiable';
+  descriptionTemplate?: string;
+  location?: { state?: string; city?: string; area?: string; pincode?: string };
+  specifications?: Record<string, string>;
+  tags?: string[];
+  createdAt: string;
+}
+
+export interface ListingVersionItem {
+  _id: string;
+  listingId: string;
+  versionNumber: number;
+  snapshot: Partial<ListingItem>;
+  changedBy?: { _id: string; name: string };
+  changeSummary: string;
+  createdAt: string;
+}
+
+export type OfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'COUNTERED' | 'EXPIRED' | 'WITHDRAWN';
+
+export interface OfferItem {
+  _id: string;
+  listingId: {
+    _id: string;
+    title: string;
+    price: number;
+    images: ListingImage[];
+    status: string;
+    inventoryStatus?: InventoryStatus;
+    inventoryQuantity?: number;
+    reservedQuantity?: number;
+  };
+  sellerId: string | { _id: string; name: string; profileImage?: string };
+  buyerId: { _id: string; name: string; profileImage?: string; location?: { city?: string } };
+  conversationId?: string | null;
+  originalListingPrice: number;
+  offeredPrice: number;
+  counterPrice?: number | null;
+  quantity: number;
+  note?: string;
+  sellerNote?: string;
+  status: OfferStatus;
+  expiresAt: string;
+  respondedAt?: string | null;
+  history: Array<{
+    action: string;
+    actorRole: 'BUYER' | 'SELLER' | 'SYSTEM';
+    price?: number | null;
+    note?: string;
+    createdAt: string;
+  }>;
+  createdAt: string;
+}
+
+export interface ReservationItem {
+  _id: string;
+  listingId: { _id: string; title: string; price: number; images: ListingImage[]; status: string; inventoryStatus?: InventoryStatus };
+  buyerId?: { _id: string; name: string } | null;
+  quantity: number;
+  note?: string;
+  status: 'ACTIVE' | 'RELEASED' | 'EXPIRED' | 'CONVERTED_TO_ORDER';
+  expiresAt: string;
+  createdAt: string;
+}
+
+export type LeadStatus = 'NEW' | 'CONTACTED' | 'NEGOTIATING' | 'CONVERTED' | 'LOST';
+export type LeadPriority = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export interface BuyerLeadItem {
+  _id: string;
+  buyerId?: {
+    _id: string;
+    name: string;
+    profileImage?: string;
+    location?: { city?: string };
+    email?: string;
+    phone?: string;
+  };
+  listingId?: {
+    _id: string;
+    title: string;
+    price: number;
+    images: ListingImage[];
+    status: string;
+  } | null;
+  conversationId?: {
+    _id: string;
+    lastMessageText?: string;
+    lastMessageAt?: string;
+    unreadBySeller?: number;
+  } | null;
+  source: string;
+  status: LeadStatus;
+  priority: LeadPriority;
+  contactConsentGranted: boolean;
+  lastContactAt: string;
+  followUpAt?: string | null;
+  enquiryCount: number;
+  responseCount: number;
+  isRepeatBuyer: boolean;
+  notes: Array<{
+    _id: string;
+    text: string;
+    authorId?: { _id?: string; name?: string } | string;
+    createdAt: string;
+  }>;
+  createdAt: string;
+}
+
+export interface StoreBranch {
+  _id?: string;
+  branchName: string;
+  city: string;
+  state: string;
+  pincode: string;
+  address: string;
+  phone?: string;
+  isPrimary?: boolean;
+}
+
+export interface SellerStoreItem {
+  _id?: string;
+  userId?: string;
+  sellerUserId?: string;
+  storeName: string;
+  username: string;
+  displayName?: string;
+  logoUrl: string;
+  bannerUrl: string;
+  description: string;
+  businessInfo?: {
+    legalName?: string;
+    gstNumber?: string;
+    businessType?: string;
+    supportEmail?: string;
+    supportHours?: string;
+  };
+  branches?: StoreBranch[];
+  socialLinks?: {
+    whatsapp?: string;
+    instagram?: string;
+    facebook?: string;
+    website?: string;
+  };
+  publicContactPreferences?: {
+    showPhone?: boolean;
+    showEmail?: boolean;
+    showAddress?: boolean;
+    showSoldListings?: boolean;
+    allowOffers?: boolean;
+  };
+  featuredListingIds?: string[];
+  location?: { city?: string; state?: string; address?: string };
+  verification?: {
+    emailVerified?: boolean;
+    phoneVerified?: boolean;
+    kycVerified?: boolean;
+    isVerifiedSeller?: boolean;
+    businessVerified?: boolean;
+  };
+  ratingAverage?: number;
+  ratingCount?: number;
+  memberSince?: string;
+  followersCount?: number;
+  isFollowing?: boolean;
+  isFeaturedStore?: boolean;
+  showSoldListings?: boolean;
+  allowOffers?: boolean;
+  publicPhone?: string;
+  publicEmail?: string;
+  viewCount?: number;
+  contactClicks?: number;
+}
+
+export interface SellerReviewItem {
+  _id: string;
+  rating: number;
+  title?: string;
+  comment: string;
+  isVerifiedTransaction?: boolean;
+  sellerResponse?: string;
+  sellerRespondedAt?: string | null;
+  moderationStatus?: 'VISIBLE' | 'FLAGGED' | 'HIDDEN';
+  buyerId?: { name: string; profileImage?: string; location?: { city?: string } };
+  listingId?: { _id: string; title: string } | null;
+  createdAt: string;
+}
+
+export interface SellerCouponItem {
+  _id: string;
+  code: string;
+  title?: string;
+  discountType: 'PERCENT' | 'FLAT';
+  discountValue: number;
+  maxDiscountAmount?: number | null;
+  minOrderAmount: number;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface SellerCampaignItem {
+  _id: string;
+  campaignName: string;
+  channel: 'WHATSAPP' | 'FACEBOOK' | 'INSTAGRAM' | 'QR_CODE' | 'DIRECT_LINK' | 'STOREFRONT';
+  listingId?: { _id: string; title: string; price: number } | null;
+  clicks: number;
+  shareCount: number;
+  qrScans: number;
+  conversions: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type StaffRole = 'OWNER' | 'MANAGER' | 'LISTING_MANAGER' | 'SUPPORT_AGENT' | 'ANALYST';
+
+export interface SellerStaffItem {
+  _id: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  permissions: string[];
+  assignedBranch: string;
+  status: 'ACTIVE' | 'SUSPENDED' | 'REMOVED';
+  staffUserId?: { _id: string; name: string; email: string; profileImage?: string };
+  createdAt: string;
+}
+
+export interface SellerInvitationItem {
+  _id: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  assignedBranch: string;
+  status: 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface SellerSession {
+  sessionId: string;
+  device: string;
+  ip: string;
+  locationHint?: string;
+  isNewDevice?: boolean;
+  isSuspicious?: boolean;
+  suspiciousReason?: string;
+  isActive?: boolean;
+  rememberMe: boolean;
+  createdAt: string;
+  lastActiveAt: string;
+}
+
+export interface SellerVerificationInfo {
+  emailVerified: boolean;
+  phoneVerified: boolean;
+  businessVerified: boolean;
+  verificationBadge: 'NONE' | 'VERIFIED_SELLER' | 'VERIFIED_BUSINESS';
+  kycStatus: 'unverified' | 'pending' | 'verified' | 'rejected';
+  kycDocumentType?: string;
+  kycDocumentLast4?: string;
+  kycRejectionReason?: string;
+  gstNumber?: string;
+  twoFactorEnabled: boolean;
+  suspensionStatus: 'ACTIVE' | 'SUSPENDED';
+  suspensionReason?: string;
+  appealStatus: 'NONE' | 'SUBMITTED' | 'APPROVED' | 'REJECTED';
+  appealMessage?: string;
+  appealAdminNote?: string;
+  riskScore: number;
+  securityEvents: Array<{
+    event: string;
+    severity: 'INFO' | 'WARNING' | 'CRITICAL';
+    ip?: string;
+    device?: string;
+    details?: string;
+    createdAt: string;
+  }>;
+}
+
+export interface SellerProfile {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  phone: string;
+  businessName: string;
+  gstNumber?: string;
+  about: string;
+  profileImage: string;
+  address: string;
+  city: string;
+  state: string;
+  pincode: string;
+  emailVerified: boolean;
+  phoneVerified: boolean;
+  kycStatus: 'unverified' | 'pending' | 'verified' | 'rejected';
+  kycDocumentType?: string;
+  kycDocumentLast4?: string;
+  isVerifiedSeller?: boolean;
+  businessVerified?: boolean;
+  riskScore?: number;
+  suspensionStatus?: 'ACTIVE' | 'SUSPENDED';
+  suspensionReason?: string;
+  memberSince: string;
+  ratingAverage: number;
+  ratingCount: number;
+  bankDetails: {
+    accountHolderName: string;
+    bankName: string;
+    accountNumberMasked: string;
+    accountLast4: string;
+    ifscCode: string;
+    upiId: string;
+  };
+  emailPreferences: {
+    enquiries: boolean;
+    orderUpdates: boolean;
+    listingAlerts: boolean;
+    promotions: boolean;
+  };
+  notificationPreferences: {
+    inApp: boolean;
+    email: boolean;
+    push: boolean;
+    soundEnabled: boolean;
+  };
+  privacySettings: {
+    showPhoneToBuyers: boolean;
+    showCityOnly: boolean;
+    showOnlineStatus: boolean;
+  };
+  quickReplies?: Array<{ label: string; text: string }>;
+  autoFaqEnabled?: boolean;
+  autoFaqMessage?: string;
+  blockedUsers: Array<{ _id: string; name: string; profileImage?: string; location?: { city?: string } }>;
+  activeSessions: SellerSession[];
+}
+
+export interface SellerDashboardResponse {
+  seller: SellerProfile;
+  summary: {
+    totalListings: number;
+    totalActiveListings: number;
+    pendingApproval: number;
+    totalViews: number;
+    totalEnquiries: number;
+    totalFavourites: number;
+    soldProducts: number;
+    totalRevenue: number;
+  };
+  recentListings: ListingItem[];
+  recentEnquiries: ConversationItem[];
+  recentOrders: OrderItem[];
+  listingPerformance: Array<{
+    id: string;
+    title: string;
+    category: string;
+    price: number;
+    status: ListingStatus;
+    views: number;
+    enquiries: number;
+    favourites: number;
+    ctr: number;
+  }>;
+  monthlyCharts: Array<{
+    key: string;
+    month: string;
+    views: number;
+    enquiries: number;
+  }>;
+}
+
+export interface ConversationItem {
+  _id: string;
+  listing: {
+    _id: string;
+    title: string;
+    price: number;
+    images: ListingImage[];
+    status: ListingStatus;
+    negotiable?: boolean;
+    location?: { city?: string };
+  };
+  roleInConversation: 'seller' | 'buyer';
+  otherUser: {
+    id: string;
+    name: string;
+    profileImage: string;
+    city: string;
+    online: boolean;
+    lastSeenAt?: string | null;
+  };
+  lastMessageText: string;
+  lastMessageAt: string;
+  unreadCount: number;
+  isArchived: boolean;
+  isBlocked: boolean;
+  blockedByMe: boolean;
+  suspiciousFlagged?: boolean;
+  pinnedMessageIds?: string[];
+  pinnedCount?: number;
+}
+
+export interface MessageItem {
+  _id: string;
+  conversationId: string;
+  senderId: string;
+  receiverId: string;
+  type: 'text' | 'image' | 'enquiry' | 'system' | 'voice' | 'document' | 'offer';
+  text: string;
+  imageUrl?: string;
+  voiceUrl?: string;
+  documentUrl?: string;
+  attachmentName?: string;
+  offerId?: OfferItem | string | null;
+  pinned?: boolean;
+  translatedText?: string;
+  spamFlag?: boolean;
+  suspiciousReason?: string;
+  deliveryStatus?: 'SENT' | 'DELIVERED' | 'READ';
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export type OrderStatus =
+  | 'NEW'
+  | 'ACCEPTED'
+  | 'REJECTED'
+  | 'PROCESSING'
+  | 'SHIPPED'
+  | 'DELIVERED'
+  | 'CANCELLED'
+  | 'RETURN_REQUESTED'
+  | 'REFUNDED';
+
+export interface OrderItem {
+  _id: string;
+  orderNumber: string;
+  listingId: {
+    _id: string;
+    title: string;
+    sku?: string;
+    price: number;
+    images: ListingImage[];
+    category: string;
+    location?: { city?: string };
+  };
+  buyerId: { _id: string; name: string; location?: { city?: string } };
+  quantity: number;
+  itemPrice: number;
+  platformFee: number;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED';
+  paymentMethod: string;
+  shippingAddress: {
+    fullName: string;
+    line1: string;
+    city: string;
+    state: string;
+    pincode: string;
+    maskedPhone: string;
+  };
+  tracking?: {
+    carrier?: string;
+    trackingNumber?: string;
+    trackingUrl?: string;
+    shippedAt?: string | null;
+    deliveredAt?: string | null;
+  };
+  rejectionReason?: string;
+  returnReason?: string;
+  statusHistory: Array<{ status: string; note: string; updatedAt: string }>;
+  createdAt: string;
+}
+
+export interface InvoiceData {
+  invoiceNumber: string;
+  issuedAt: string;
+  orderNumber: string;
+  sellerName: string;
+  sellerGstNumber?: string;
+  sellerAddress?: string;
+  buyerName: string;
+  buyerCity: string;
+  buyerState: string;
+  buyerPincode: string;
+  itemTitle: string;
+  sku?: string;
+  quantity: number;
+  itemPrice: number;
+  platformFee: number;
+  netSellerAmount: number;
+  totalPaidByBuyer: number;
+  paymentMethod: string;
+  paymentStatus: string;
+  orderStatus: string;
+}
+
+export interface EarningsSummary {
+  totalEarnings: number;
+  pendingPayments: number;
+  completedPayments: number;
+  refunds: number;
+  commissionFees: number;
+  totalPayouts: number;
+  availableBalance: number;
+  bankDetails: SellerProfile['bankDetails'];
+  razorpayConfigured: boolean;
+}
+
+export interface TransactionItem {
+  _id: string;
+  type: 'ORDER_PAYMENT' | 'PLATFORM_FEE' | 'PAYOUT' | 'REFUND' | 'PROMOTION_PAYMENT';
+  grossAmount: number;
+  platformFee: number;
+  netAmount: number;
+  currency: string;
+  status: 'PENDING' | 'COMPLETED' | 'FAILED' | 'REFUNDED';
+  provider: string;
+  reference: string;
+  payoutDestination?: { method?: string; maskedTarget?: string };
+  orderId?: { orderNumber?: string; status?: string };
+  promotionId?: { planTitle?: string; durationDays?: number };
+  createdAt: string;
+}
+
+export interface PromotionPlanItem {
+  _id: string;
+  key: string;
+  title: string;
+  tagline: string;
+  durationDays: number;
+  price: number;
+  boostScore: number;
+  benefits: string[];
+  badgeLabel: string;
+  isActive: boolean;
+}
+
+export interface PromotionItem {
+  _id: string;
+  listingId: { _id: string; title: string; price: number; images: ListingImage[]; status: string };
+  planKey: string;
+  planTitle: string;
+  durationDays: number;
+  price: number;
+  status: 'PENDING_PAYMENT' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  createdAt: string;
+}
+
+export interface AnalyticsData {
+  range: string;
+  window?: { startDate: string; endDate: string; days: number };
+  kpis: {
+    totalImpressions?: number;
+    totalListingViews: number;
+    uniqueViews: number;
+    buyerEnquiries: number;
+    favourites: number;
+    shareClicks?: number;
+    contactClicks?: number;
+    clickThroughRate: number;
+    enquiryConversionRate?: number;
+    soldListings: number;
+    conversionRate: number;
+    averageSellingPrice?: number;
+    averageResponseMinutes?: number;
+    sellerResponseRate?: number;
+    platformRevenue?: number;
+    deliveredOrdersCount?: number;
+    totalOffers?: number;
+    acceptedOffers?: number;
+    followersCount?: number;
+    totalListings: number;
+  };
+  salesFunnel?: Array<{ stage: string; count: number }>;
+  comparison?: { viewsChangePct: number; enquiriesChangePct: number };
+  performanceSeries: Array<{
+    label: string;
+    views: number;
+    uniqueViews: number;
+    enquiries: number;
+    revenue?: number;
+  }>;
+  bestPerformingListings: Array<{
+    id: string;
+    title: string;
+    category: string;
+    price: number;
+    status: string;
+    impressions?: number;
+    views: number;
+    uniqueViews: number;
+    enquiries: number;
+    favourites: number;
+    shareClicks?: number;
+    contactClicks?: number;
+    qualityScore?: number;
+    ctr: number;
+  }>;
+  categoryPerformance: Array<{
+    category: string;
+    listings: number;
+    impressions?: number;
+    views: number;
+    enquiries: number;
+    sold: number;
+    revenue?: number;
+  }>;
+}
+
+export interface NotificationItem {
+  _id: string;
+  type: string;
+  category?: string;
+  title: string;
+  body: string;
+  link: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface SupportTicketItem {
+  _id: string;
+  ticketNumber: string;
+  type: 'SUPPORT' | 'BUG_REPORT' | 'DISPUTE';
+  category: string;
+  subject: string;
+  description: string;
+  priority: 'LOW' | 'MEDIUM' | 'HIGH';
+  status: 'OPEN' | 'IN_PROGRESS' | 'WAITING_FOR_SELLER' | 'RESOLVED' | 'CLOSED';
+  attachments?: string[];
+  adminNotes?: string;
+  createdAt: string;
+}
+
+export interface SupportMessageItem {
+  _id: string;
+  ticketId: string;
+  senderId: { _id: string; name: string; role: string } | string;
+  senderRole: 'SELLER' | 'ADMIN' | 'SUPER_ADMIN';
+  body: string;
+  attachments?: string[];
+  createdAt: string;
+}

@@ -1,0 +1,351 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { SellerVerification } from '../models/SellerVerification.js';
+import { SellerSession } from '../models/SellerSession.js';
+import { Seller } from '../models/Seller.js';
+import { User } from '../models/User.js';
+import { Listing } from '../models/Listing.js';
+import { SupportTicket } from '../models/SupportTicket.js';
+import { SellerNotificationPreference } from '../models/SellerNotificationPreference.js';
+import { NOTIFICATION_TYPES } from '../models/Notification.js';
+import { ApiError } from '../utils/ApiError.js';
+import { generateBase32Secret, verifyTotpCode } from '../utils/totp.js';
+import {
+  persistPrivateKycUpload,
+  resolvePrivateUploadPath,
+} from '../middleware/upload.middleware.js';
+import { createNotification } from './notification.service.js';
+import { disconnectUserSockets } from '../socket/index.js';
+
+export async function ensureSellerVerification(userId, sellerDoc = null) {
+  let ver = await SellerVerification.findOne({ userId });
+  const seller = sellerDoc || (await Seller.findOne({ userId }));
+  if (!ver && seller) {
+    ver = await SellerVerification.create({
+      userId,
+      sellerId: seller._id,
+      emailVerified: Boolean(seller.emailVerified),
+      phoneVerified: Boolean(seller.phoneVerified),
+      businessVerified: Boolean(seller.businessVerified),
+      kycStatus: seller.kycStatus || 'unverified',
+      gstNumber: seller.gstNumber || '',
+    });
+  }
+  return ver;
+}
+
+export async function recordLoginSessionAndAlerts({
+  userId,
+  sellerId,
+  userAgent = 'Web Browser',
+  ip = '',
+  rememberMe = false,
+  isNewAccount = false,
+}) {
+  const sessionId = crypto.randomUUID();
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(`${userId}:${userAgent}`)
+    .digest('hex')
+    .slice(0, 16);
+
+  const existingSameDevice = await SellerSession.exists({
+    userId,
+    deviceFingerprint: fingerprint,
+  });
+  const priorSessionCount = await SellerSession.countDocuments({ userId });
+  const isNewDevice = !isNewAccount && priorSessionCount > 0 && !existingSameDevice;
+  const isSuspicious = Boolean(isNewDevice);
+
+  const session = await SellerSession.create({
+    userId,
+    sellerId,
+    sessionId,
+    device: userAgent.slice(0, 180),
+    deviceFingerprint: fingerprint,
+    ip,
+    locationHint: ip === '127.0.0.1' || ip === '::1' ? 'Local Network' : ip ? `IP ${ip}` : 'Unknown',
+    isNewDevice,
+    isSuspicious,
+    suspiciousReason: isSuspicious ? 'New browser/device signature detected' : '',
+    rememberMe,
+    isActive: true,
+    lastActiveAt: new Date(),
+  });
+
+  const ver = await ensureSellerVerification(userId);
+  if (ver) {
+    ver.securityEvents.unshift({
+      event: isNewAccount ? 'SELLER_REGISTERED' : isNewDevice ? 'NEW_DEVICE_LOGIN' : 'LOGIN_SUCCESS',
+      severity: isNewDevice ? 'WARNING' : 'INFO',
+      ip,
+      device: userAgent.slice(0, 120),
+      details: isNewDevice
+        ? 'Signed in from a previously unseen device/browser'
+        : 'Authenticated session started',
+    });
+    ver.securityEvents = ver.securityEvents.slice(0, 30);
+    await ver.save();
+  }
+
+  if (isNewDevice) {
+    await createNotification({
+      userId,
+      type: NOTIFICATION_TYPES.SUSPICIOUS_LOGIN,
+      title: 'New device login detected',
+      body: `A new sign-in occurred from ${userAgent.slice(0, 60)}. Review Active Sessions if this wasn't you.`,
+      link: '/seller/settings',
+      metadata: { sessionId, ip },
+    });
+  }
+
+  return session;
+}
+
+export async function getSellerSecurityCenter(userId) {
+  const [seller, verification, sessions, notifPrefs] = await Promise.all([
+    Seller.findOne({ userId }),
+    ensureSellerVerification(userId),
+    SellerSession.find({ userId }).sort({ createdAt: -1 }).limit(20),
+    SellerNotificationPreference.findOne({ userId }),
+  ]);
+
+  return {
+    verification,
+    sessions,
+    notificationPreferences: notifPrefs || {
+      inApp: true,
+      email: true,
+      push: false,
+      soundEnabled: true,
+      categories: {
+        enquiries: true,
+        messages: true,
+        offers: true,
+        listings: true,
+        orders: true,
+        payments: true,
+        promotions: true,
+        security: true,
+      },
+    },
+    sellerStatus: {
+      suspensionStatus: verification?.suspensionStatus || seller?.suspensionStatus || 'ACTIVE',
+      suspensionReason: verification?.suspensionReason || seller?.suspensionReason || '',
+      riskScore: verification?.riskScore ?? seller?.riskScore ?? 0,
+      appealStatus: verification?.appealStatus || 'NONE',
+    },
+  };
+}
+
+export async function setupSellerTwoFactor(userId) {
+  const user = await User.findById(userId).select('email');
+  const ver = await ensureSellerVerification(userId);
+  if (!user || !ver) throw new ApiError(404, 'Seller profile not found');
+
+  const secret = generateBase32Secret();
+  ver.twoFactorSecret = secret;
+  await ver.save();
+
+  const issuer = encodeURIComponent('SWAYYSL Seller Studio');
+  const label = encodeURIComponent(`SWAYYSL:${user.email}`);
+  const otpauthUrl = `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}`;
+
+  return {
+    secret,
+    otpauthUrl,
+    alreadyEnabled: Boolean(ver.twoFactorEnabled),
+  };
+}
+
+export async function verifyAndEnableTwoFactor(userId, code) {
+  const ver = await SellerVerification.findOne({ userId }).select('+twoFactorSecret');
+  if (!ver || !ver.twoFactorSecret) {
+    throw new ApiError(400, 'Initialize 2FA setup first');
+  }
+  if (!verifyTotpCode(ver.twoFactorSecret, code)) {
+    throw new ApiError(400, 'Invalid 6-digit authenticator code');
+  }
+
+  ver.twoFactorEnabled = true;
+  ver.securityEvents.unshift({
+    event: 'TWO_FACTOR_ENABLED',
+    severity: 'INFO',
+    details: 'Two-factor authenticator verification activated',
+  });
+  ver.securityEvents = ver.securityEvents.slice(0, 30);
+  await ver.save();
+
+  return { twoFactorEnabled: true };
+}
+
+export async function disableTwoFactor(userId, password) {
+  const user = await User.findById(userId).select('+password');
+  if (!user) throw new ApiError(404, 'User not found');
+  const ok = await user.comparePassword(password || '');
+  if (!ok) throw new ApiError(400, 'Incorrect password');
+
+  const ver = await SellerVerification.findOne({ userId }).select('+twoFactorSecret');
+  if (ver) {
+    ver.twoFactorEnabled = false;
+    ver.twoFactorSecret = '';
+    ver.securityEvents.unshift({
+      event: 'TWO_FACTOR_DISABLED',
+      severity: 'WARNING',
+      details: 'Two-factor authentication was disabled',
+    });
+    await ver.save();
+  }
+  return { twoFactorEnabled: false };
+}
+
+export async function submitPrivateKyc(userId, { documentType, documentNumber, gstNumber = '', file }) {
+  const seller = await Seller.findOne({ userId });
+  if (!seller) throw new ApiError(404, 'Seller profile not found');
+  const ver = await ensureSellerVerification(userId, seller);
+
+  const cleanDocNum = (documentNumber || '').trim();
+  if (!documentType || cleanDocNum.length < 4) {
+    throw new ApiError(400, 'Valid document type and ID number required');
+  }
+
+  let savedFile = null;
+  if (file) {
+    savedFile = await persistPrivateKycUpload(file);
+  }
+
+  seller.kycStatus = 'pending';
+  seller.kycDocumentType = documentType;
+  seller.kycDocumentLast4 = cleanDocNum.slice(-4);
+  seller.kycSubmittedAt = new Date();
+  if (gstNumber) seller.gstNumber = gstNumber.trim().toUpperCase();
+  await seller.save();
+
+  ver.kycStatus = 'pending';
+  ver.kycDocumentType = documentType;
+  ver.kycDocumentLast4 = cleanDocNum.slice(-4);
+  if (savedFile) {
+    ver.kycDocumentPath = savedFile.storagePath;
+    ver.kycDocumentMimeType = savedFile.mimeType;
+  }
+  if (gstNumber) ver.gstNumber = gstNumber.trim().toUpperCase();
+  ver.securityEvents.unshift({
+    event: 'KYC_SUBMITTED',
+    severity: 'INFO',
+    details: `${documentType} ending in ${ver.kycDocumentLast4} submitted for verification`,
+  });
+  await ver.save();
+
+  await createNotification({
+    userId,
+    type: NOTIFICATION_TYPES.VERIFICATION_UPDATED,
+    title: 'KYC verification submitted',
+    body: `Your ${documentType} document is under admin review.`,
+    link: '/seller/profile',
+  });
+
+  return { seller, verification: ver };
+}
+
+export async function readRestrictedKycDocument(requestingUser, targetUserId) {
+  const isOwner = requestingUser._id.toString() === targetUserId.toString();
+  const isAdmin = ['ADMIN', 'SUPER_ADMIN'].includes(requestingUser.role);
+  if (!isOwner && !isAdmin) {
+    throw new ApiError(403, 'KYC identity documents are strictly private');
+  }
+
+  const ver = await SellerVerification.findOne({ userId: targetUserId }).select(
+    '+kycDocumentPath +kycDocumentMimeType'
+  );
+  if (!ver || !ver.kycDocumentPath) {
+    throw new ApiError(404, 'No uploaded KYC document found');
+  }
+
+  const absPath = resolvePrivateUploadPath(ver.kycDocumentPath);
+  if (!fs.existsSync(absPath)) {
+    throw new ApiError(404, 'KYC file missing on storage');
+  }
+
+  return {
+    buffer: await fs.promises.readFile(absPath),
+    mimeType: ver.kycDocumentMimeType || 'application/octet-stream',
+  };
+}
+
+export async function submitAccountAppeal(userId, appealMessage) {
+  if (!appealMessage || appealMessage.trim().length < 15) {
+    throw new ApiError(400, 'Please describe your appeal in at least 15 characters');
+  }
+  const ver = await ensureSellerVerification(userId);
+  ver.appealStatus = 'SUBMITTED';
+  ver.appealMessage = appealMessage.trim();
+  ver.securityEvents.unshift({
+    event: 'APPEAL_SUBMITTED',
+    severity: 'WARNING',
+    details: 'Seller submitted suspension/account review appeal',
+  });
+  await ver.save();
+  return ver;
+}
+
+export async function submitFraudOrFakeReport(reporterUser, { targetType, targetId, reason }) {
+  if (!reason || reason.trim().length < 6) {
+    throw new ApiError(400, 'Please explain the issue clearly');
+  }
+
+  const ticket = await SupportTicket.create({
+    userId: reporterUser._id,
+    ticketNumber: `FRD-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+    type: 'DISPUTE',
+    category: targetType === 'FAKE_LISTING' ? 'Fake Listing Report' : 'Fraudulent Buyer Report',
+    subject: `${targetType}: ${targetId}`,
+    description: reason.trim(),
+    listingId: targetType === 'FAKE_LISTING' ? targetId : null,
+    priority: 'HIGH',
+  });
+
+  if (targetType === 'FAKE_LISTING' && targetId) {
+    await Listing.updateOne({ _id: targetId }, { $inc: { reportCount: 1 } });
+  } else if (targetType === 'BUYER' && targetId) {
+    await Seller.updateOne({ userId: targetId }, { $inc: { riskScore: 15 } });
+  }
+
+  return ticket;
+}
+
+export async function revokeSellerSessionById(userId, sessionId) {
+  const [seller] = await Promise.all([
+    Seller.findOne({ userId }),
+    SellerSession.updateOne(
+      { userId, sessionId },
+      { $set: { isActive: false, revokedAt: new Date() } }
+    ),
+  ]);
+  if (seller) {
+    seller.activeSessions = (seller.activeSessions || []).filter((s) => s.sessionId !== sessionId);
+    await seller.save();
+  }
+  disconnectUserSockets(userId, 'SESSION_REVOKED');
+  const sessions = await SellerSession.find({ userId }).sort({ createdAt: -1 }).limit(20);
+  return { sessions };
+}
+
+export async function updateNotificationPreferences(userId, payload) {
+  const pref = await SellerNotificationPreference.findOneAndUpdate(
+    { userId },
+    { $set: payload },
+    { upsert: true, new: true }
+  );
+  await Seller.updateOne(
+    { userId },
+    {
+      $set: {
+        'notificationPreferences.inApp': pref.inApp,
+        'notificationPreferences.email': pref.email,
+        'notificationPreferences.push': pref.push,
+        'notificationPreferences.soundEnabled': pref.soundEnabled,
+      },
+    }
+  );
+  return pref;
+}

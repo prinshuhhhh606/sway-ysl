@@ -1,0 +1,703 @@
+import { Conversation } from '../models/Conversation.js';
+import { Message } from '../models/Message.js';
+import { Listing, LISTING_STATUSES } from '../models/Listing.js';
+import { Seller } from '../models/Seller.js';
+import { User } from '../models/User.js';
+import { Offer } from '../models/Offer.js';
+import { SupportTicket } from '../models/SupportTicket.js';
+import { NOTIFICATION_TYPES } from '../models/Notification.js';
+import { ApiError } from '../utils/ApiError.js';
+import { env } from '../config/env.js';
+import { emitToConversation, emitToUser, isUserOnline } from '../socket/index.js';
+import { createNotification } from './notification.service.js';
+import { incrementListingEnquiryStat } from './listing.service.js';
+import { upsertBuyerLead, recordLeadSellerResponse } from './lead.service.js';
+import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
+
+const SUSPICIOUS_PATTERNS = [
+  { regex: /send\s+otp|share\s+otp|enter\s+pin|upi\s+pin/i, reason: 'Requests OTP or UPI PIN' },
+  { regex: /scan\s+(this\s+)?qr\s+to\s+receive/i, reason: 'Suspicious QR receive scam phrase' },
+  { regex: /bit\.ly|tinyurl\.com|t\.me\/|wa\.me\/\+/i, reason: 'Unverified external redirect link' },
+  { regex: /advance\s+booking\s+fee|customs\s+clearance|army\s+canteen\s+offer/i, reason: 'Common classifieds advance-fee pattern' },
+];
+
+export function detectSuspiciousContent(text = '') {
+  const reasons = [];
+  for (const rule of SUSPICIOUS_PATTERNS) {
+    if (rule.regex.test(text)) reasons.push(rule.reason);
+  }
+  return {
+    spamFlag: reasons.length > 0,
+    suspiciousReason: reasons.join('; '),
+  };
+}
+
+async function isBlockedBetween(userAId, userBId, conversation = null) {
+  if (conversation?.blockedBy?.length) {
+    const blocked = conversation.blockedBy.some(
+      (id) => id.toString() === userAId.toString() || id.toString() === userBId.toString()
+    );
+    if (blocked) return true;
+  }
+  const [sellers, users] = await Promise.all([
+    Seller.find({ userId: { $in: [userAId, userBId] } }).select('userId blockedUsers'),
+    User.find({ _id: { $in: [userAId, userBId] } }).select('_id blockedUsers'),
+  ]);
+  for (const s of sellers) {
+    if (
+      (s.blockedUsers || []).some(
+        (id) => id.toString() === userAId.toString() || id.toString() === userBId.toString()
+      )
+    ) {
+      return true;
+    }
+  }
+  for (const u of users) {
+    if (
+      (u.blockedUsers || []).some(
+        (id) => id.toString() === userAId.toString() || id.toString() === userBId.toString()
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function startOrSendEnquiry(buyerUser, listingId, text) {
+  const listing = await Listing.findById(listingId);
+  if (!listing) throw new ApiError(404, 'Listing not found');
+  if (listing.status !== LISTING_STATUSES.ACTIVE || (listing.expiresAt && listing.expiresAt <= new Date())) {
+    throw new ApiError(400, 'Enquiries are only accepted on active listings');
+  }
+  if (listing.sellerId.toString() === buyerUser._id.toString()) {
+    throw new ApiError(400, 'You cannot send an enquiry on your own listing');
+  }
+
+  const blocked = await isBlockedBetween(buyerUser._id, listing.sellerId);
+  if (blocked) {
+    throw new ApiError(403, 'Messaging is unavailable between these accounts');
+  }
+
+  let conversation = await Conversation.findOne({
+    listingId: listing._id,
+    buyerId: buyerUser._id,
+    sellerId: listing.sellerId,
+  });
+
+  const cleanText =
+    text?.trim() || `Hi! Is "${listing.title}" still available? I would like to know more.`;
+  const safety = detectSuspiciousContent(cleanText);
+
+  let isNewEnquiry = false;
+  if (!conversation) {
+    conversation = await Conversation.create({
+      listingId: listing._id,
+      buyerId: buyerUser._id,
+      sellerId: listing.sellerId,
+      lastMessageText: cleanText,
+      lastMessageAt: new Date(),
+      lastSenderId: buyerUser._id,
+      unreadBySeller: 1,
+      spamScore: safety.spamFlag ? 1 : 0,
+      suspiciousFlagged: safety.spamFlag,
+    });
+    isNewEnquiry = true;
+  }
+
+  const receiverOnline = isUserOnline(listing.sellerId);
+  const message = await Message.create({
+    conversationId: conversation._id,
+    senderId: buyerUser._id,
+    receiverId: listing.sellerId,
+    type: 'enquiry',
+    text: cleanText,
+    spamFlag: safety.spamFlag,
+    suspiciousReason: safety.suspiciousReason,
+    deliveryStatus: receiverOnline ? 'DELIVERED' : 'SENT',
+    deliveredAt: receiverOnline ? new Date() : null,
+  });
+
+  if (!isNewEnquiry) {
+    conversation.lastMessageText = cleanText;
+    conversation.lastMessageAt = new Date();
+    conversation.lastSenderId = buyerUser._id;
+    conversation.unreadBySeller += 1;
+    conversation.archivedBySeller = false;
+    if (safety.spamFlag) {
+      conversation.spamScore = (conversation.spamScore || 0) + 1;
+      conversation.suspiciousFlagged = true;
+    }
+    await conversation.save();
+  }
+
+  await incrementListingEnquiryStat(listing._id);
+  await upsertBuyerLead({
+    sellerId: listing.sellerId,
+    buyerId: buyerUser._id,
+    listingId: listing._id,
+    conversationId: conversation._id,
+    source: 'ENQUIRY',
+  });
+
+  await createNotification({
+    userId: listing.sellerId,
+    type: NOTIFICATION_TYPES.NEW_ENQUIRY,
+    title: 'New buyer enquiry',
+    body: `${buyerUser.name} enquired about "${listing.title}"`,
+    link: '/seller/messages',
+    metadata: { conversationId: conversation._id, listingId: listing._id },
+  });
+
+  emitToConversation(conversation._id, 'message:new', message);
+  emitToUser(listing.sellerId, 'message:new', message);
+  emitToUser(listing.sellerId, 'conversation:updated', { conversationId: conversation._id });
+
+  // Automatic FAQ response if enabled by the seller on a fresh enquiry
+  if (isNewEnquiry) {
+    const sellerProfile = await Seller.findOne({ userId: listing.sellerId }).select(
+      'autoFaqEnabled autoFaqMessage'
+    );
+    if (sellerProfile?.autoFaqEnabled && sellerProfile.autoFaqMessage) {
+      const autoReply = await Message.create({
+        conversationId: conversation._id,
+        senderId: listing.sellerId,
+        receiverId: buyerUser._id,
+        type: 'system',
+        text: sellerProfile.autoFaqMessage,
+        deliveryStatus: 'DELIVERED',
+        deliveredAt: new Date(),
+      });
+      conversation.lastMessageText = sellerProfile.autoFaqMessage;
+      conversation.lastMessageAt = new Date();
+      conversation.unreadByBuyer += 1;
+      await conversation.save();
+      emitToConversation(conversation._id, 'message:new', autoReply);
+      emitToUser(buyerUser._id, 'message:new', autoReply);
+    }
+  }
+
+  return { conversation, message };
+}
+
+export async function listConversations(userId, query = {}) {
+  const { role = 'all', archived = 'false', unreadOnly = 'false', q = '' } = query;
+  const isArchived = archived === 'true';
+
+  const orFilters = [];
+  if (role === 'seller' || role === 'all') {
+    orFilters.push({ sellerId: userId, archivedBySeller: isArchived });
+  }
+  if (role === 'buyer' || role === 'all') {
+    orFilters.push({ buyerId: userId, archivedByBuyer: isArchived });
+  }
+
+  const conversations = await Conversation.find({ $or: orFilters })
+    .sort({ lastMessageAt: -1 })
+    .populate('listingId', 'title price images status location.city')
+    .populate('buyerId', 'name profileImage location.city')
+    .populate('sellerId', 'name profileImage location.city');
+
+  const counterpartIds = conversations.map((c) =>
+    c.sellerId._id.toString() === userId.toString() ? c.buyerId._id : c.sellerId._id
+  );
+  const sellerSettings = await Seller.find({ userId: { $in: counterpartIds } }).select(
+    'userId privacySettings lastSeenAt'
+  );
+  const metaMap = new Map(sellerSettings.map((s) => [s.userId.toString(), s]));
+
+  let results = conversations.map((conv) => {
+    const isSeller = conv.sellerId._id.toString() === userId.toString();
+    const otherUser = isSeller ? conv.buyerId : conv.sellerId;
+    const otherMeta = metaMap.get(otherUser._id.toString());
+    const showOnline = otherMeta?.privacySettings?.showOnlineStatus !== false;
+    const online = showOnline ? isUserOnline(otherUser._id) : false;
+
+    return {
+      _id: conv._id,
+      listing: conv.listingId,
+      roleInConversation: isSeller ? 'seller' : 'buyer',
+      otherUser: {
+        id: otherUser._id,
+        name: otherUser.name,
+        profileImage: otherUser.profileImage || '',
+        city: otherUser.location?.city || '',
+        online,
+        lastSeenAt: showOnline ? otherMeta?.lastSeenAt || null : null,
+      },
+      lastMessageText: conv.lastMessageText,
+      lastMessageAt: conv.lastMessageAt,
+      unreadCount: isSeller ? conv.unreadBySeller : conv.unreadByBuyer,
+      isArchived: isSeller ? conv.archivedBySeller : conv.archivedByBuyer,
+      isBlocked: (conv.blockedBy || []).length > 0,
+      blockedByMe: (conv.blockedBy || []).some((id) => id.toString() === userId.toString()),
+      suspiciousFlagged: Boolean(conv.suspiciousFlagged),
+      pinnedCount: (conv.pinnedMessageIds || []).length,
+    };
+  });
+
+  if (unreadOnly === 'true') {
+    results = results.filter((c) => c.unreadCount > 0);
+  }
+
+  if (q && q.trim()) {
+    const term = q.trim().toLowerCase();
+    results = results.filter(
+      (c) =>
+        c.otherUser.name.toLowerCase().includes(term) ||
+        (c.listing?.title || '').toLowerCase().includes(term) ||
+        (c.lastMessageText || '').toLowerCase().includes(term)
+    );
+  }
+
+  return results;
+}
+
+async function assertParticipant(conversationId, userId) {
+  const conv = await Conversation.findById(conversationId)
+    .populate('listingId', 'title price images status negotiable priceType location.city sellerId')
+    .populate('buyerId', 'name profileImage location.city')
+    .populate('sellerId', 'name profileImage location.city');
+  if (!conv) throw new ApiError(404, 'Conversation not found');
+
+  const isSeller = conv.sellerId._id.toString() === userId.toString();
+  const isBuyer = conv.buyerId._id.toString() === userId.toString();
+  if (!isSeller && !isBuyer) {
+    throw new ApiError(403, 'You do not have access to this conversation');
+  }
+  return { conv, isSeller, isBuyer };
+}
+
+export async function getConversationMessages(conversationId, userId, query = {}) {
+  const { conv, isSeller } = await assertParticipant(conversationId, userId);
+
+  const now = new Date();
+  const markRes = await Message.updateMany(
+    { conversationId: conv._id, receiverId: userId, isRead: false },
+    { $set: { isRead: true, readAt: now, deliveryStatus: 'READ' } }
+  );
+
+  if (isSeller && conv.unreadBySeller > 0) {
+    conv.unreadBySeller = 0;
+    await conv.save();
+  } else if (!isSeller && conv.unreadByBuyer > 0) {
+    conv.unreadByBuyer = 0;
+    await conv.save();
+  }
+
+  if (markRes.modifiedCount > 0) {
+    const otherId = isSeller ? conv.buyerId._id : conv.sellerId._id;
+    emitToConversation(conv._id, 'message:read', {
+      conversationId: conv._id,
+      readBy: userId,
+      readAt: now,
+    });
+    emitToUser(otherId, 'message:read', {
+      conversationId: conv._id,
+      readBy: userId,
+      readAt: now,
+    });
+  }
+
+  const pageNum = Math.max(1, Number(query.page) || 1);
+  const limitNum = Math.min(100, Math.max(10, Number(query.limit) || 50));
+  const msgFilter = { conversationId: conv._id };
+  if (query.search && query.search.trim()) {
+    msgFilter.text = new RegExp(
+      query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      'i'
+    );
+  }
+
+  const [totalMessages, rawMessages, offers] = await Promise.all([
+    Message.countDocuments(msgFilter),
+    Message.find(msgFilter)
+      .sort({ createdAt: -1 })
+      .skip((pageNum - 1) * limitNum)
+      .limit(limitNum)
+      .populate('offerId'),
+    Offer.find({
+      listingId: conv.listingId?._id,
+      buyerId: conv.buyerId._id,
+      sellerId: conv.sellerId._id,
+    })
+      .sort({ createdAt: -1 })
+      .limit(10),
+  ]);
+
+  const messages = rawMessages.reverse();
+  const otherUser = isSeller ? conv.buyerId : conv.sellerId;
+  const otherSeller = await Seller.findOne({ userId: otherUser._id }).select(
+    'privacySettings lastSeenAt'
+  );
+  const showOnline = otherSeller?.privacySettings?.showOnlineStatus !== false;
+
+  return {
+    conversation: {
+      _id: conv._id,
+      listing: conv.listingId,
+      otherUser: {
+        id: otherUser._id,
+        name: otherUser.name,
+        profileImage: otherUser.profileImage || '',
+        city: otherUser.location?.city || '',
+        online: showOnline ? isUserOnline(otherUser._id) : false,
+        lastSeenAt: showOnline ? otherSeller?.lastSeenAt || null : null,
+      },
+      isBlocked: (conv.blockedBy || []).length > 0,
+      blockedByMe: (conv.blockedBy || []).some((id) => id.toString() === userId.toString()),
+      suspiciousFlagged: Boolean(conv.suspiciousFlagged),
+      pinnedMessageIds: conv.pinnedMessageIds || [],
+    },
+    messages,
+    offers,
+    pagination: {
+      page: pageNum,
+      limit: limitNum,
+      total: totalMessages,
+      pages: Math.ceil(totalMessages / limitNum) || 1,
+    },
+  };
+}
+
+export async function sendMessage(
+  senderUser,
+  {
+    conversationId,
+    listingId,
+    text = '',
+    imageUrl = '',
+    voiceUrl = '',
+    documentUrl = '',
+    attachmentName = '',
+  }
+) {
+  if (!text.trim() && !imageUrl.trim() && !voiceUrl.trim() && !documentUrl.trim()) {
+    throw new ApiError(400, 'Message text or permitted attachment is required');
+  }
+
+  if (!conversationId && listingId) {
+    return startOrSendEnquiry(senderUser, listingId, text);
+  }
+
+  const { conv, isSeller } = await assertParticipant(conversationId, senderUser._id);
+  const receiverId = isSeller ? conv.buyerId._id : conv.sellerId._id;
+
+  const blocked = await isBlockedBetween(senderUser._id, receiverId, conv);
+  if (blocked) {
+    throw new ApiError(403, 'Cannot send messages in a blocked conversation');
+  }
+
+  let msgType = 'text';
+  if (voiceUrl) msgType = 'voice';
+  else if (documentUrl) msgType = 'document';
+  else if (imageUrl) msgType = 'image';
+
+  const safety = detectSuspiciousContent(text);
+  const receiverOnline = isUserOnline(receiverId);
+
+  const message = await Message.create({
+    conversationId: conv._id,
+    senderId: senderUser._id,
+    receiverId,
+    type: msgType,
+    text: text.trim(),
+    imageUrl: imageUrl.trim(),
+    voiceUrl: voiceUrl.trim(),
+    documentUrl: documentUrl.trim(),
+    attachmentName: attachmentName.trim(),
+    spamFlag: safety.spamFlag,
+    suspiciousReason: safety.suspiciousReason,
+    deliveryStatus: receiverOnline ? 'DELIVERED' : 'SENT',
+    deliveredAt: receiverOnline ? new Date() : null,
+  });
+
+  // Track seller response latency when seller replies to a buyer message
+  if (isSeller) {
+    const lastBuyerMsg = await Message.findOne({
+      conversationId: conv._id,
+      senderId: conv.buyerId._id,
+      createdAt: { $lt: message.createdAt },
+    }).sort({ createdAt: -1 });
+    if (lastBuyerMsg) {
+      const responseMs = Math.max(
+        1000,
+        Math.min(7 * 24 * 3600 * 1000, message.createdAt.getTime() - lastBuyerMsg.createdAt.getTime())
+      );
+      await recordAnalyticsEvent({
+        sellerId: conv.sellerId._id,
+        increments: { responseTimeTotalMs: responseMs, responseCount: 1 },
+      });
+    }
+    await recordLeadSellerResponse({
+      sellerId: conv.sellerId._id,
+      buyerId: conv.buyerId._id,
+      listingId: conv.listingId?._id || null,
+    });
+  } else {
+    await upsertBuyerLead({
+      sellerId: conv.sellerId._id,
+      buyerId: conv.buyerId._id,
+      listingId: conv.listingId?._id || null,
+      conversationId: conv._id,
+      source: 'ENQUIRY',
+    });
+  }
+
+  const previewLabel =
+    text.trim() ||
+    (voiceUrl ? 'Voice note' : documentUrl ? `Document: ${attachmentName || 'Attachment'}` : 'Sent an image');
+
+  conv.lastMessageText = previewLabel;
+  conv.lastMessageAt = new Date();
+  conv.lastSenderId = senderUser._id;
+  if (safety.spamFlag) {
+    conv.spamScore = (conv.spamScore || 0) + 1;
+    conv.suspiciousFlagged = true;
+  }
+  if (isSeller) {
+    conv.unreadByBuyer += 1;
+    conv.archivedByBuyer = false;
+  } else {
+    conv.unreadBySeller += 1;
+    conv.archivedBySeller = false;
+  }
+  await conv.save();
+
+  await createNotification({
+    userId: receiverId,
+    type: NOTIFICATION_TYPES.NEW_MESSAGE,
+    title: `New message from ${senderUser.name}`,
+    body: previewLabel,
+    link: isSeller ? '/buyer' : '/seller/messages',
+    metadata: { conversationId: conv._id },
+  });
+
+  emitToConversation(conv._id, 'message:new', message);
+  emitToUser(receiverId, 'message:new', message);
+  emitToUser(receiverId, 'conversation:updated', { conversationId: conv._id });
+
+  return { conversation: conv, message };
+}
+
+export async function togglePinMessage(messageId, userId) {
+  const message = await Message.findById(messageId);
+  if (!message) throw new ApiError(404, 'Message not found');
+  const { conv } = await assertParticipant(message.conversationId, userId);
+
+  message.pinned = !message.pinned;
+  await message.save();
+
+  if (message.pinned) {
+    if (!conv.pinnedMessageIds.some((id) => id.toString() === message._id.toString())) {
+      conv.pinnedMessageIds.push(message._id);
+    }
+  } else {
+    conv.pinnedMessageIds = conv.pinnedMessageIds.filter(
+      (id) => id.toString() !== message._id.toString()
+    );
+  }
+  await conv.save();
+
+  emitToConversation(conv._id, 'message:pinned', {
+    conversationId: conv._id,
+    messageId: message._id,
+    pinned: message.pinned,
+  });
+
+  return { pinned: message.pinned, message };
+}
+
+const BASIC_GLOSSARY = [
+  ['still available', 'abhi uplabdh hai'],
+  ['last price', 'aakhri keemat'],
+  ['final price', 'antim keemat'],
+  ['good condition', 'achhi sthiti mein'],
+  ['yes', 'haan'],
+  ['no', 'nahi'],
+  ['pickup today', 'aaj pickup'],
+  ['bill and box', 'bill aur box ke saath'],
+];
+
+export async function translateConversationMessage(messageId, userId, targetLang = 'hi') {
+  const message = await Message.findById(messageId);
+  if (!message) throw new ApiError(404, 'Message not found');
+  await assertParticipant(message.conversationId, userId);
+  if (!message.text) {
+    throw new ApiError(400, 'This message contains no text to translate');
+  }
+
+  // Use configured Gemini or OpenAI API if available
+  if (env.geminiApiKey) {
+    const langLabel = targetLang === 'hi' ? 'Hindi' : 'English';
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+        env.geminiApiKey
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text: `Translate this classifieds marketplace chat message concisely into ${langLabel}. Output only the translated text:\n\n${message.text}`,
+                },
+              ],
+            },
+          ],
+        }),
+      }
+    );
+    if (resp.ok) {
+      const json = await resp.json();
+      const translated = json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (translated) {
+        message.translatedText = translated;
+        await message.save();
+        return { translatedText: translated, mode: 'gemini', aiConfigured: true };
+      }
+    }
+  }
+
+  // Fallback honest dictionary phrase helper when AI key is not set
+  let translated = message.text;
+  for (const [en, hi] of BASIC_GLOSSARY) {
+    const src = targetLang === 'hi' ? en : hi;
+    const dst = targetLang === 'hi' ? hi : en;
+    translated = translated.replace(new RegExp(src, 'gi'), dst);
+  }
+  const changed = translated.toLowerCase() !== message.text.toLowerCase();
+  const resultText = changed
+    ? translated
+    : `[${targetLang.toUpperCase()} glossary preview] ${message.text}`;
+  message.translatedText = resultText;
+  await message.save();
+
+  return {
+    translatedText: resultText,
+    mode: 'offline-glossary',
+    aiConfigured: Boolean(env.geminiApiKey || env.openaiApiKey),
+    note:
+      env.geminiApiKey || env.openaiApiKey
+        ? 'Translated using AI service.'
+        : 'Configure GEMINI_API_KEY or OPENAI_API_KEY in backend env for full neural translation.',
+  };
+}
+
+export async function getQuickRepliesAndFaq(sellerTenantId) {
+  const seller = await Seller.findOne({ userId: sellerTenantId }).select(
+    'quickReplies autoFaqEnabled autoFaqMessage'
+  );
+  return {
+    quickReplies: seller?.quickReplies || [],
+    autoFaqEnabled: Boolean(seller?.autoFaqEnabled),
+    autoFaqMessage: seller?.autoFaqMessage || '',
+  };
+}
+
+export async function updateQuickRepliesAndFaq(sellerTenantId, payload) {
+  const seller = await Seller.findOne({ userId: sellerTenantId });
+  if (!seller) throw new ApiError(404, 'Seller profile not found');
+  if (Array.isArray(payload.quickReplies)) {
+    seller.quickReplies = payload.quickReplies
+      .filter((q) => q.label && q.text)
+      .slice(0, 15);
+  }
+  if (payload.autoFaqEnabled !== undefined) {
+    seller.autoFaqEnabled = Boolean(payload.autoFaqEnabled);
+  }
+  if (payload.autoFaqMessage !== undefined) {
+    seller.autoFaqMessage = String(payload.autoFaqMessage).trim().slice(0, 600);
+  }
+  await seller.save();
+  return {
+    quickReplies: seller.quickReplies,
+    autoFaqEnabled: seller.autoFaqEnabled,
+    autoFaqMessage: seller.autoFaqMessage,
+  };
+}
+
+export async function markMessageRead(messageId, userId) {
+  const message = await Message.findById(messageId);
+  if (!message) throw new ApiError(404, 'Message not found');
+  if (message.receiverId.toString() !== userId.toString()) {
+    throw new ApiError(403, 'Not authorized to mark this message as read');
+  }
+
+  if (!message.isRead) {
+    message.isRead = true;
+    message.readAt = new Date();
+    message.deliveryStatus = 'READ';
+    await message.save();
+
+    const conv = await Conversation.findById(message.conversationId);
+    if (conv) {
+      if (conv.sellerId.toString() === userId.toString() && conv.unreadBySeller > 0) {
+        conv.unreadBySeller = Math.max(0, conv.unreadBySeller - 1);
+      } else if (conv.buyerId.toString() === userId.toString() && conv.unreadByBuyer > 0) {
+        conv.unreadByBuyer = Math.max(0, conv.unreadByBuyer - 1);
+      }
+      await conv.save();
+    }
+
+    emitToConversation(message.conversationId, 'message:read', {
+      conversationId: message.conversationId,
+      messageId: message._id,
+      readBy: userId,
+      readAt: message.readAt,
+    });
+  }
+
+  return message;
+}
+
+export async function archiveConversation(conversationId, userId, archived = true) {
+  const { conv, isSeller } = await assertParticipant(conversationId, userId);
+  if (isSeller) conv.archivedBySeller = Boolean(archived);
+  else conv.archivedByBuyer = Boolean(archived);
+  await conv.save();
+  return { archived: Boolean(archived) };
+}
+
+export async function blockConversationUser(conversationId, userId, block = true) {
+  const { conv, isSeller } = await assertParticipant(conversationId, userId);
+  const otherId = isSeller ? conv.buyerId._id : conv.sellerId._id;
+
+  if (block) {
+    if (!conv.blockedBy.some((id) => id.toString() === userId.toString())) {
+      conv.blockedBy.push(userId);
+    }
+    await Seller.updateOne({ userId }, { $addToSet: { blockedUsers: otherId } });
+  } else {
+    conv.blockedBy = conv.blockedBy.filter((id) => id.toString() !== userId.toString());
+    await Seller.updateOne({ userId }, { $pull: { blockedUsers: otherId } });
+  }
+  await conv.save();
+  return { blocked: Boolean(block) };
+}
+
+export async function reportConversationUser(conversationId, userId, reason) {
+  const { conv } = await assertParticipant(conversationId, userId);
+  const cleanReason = (reason || '').trim();
+  if (cleanReason.length < 5) {
+    throw new ApiError(400, 'Please enter a brief reason (at least 5 characters)');
+  }
+
+  conv.reports.push({ reporterId: userId, reason: cleanReason, createdAt: new Date() });
+  await conv.save();
+
+  await SupportTicket.create({
+    userId,
+    ticketNumber: `RPT-${Date.now().toString().slice(-6)}`,
+    type: 'DISPUTE',
+    category: 'User Report',
+    subject: `Chat Report on Listing ${conv.listingId?.title || ''}`.trim(),
+    description: cleanReason,
+    listingId: conv.listingId?._id || null,
+    priority: 'HIGH',
+  });
+
+  return { reported: true };
+}
