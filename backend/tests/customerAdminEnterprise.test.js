@@ -38,6 +38,7 @@ let mongodProcess = null;
 let tempDbPath = null;
 let httpServer = null;
 
+// Yeh test helper 'start local mongod' test environment setup aur execution se related hai
 function startLocalMongod(dbPath, port) {
   return new Promise((resolve, reject) => {
     const proc = spawn(SYSTEM_MONGOD, [
@@ -57,6 +58,7 @@ function startLocalMongod(dbPath, port) {
       }
     }, 3500);
 
+    // Yeh test helper 'on data' test environment setup aur execution se related hai
     const onData = (chunk) => {
       if (!settled && chunk.toString().includes('Waiting for connections')) {
         settled = true;
@@ -76,7 +78,9 @@ function startLocalMongod(dbPath, port) {
   });
 }
 
+// Yeh test suite 'SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows' module behaviors verify karne se related hai
 describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', () => {
+  // Yeh test lifecycle hook (before) database aur server test setup/cleanup se related hai
   before(async () => {
     let uri = process.env.TEST_MONGO_URI;
     if (!uri && fs.existsSync(SYSTEM_MONGOD)) {
@@ -95,6 +99,7 @@ describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', 
     await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   });
 
+  // Yeh test lifecycle hook (after) database aur server test setup/cleanup se related hai
   after(async () => {
     if (httpServer) await new Promise((resolve) => httpServer.close(resolve));
     await mongoose.disconnect();
@@ -114,6 +119,7 @@ describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', 
     }
   });
 
+  // Yeh test lifecycle hook (beforeEach) database aur server test setup/cleanup se related hai
   beforeEach(async () => {
     resetSeedCache();
     await Promise.all([
@@ -136,7 +142,8 @@ describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', 
     ]);
   });
 
-  async function registerAndLogin(name, email, role = USER_ROLES.USER) {
+  // Yeh test helper 'register and login' test environment setup aur execution se related hai
+  async function registerAndLogin(name, email, role = USER_ROLES.BUYER) {
     const reg = await request(app).post('/api/auth/register').send({
       name,
       email,
@@ -144,8 +151,30 @@ describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', 
       location: { city: 'Indore', state: 'Madhya Pradesh', country: 'India' },
     });
     assert.equal(reg.status, 201);
-    if (role !== USER_ROLES.USER) {
-      await User.updateOne({ _id: reg.body.data.user.id }, { $set: { role } });
+    if (role === USER_ROLES.SELLER) {
+      const onboard = await request(app)
+        .post('/api/seller/onboard')
+        .set('Authorization', `Bearer ${reg.body.data.accessToken}`)
+        .send({
+          phone: `98260${Math.floor(10000 + Math.random() * 89999)}`,
+          city: 'Indore',
+          state: 'Madhya Pradesh',
+          pincode: '452001',
+          businessName: `${name} Store`,
+          acceptTerms: true,
+        });
+      assert.equal(onboard.status, 201);
+      await mongoose.model('Seller').updateOne(
+        { userId: reg.body.data.user.id },
+        { $set: { approvalStatus: 'APPROVED', isActive: true, verificationStatus: 'VERIFIED', kycStatus: 'verified' } }
+      );
+      return { user: onboard.body.data.user, token: onboard.body.data.accessToken };
+    }
+    if (role !== USER_ROLES.BUYER) {
+      await User.updateOne(
+        { _id: reg.body.data.user.id },
+        { $set: { roles: [role], role } }
+      );
       const login = await request(app).post('/api/auth/login').send({
         email,
         password: 'Password123',
@@ -155,9 +184,10 @@ describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', 
     return { user: reg.body.data.user, token: reg.body.data.accessToken };
   }
 
+  // Yeh test case 'supports Saved Searches, Price Drop Alerts, Compare, Geo Discovery, Reports & Custome' functionality test karne se related hai
   it('supports Saved Searches, Price Drop Alerts, Compare, Geo Discovery, Reports & Customer Disputes', async () => {
     const admin = await registerAndLogin('Admin One', 'admin.ent@test.com', USER_ROLES.ADMIN);
-    const seller = await registerAndLogin('Seller Ria', 'seller.ent@test.com');
+    const seller = await registerAndLogin('Seller Ria', 'seller.ent@test.com', USER_ROLES.SELLER);
     const buyer = await registerAndLogin('Buyer Aman', 'buyer.ent@test.com');
 
     // Customer saves a search alert for Indore Mobiles under 25k
@@ -302,6 +332,7 @@ describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', 
     assert.equal(sub2.body.data.alreadySubscribed, true);
   });
 
+  // Yeh test case 'enforces Admin RBAC permissions, Audited Chat Inspection, Category Delete Safety, CMS' functionality test karne se related hai
   it('enforces Admin RBAC permissions, Audited Chat Inspection, Category Delete Safety, CMS Sanitization & Super Admin Security Center', async () => {
     const superAdmin = await registerAndLogin('Root', 'super.ent@test.com', USER_ROLES.SUPER_ADMIN);
     const seller = await registerAndLogin('Seller Kavya', 'seller.rbac@test.com');

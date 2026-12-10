@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Account Security Audit Event Sub-Schema
+// @layer   Model / Sub-Schema
+// @access  Database Layer (MongoDB)
+// Ye sub-schema SellerVerification model ke 'security event log entry' operation se related hai — login warnings, 2FA toggles aur suspicious activity events store karta hai.
 const securityEventSchema = new mongoose.Schema(
   {
     event: { type: String, required: true, trim: true },
@@ -12,6 +16,10 @@ const securityEventSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// @desc    Seller KYC, 2FA, Risk & Appeal Verification Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerVerification model ke 'seller compliance & security state' operation se related hai — KYC checklist, badge, TOTP secret, suspension appeal aur risk score store karta hai.
 const sellerVerificationSchema = new mongoose.Schema(
   {
     userId: {

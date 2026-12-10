@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+// @desc    Validation schema for user profile self-updates (name, phone, HTTPS avatar, city location)
+// @layer   Validator Schema
+// @access  Private (Authenticated User)
+// Ye schema profile update ke time safe fields (name, phone, https profileImage, location) validate karta hai.
 export const updateProfileSchema = z.object({
   body: z.object({
     name: z.string().trim().min(2).max(80).optional(),

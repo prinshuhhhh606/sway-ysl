@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
+  BadgeCheck,
   Bell,
   BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CircleHelp,
   Compass,
   Crosshair,
   Gift,
@@ -16,6 +18,7 @@ import {
   Home,
   LayoutDashboard,
   LayoutGrid,
+  LogIn,
   LogOut,
   MapPin,
   Menu,
@@ -26,14 +29,19 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Store,
   User as UserIcon,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getUserRoles, hasAnyUserRole, hasUserRole, isApprovedSellerUser } from '../../types/auth.types';
 import { useCompare } from '../../context/CompareContext';
+import { useWishlist } from '../../context/WishlistContext';
 import { sellerApi } from '../../api/seller.api';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { ThemeToggleButton } from './ThemeToggle';
+import { RoleSwitcher } from './RoleSwitcher';
 
 const PRIMARY_NAV_CATEGORIES = [
   { label: 'Mobiles', q: 'Mobiles & Tablets' },
@@ -42,6 +50,44 @@ const PRIMARY_NAV_CATEGORIES = [
   { label: 'Vehicles', q: 'Vehicles' },
   { label: 'Furniture', q: 'Furniture' },
 ];
+
+const SELL_MENU_ITEMS = [
+  {
+    title: 'Seller Hub',
+    to: '/sell',
+    description: 'Explore selling opportunities on SWAYYSL.',
+    icon: Store,
+    primary: false,
+  },
+  {
+    title: 'Register as Seller',
+    to: '/seller/register',
+    description: 'Create your seller account and start selling.',
+    icon: UserPlus,
+    primary: true,
+  },
+  {
+    title: 'Seller Login',
+    to: '/seller/login',
+    description: 'Login to your existing seller account.',
+    icon: LogIn,
+    primary: false,
+  },
+  {
+    title: 'Seller Benefits & Pricing',
+    to: '/sell/plans',
+    description: 'Explore seller benefits and available plans.',
+    icon: BadgeCheck,
+    primary: false,
+  },
+  {
+    title: 'Seller Help & Support',
+    to: '/sell/help',
+    description: 'Get assistance with seller onboarding and account management.',
+    icon: CircleHelp,
+    primary: false,
+  },
+] as const;
 
 const ALL_MEGA_CATEGORIES = [
   { label: 'Mobiles & Tablets', to: '/?category=Mobiles+%26+Tablets' },
@@ -89,6 +135,7 @@ export function BrandBagMark({ accent = 'pink' }: { accent?: 'pink' | 'emerald' 
 export function Navbar() {
   const { user, isAuthenticated, logout } = useAuth();
   const { compareIds } = useCompare();
+  const { wishlistCount, openWishlistPopup } = useWishlist();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -110,30 +157,49 @@ export function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [sellNotice, setSellNotice] = useState<{ title: string; message: string; link: string; cta: string } | null>(null);
+  const [sellMenuOpen, setSellMenuOpen] = useState(false);
+  const [mobileSellOpen, setMobileSellOpen] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [unreadMessages, setUnreadMessages] = useState(0);
-  const [wishlistCount, setWishlistCount] = useState(0);
 
   const profileRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
+  const sellDesktopRef = useRef<HTMLDivElement>(null);
+  const sellMobileRef = useRef<HTMLDivElement>(null);
+  const sellDesktopTriggerRef = useRef<HTMLButtonElement>(null);
+  const sellMobileTriggerRef = useRef<HTMLButtonElement>(null);
+  const activeSellTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const closeSellDropdown = (restoreFocus = false) => {
+    if (restoreFocus) {
+      activeSellTriggerRef.current?.focus();
+    } else {
+      const activeElement = document.activeElement;
+      if (sellDesktopRef.current?.contains(activeElement)) {
+        sellDesktopTriggerRef.current?.focus();
+      } else if (sellMobileRef.current?.contains(activeElement)) {
+        sellMobileTriggerRef.current?.focus();
+      }
+    }
+    setSellMenuOpen(false);
+  };
 
   useEffect(() => {
     setSearchQuery(searchParams.get('q') || '');
   }, [searchParams]);
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    let active = true;
+    if (!isAuthenticated || !user) {
       setUnreadNotifications(0);
       setUnreadMessages(0);
-      setWishlistCount(0);
       return;
     }
     Promise.all([
       sellerApi.getNotifications('ALL').catch(() => null),
       sellerApi.getConversations({ role: 'buyer' }).catch(() => null),
-      marketplaceApi.getWishlist().catch(() => null),
-    ]).then(([notifRes, convRes, wishRes]) => {
+    ]).then(([notifRes, convRes]) => {
+      if (!active) return;
       if (notifRes?.data?.data) setUnreadNotifications(notifRes.data.data.unreadCount || 0);
       if (convRes?.data?.data?.conversations) {
         const count = convRes.data.data.conversations.reduce(
@@ -142,27 +208,41 @@ export function Navbar() {
         );
         setUnreadMessages(count);
       }
-      if (wishRes?.data?.data?.items) {
-        setWishlistCount(wishRes.data.data.items.length || 0);
-      }
     });
-  }, [isAuthenticated]);
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, user?.id]);
+
+  useEffect(() => {
+    closeSellDropdown();
+    setMobileSellOpen(false);
+    setProfileMenuOpen(false);
+    setMoreMenuOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setProfileMenuOpen(false);
         setMoreMenuOpen(false);
+        if (sellMenuOpen) closeSellDropdown(true);
+        setMobileSellOpen(false);
         setLocationModalOpen(false);
-        setSellNotice(null);
       }
     };
     const onClickOutside = (e: MouseEvent) => {
-      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (profileRef.current && !profileRef.current.contains(target)) {
         setProfileMenuOpen(false);
       }
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+      if (moreRef.current && !moreRef.current.contains(target)) {
         setMoreMenuOpen(false);
+      }
+      const insideDesktopSell = sellDesktopRef.current && sellDesktopRef.current.contains(target);
+      const insideMobileSell = sellMobileRef.current && sellMobileRef.current.contains(target);
+      if (sellMenuOpen && !insideDesktopSell && !insideMobileSell) {
+        closeSellDropdown();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -171,7 +251,7 @@ export function Navbar() {
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('mousedown', onClickOutside);
     };
-  }, []);
+  }, [sellMenuOpen]);
 
   const persistLocationAndApply = async (
     nextCity: string,
@@ -255,53 +335,39 @@ export function Navbar() {
     setMobileOpen(false);
   };
 
-  const handleSellClick = async () => {
+  const toggleSellDropdown = (event: React.MouseEvent<HTMLButtonElement>) => {
+    setProfileMenuOpen(false);
+    setMoreMenuOpen(false);
     setMobileOpen(false);
-    if (!isAuthenticated || !user) {
-      navigate('/login');
-      return;
+    activeSellTriggerRef.current = event.currentTarget;
+    if (sellMenuOpen) {
+      closeSellDropdown(true);
+    } else {
+      setSellMenuOpen(true);
     }
-    if (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN') {
-      navigate('/seller/post-ad');
-      return;
-    }
-    try {
-      const res = await marketplaceApi.getSellerOnboardingStatus();
-      const status = res.data.data;
-      if (!status.hasSellerProfile) {
-        navigate('/seller/register');
-        return;
-      }
-      if (status.suspensionStatus === 'SUSPENDED') {
-        setSellNotice({
-          title: 'Seller Account Suspended',
-          message: status.suspensionReason || 'Your seller account is currently suspended. Submit an appeal in Seller Profile.',
-          link: '/seller/profile',
-          cta: 'View Appeal & Status',
-        });
-        return;
-      }
-      if (['pending', 'UNDER_REVIEW', 'DOCUMENTS_REQUIRED'].includes(status.kycStatus)) {
-        setSellNotice({
-          title: 'Seller Verification In Progress',
-          message: `Current KYC status: ${status.kycStatus}. Complete any requested verification details in Seller Studio.`,
-          link: '/seller/profile',
-          cta: 'Check Verification Status',
-        });
-        return;
-      }
-      if (['rejected', 'REJECTED'].includes(status.kycStatus)) {
-        setSellNotice({
-          title: 'Seller Application Needs Update',
-          message: status.kycRejectionReason || 'Previous verification was rejected. Upload updated documents to resubmit.',
-          link: '/seller/profile',
-          cta: 'Resubmit Documents',
-        });
-        return;
-      }
-      navigate('/seller/post-ad');
-    } catch {
-      navigate('/seller');
+  };
+
+  const handleSellMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLAnchorElement>('[role="menuitem"]'));
+    if (!items.length) return;
+    const currentIndex = items.findIndex((el) => el === document.activeElement);
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(currentIndex + 1) % items.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSellDropdown(true);
     }
   };
 
@@ -313,11 +379,85 @@ export function Navbar() {
   };
 
   const dashboardPath =
-    user?.role === 'SUPER_ADMIN'
+    hasUserRole(user, 'SUPER_ADMIN')
       ? '/super-admin'
-      : user?.role === 'ADMIN'
+      : hasUserRole(user, 'ADMIN')
         ? '/admin'
-        : '/buyer';
+        : user?.activeRole === 'SELLER' && isApprovedSellerUser(user)
+          ? '/seller'
+          : '/buyer';
+
+  const approvedSeller = isApprovedSellerUser(user);
+
+  const sellMenuItems = isAuthenticated && user
+    ? [
+        approvedSeller
+          ? {
+              title: 'Switch to Seller Dashboard',
+              to: '/seller',
+              description: 'Manage your listings, inventory, buyer chats & orders.',
+              icon: Store,
+              primary: true,
+              badge: 'Approved',
+            }
+          : {
+              title:
+                user.sellerStatus && user.sellerStatus !== 'NOT_APPLIED'
+                  ? 'Seller Application Status'
+                  : 'Become a Seller',
+              to: '/become-seller',
+              description:
+                user.sellerStatus === 'PENDING_VERIFICATION'
+                  ? 'Your seller application is currently under review.'
+                  : user.sellerStatus === 'REJECTED'
+                    ? 'Review admin feedback and update your application.'
+                    : user.sellerStatus === 'SUSPENDED' || user.sellerStatus === 'BLOCKED'
+                      ? 'View your seller account verification status.'
+                      : 'Apply to sell with your existing customer account.',
+              icon: UserPlus,
+              primary: true,
+              badge:
+                user.sellerStatus === 'PENDING_VERIFICATION'
+                  ? 'Under Review'
+                  : 'Same Account',
+            },
+        ...(approvedSeller
+          ? [
+              {
+                title: 'Customer Dashboard',
+                to: '/buyer',
+                description: 'Browse deals, orders, wishlist & offers as a buyer.',
+                icon: ShoppingBag,
+                primary: false,
+              },
+            ]
+          : []),
+        {
+          title: 'Seller Hub',
+          to: '/sell',
+          description: 'Explore selling opportunities on SWAYYSL.',
+          icon: Sparkles,
+          primary: false,
+        },
+        {
+          title: 'Seller Benefits & Pricing',
+          to: '/sell/plans',
+          description: 'Explore seller benefits and available plans.',
+          icon: BadgeCheck,
+          primary: false,
+        },
+        {
+          title: 'Seller Help & Support',
+          to: '/sell/help',
+          description: 'Get assistance with seller onboarding and account management.',
+          icon: CircleHelp,
+          primary: false,
+        },
+      ]
+    : SELL_MENU_ITEMS.map((item) => ({
+        ...item,
+        badge: item.primary ? 'Start Free' : undefined,
+      }));
 
   const isHomeActive =
     location.pathname === '/' && !searchParams.get('category') && !searchParams.get('q') && !searchParams.get('maxPrice');
@@ -402,7 +542,9 @@ export function Navbar() {
                       <>
                         <div className="mb-1.5 border-b border-[var(--color-border)] px-3 py-2">
                           <p className="truncate font-bold">{user.name}</p>
-                          <p className="truncate text-[11px] text-[var(--color-text-muted)]">{user.email} · {user.role}</p>
+                          <p className="truncate text-[11px] text-[var(--color-text-muted)]">
+                            {user.email} · {getUserRoles(user).join(' · ')}
+                          </p>
                         </div>
                         <Link
                           to="/profile"
@@ -418,13 +560,23 @@ export function Navbar() {
                         >
                           <ShoppingBag className="h-3.5 w-3.5" /> My Orders
                         </Link>
-                        <Link
-                          to="/buyer?tab=wishlist"
-                          onClick={() => setProfileMenuOpen(false)}
-                          className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            openWishlistPopup();
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left font-medium hover:bg-[var(--color-surface-soft)]"
                         >
-                          <Heart className="h-3.5 w-3.5" /> My Wishlist
-                        </Link>
+                          <span className="inline-flex items-center gap-2">
+                            <Heart className="h-3.5 w-3.5" /> My Wishlist
+                          </span>
+                          {wishlistCount > 0 && (
+                            <span className="rounded-full bg-[var(--color-surface-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--color-primary)]">
+                              {wishlistCount}
+                            </span>
+                          )}
+                        </button>
                         <Link
                           to="/buyer?tab=chats"
                           onClick={() => setProfileMenuOpen(false)}
@@ -439,20 +591,23 @@ export function Navbar() {
                         >
                           <Bell className="h-3.5 w-3.5" /> Saved Searches &amp; Alerts
                         </Link>
-                        <Link
-                          to="/seller"
-                          onClick={() => setProfileMenuOpen(false)}
-                          className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-white/10"
-                        >
-                          <Sparkles className="h-3.5 w-3.5" /> My Selling Dashboard
-                        </Link>
-                        {(user.role === 'ADMIN' || user.role === 'SUPER_ADMIN') && (
+                        {hasUserRole(user, 'BUYER') || !hasAnyUserRole(user, ['ADMIN', 'SUPER_ADMIN']) ? (
+                          <div className="my-1 border-y border-[var(--color-border)]/70 py-1.5">
+                            <RoleSwitcher
+                              variant="dropdown"
+                              currentPanel="public"
+                              onAfterNavigate={() => setProfileMenuOpen(false)}
+                            />
+                          </div>
+                        ) : null}
+                        {hasAnyUserRole(user, ['ADMIN', 'SUPER_ADMIN']) && (
                           <Link
                             to={dashboardPath}
                             onClick={() => setProfileMenuOpen(false)}
                             className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-[var(--color-primary)] hover:bg-[var(--color-surface-soft)]"
                           >
-                            <LayoutDashboard className="h-3.5 w-3.5" /> {user.role === 'SUPER_ADMIN' ? 'Super Admin Panel' : 'Admin Panel'}
+                            <LayoutDashboard className="h-3.5 w-3.5" />{' '}
+                            {hasUserRole(user, 'SUPER_ADMIN') ? 'Super Admin Panel' : 'Admin Panel'}
                           </Link>
                         )}
                         <button
@@ -478,6 +633,13 @@ export function Navbar() {
                           className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" /> Create Account
+                        </Link>
+                        <Link
+                          to="/seller/register"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-white/10"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" /> Register as Seller
                         </Link>
                         <div className="my-1 border-t border-[var(--color-border)]" />
                         <Link
@@ -567,10 +729,11 @@ export function Navbar() {
               </Link>
             )}
 
-            <Link
-              to="/buyer?tab=wishlist"
-              title="My Wishlist"
-              aria-label="Wishlist"
+            <button
+              type="button"
+              onClick={openWishlistPopup}
+              title="Open Wishlist Popup"
+              aria-label={`Open Wishlist (${wishlistCount} saved)`}
               className="group relative flex flex-col items-center rounded-xl px-2 py-1 text-[var(--color-text)] transition hover:bg-[var(--color-surface-soft)]"
             >
               <div className="relative">
@@ -582,7 +745,7 @@ export function Navbar() {
                 )}
               </div>
               <span className="mt-0.5 text-[10px] font-semibold text-[var(--color-text-muted)]">Wishlist</span>
-            </Link>
+            </button>
 
             <Link
               to="/buyer?tab=chats"
@@ -601,27 +764,169 @@ export function Navbar() {
               <span className="mt-0.5 text-[10px] font-semibold text-[var(--color-text-muted)]">Messages</span>
             </Link>
 
-            {/* Prominent Emerald + SELL CTA */}
-            <button
-              type="button"
-              onClick={handleSellClick}
-              title="Sell a product on SWAYYSL"
-              className="relative inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-600 to-teal-700 px-5 py-2.5 text-xs font-extrabold tracking-wide text-white shadow-[0_10px_22px_-8px_rgba(5,150,105,0.55)] transition hover:-translate-y-0.5 hover:brightness-105 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-            >
-              <Plus className="h-4 w-4 stroke-[2.6]" />
-              <span>SELL</span>
-            </button>
+            {/* Premium SELL Dropdown Menu Trigger (Desktop) */}
+            <div className="relative" ref={sellDesktopRef}>
+              <button
+                ref={sellDesktopTriggerRef}
+                type="button"
+                onClick={toggleSellDropdown}
+                aria-haspopup="menu"
+                aria-expanded={sellMenuOpen}
+                aria-controls="navbar-sell-dropdown"
+                title="Sell on SWAYYSL"
+                className="relative inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-600 to-teal-700 px-5 py-2.5 text-xs font-extrabold tracking-wide text-white shadow-[0_10px_22px_-8px_rgba(5,150,105,0.55)] transition hover:-translate-y-0.5 hover:brightness-105 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              >
+                <Plus className="h-4 w-4 stroke-[2.6]" />
+                <span>SELL</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    sellMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <div
+                id="navbar-sell-dropdown"
+                role="menu"
+                aria-label="Seller options"
+                aria-hidden={!sellMenuOpen}
+                inert={!sellMenuOpen}
+                onKeyDown={handleSellMenuKeyDown}
+                className={`absolute right-0 top-full z-50 mt-2.5 w-[348px] origin-top-right rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2 text-[var(--color-text)] shadow-[0_22px_50px_-14px_rgba(15,23,42,0.22)] transition-all duration-200 ease-out ${
+                  sellMenuOpen
+                    ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
+                    : 'pointer-events-none -translate-y-1.5 scale-95 opacity-0'
+                }`}
+              >
+                <div className="mb-1.5 flex items-center justify-between border-b border-[var(--color-border)]/70 px-2.5 pb-2 pt-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    Start Selling on SWAYYSL
+                  </span>
+                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                    Seller Center
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  {sellMenuItems.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={item.to}
+                        to={item.to}
+                        role="menuitem"
+                        tabIndex={sellMenuOpen ? 0 : -1}
+                        onClick={() => closeSellDropdown(true)}
+                        className={`group flex items-start gap-3 rounded-xl px-3 py-2.5 transition-all ${
+                          item.primary
+                            ? 'border border-emerald-200/90 bg-emerald-50/75 hover:bg-emerald-100/80 dark:border-emerald-800/50 dark:bg-emerald-950/35 dark:hover:bg-emerald-950/60'
+                            : 'border border-transparent hover:border-[var(--color-border)] hover:bg-[var(--color-surface-soft)]/70'
+                        } focus:outline-none focus:ring-2 focus:ring-emerald-500/40`}
+                      >
+                        <span
+                          className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                            item.primary
+                              ? 'bg-emerald-600 text-white shadow-xs group-hover:bg-emerald-700'
+                              : 'bg-[var(--color-surface-soft)] text-emerald-700 group-hover:bg-emerald-100 group-hover:text-emerald-800 dark:text-emerald-300'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[var(--color-text)]">
+                              {item.title}
+                            </span>
+                            {item.primary && 'badge' in item && item.badge ? (
+                              <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white">
+                                {item.badge}
+                              </span>
+                            ) : (
+                              <ArrowRight className="h-3.5 w-3.5 text-[var(--color-text-muted)] opacity-0 transition-opacity group-hover:opacity-100" />
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] leading-snug text-[var(--color-text-muted)]">
+                            {item.description}
+                          </p>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </nav>
 
           {/* Mobile Controls */}
           <div className="flex items-center gap-2 md:hidden">
-            <button
-              type="button"
-              onClick={handleSellClick}
-              className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-emerald-600 to-teal-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs"
-            >
-              <Plus className="h-3.5 w-3.5" /> SELL
-            </button>
+            <div className="relative" ref={sellMobileRef}>
+              <button
+                ref={sellMobileTriggerRef}
+                type="button"
+                onClick={toggleSellDropdown}
+                aria-haspopup="menu"
+                aria-expanded={sellMenuOpen}
+                aria-controls="mobile-sell-dropdown"
+                className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-emerald-600 to-teal-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>SELL</span>
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform duration-200 ${
+                    sellMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <div
+                id="mobile-sell-dropdown"
+                role="menu"
+                aria-label="Mobile seller options"
+                aria-hidden={!sellMenuOpen}
+                inert={!sellMenuOpen}
+                className={`fixed right-3 top-[92px] z-50 w-[min(92vw,340px)] origin-top-right rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2 text-[var(--color-text)] shadow-2xl transition-all duration-200 ease-out ${
+                  sellMenuOpen
+                    ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
+                    : 'pointer-events-none -translate-y-1.5 scale-95 opacity-0'
+                }`}
+              >
+                <div className="space-y-1">
+                  {sellMenuItems.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={`mobile-top-${item.to}`}
+                        to={item.to}
+                        role="menuitem"
+                        tabIndex={sellMenuOpen ? 0 : -1}
+                        onClick={() => closeSellDropdown(true)}
+                        className={`flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition ${
+                          item.primary
+                            ? 'border border-emerald-200 bg-emerald-50/80 dark:border-emerald-800/50 dark:bg-emerald-950/35'
+                            : 'hover:bg-[var(--color-surface-soft)]'
+                        }`}
+                      >
+                        <span
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                            item.primary
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[var(--color-surface-soft)] text-emerald-700'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-[var(--color-text)]">{item.title}</p>
+                          <p className="text-[11px] leading-snug text-[var(--color-text-muted)]">
+                            {item.description}
+                          </p>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
             <ThemeToggleButton />
             <button
               type="button"
@@ -820,13 +1125,27 @@ export function Navbar() {
               <Link to="/?maxPrice=20000&sort=popular" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold text-[var(--color-primary)]">
                 Best Deals
               </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  openWishlistPopup();
+                }}
+                className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/50 p-2.5 text-left font-semibold"
+              >
+                Wishlist ({wishlistCount})
+              </button>
               {isAuthenticated && user ? (
                 <>
                   <Link to="/buyer" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold">
                     My Orders &amp; Chats
                   </Link>
-                  <Link to="/seller" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold text-emerald-700">
-                    Selling Dashboard
+                  <Link
+                    to={approvedSeller ? '/seller' : '/become-seller'}
+                    onClick={() => setMobileOpen(false)}
+                    className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold text-emerald-700"
+                  >
+                    {approvedSeller ? 'Seller Dashboard' : 'Become a Seller'}
                   </Link>
                   <Link to="/profile" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold">
                     Profile &amp; Settings
@@ -844,6 +1163,57 @@ export function Navbar() {
                     Create Account
                   </Link>
                 </>
+              )}
+            </div>
+
+            {/* Expandable Mobile Seller Menu */}
+            <div className="mt-3 border-t border-[var(--color-border)] pt-3">
+              <button
+                type="button"
+                onClick={() => setMobileSellOpen((v) => !v)}
+                aria-expanded={mobileSellOpen}
+                className="flex w-full items-center justify-between rounded-xl bg-emerald-50 px-3 py-2.5 text-xs font-bold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Store className="h-4 w-4" /> Sell on SWAYYSL
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform duration-200 ${
+                    mobileSellOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {mobileSellOpen && (
+                <div className="mt-2 space-y-1.5 pl-1">
+                  {sellMenuItems.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={`drawer-${item.to}`}
+                        to={item.to}
+                        onClick={() => {
+                          setMobileSellOpen(false);
+                          setMobileOpen(false);
+                        }}
+                        className={`flex items-start gap-2.5 rounded-xl border px-3 py-2 text-xs ${
+                          item.primary
+                            ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-800/50 dark:bg-emerald-950/30'
+                            : 'border-[var(--color-border)] bg-[var(--color-surface)]'
+                        }`}
+                      >
+                        <Icon
+                          className={`mt-0.5 h-4 w-4 shrink-0 ${
+                            item.primary ? 'text-emerald-600' : 'text-[var(--color-text-muted)]'
+                          }`}
+                        />
+                        <div>
+                          <p className="font-bold text-[var(--color-text)]">{item.title}</p>
+                          <p className="text-[11px] text-[var(--color-text-muted)]">{item.description}</p>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>
@@ -940,32 +1310,6 @@ export function Navbar() {
                   Apply Location
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Pending / Rejected / Suspended Seller Onboarding Modal */}
-      {sellNotice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6 text-[var(--color-text)] shadow-2xl">
-            <h3 className="font-serif-display text-lg font-bold">{sellNotice.title}</h3>
-            <p className="mt-2 text-sm text-[var(--color-text-muted)]">{sellNotice.message}</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSellNotice(null)}
-                className="btn-soft rounded-full px-4 py-2 text-xs font-semibold"
-              >
-                Close
-              </button>
-              <Link
-                to={sellNotice.link}
-                onClick={() => setSellNotice(null)}
-                className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-bold text-white"
-              >
-                {sellNotice.cta}
-              </Link>
             </div>
           </div>
         </div>

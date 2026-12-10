@@ -26,6 +26,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useSellerSocket } from '../../context/SellerSocketContext';
 import { compressImageFile } from '../../utils/imageCompressor';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
+import { DealConversationPanel } from '../../components/common/DealConversationPanel';
 import type { ConversationItem, MessageItem, OfferItem } from '../../types/seller.types';
 
 export function SellerMessagesPage() {
@@ -623,6 +624,14 @@ export function SellerMessagesPage() {
                   </div>
                 )}
               </div>
+
+              {activeConv.listing?._id && (
+                <DealConversationPanel
+                  conversation={activeConv}
+                  currentUser={user}
+                  offers={offers}
+                />
+              )}
 
               {/* Messages List */}
               <div className="flex-1 space-y-3 overflow-y-auto p-4">

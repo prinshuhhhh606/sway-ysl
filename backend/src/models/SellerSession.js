@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Device & Risk Session Audit Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerSession model ke 'device security session tracking' operation se related hai — login device fingerprint, IP, suspicious flag aur session revocation state store karta hai.
 const sellerSessionSchema = new mongoose.Schema(
   {
     userId: {

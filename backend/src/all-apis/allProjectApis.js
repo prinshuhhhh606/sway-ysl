@@ -15,6 +15,7 @@ import supportRoutes from '../routes/support.routes.js';
 import reviewRoutes from '../routes/review.routes.js';
 import adminRoutes from '../routes/admin.routes.js';
 import offerRoutes from '../routes/offer.routes.js';
+import dealRoutes from '../routes/deal.routes.js';
 import leadRoutes from '../routes/lead.routes.js';
 import storeRoutes from '../routes/store.routes.js';
 import marketingRoutes from '../routes/marketing.routes.js';
@@ -31,12 +32,16 @@ import { getFastCacheStats } from '../utils/fastCache.js';
  * while preserving modular route handlers across `backend/src/routes/`.
  */
 export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
-  {
-    prefix: '/health',
-    module: 'system',
-    description: 'Service health check & RAM cache telemetry',
-    endpoints: ['GET /api/health', 'GET /api/cache-stats'],
-  },
+ {
+  prefix: '/health',
+  module: 'system',
+  description: 'Service health check & RAM cache telemetry',
+  endpoints: [
+    'GET /api/health',
+    'GET /api/cache-stats',
+    'GET /api/catalog',
+  ],
+},
   {
     prefix: '/auth',
     module: 'auth.routes.js',
@@ -47,6 +52,7 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'POST /api/auth/refresh',
       'POST /api/auth/logout',
       'GET /api/auth/me',
+      'PATCH /api/auth/active-role',
       'POST /api/auth/forgot-password',
       'POST /api/auth/reset-password',
     ],
@@ -58,6 +64,7 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
     endpoints: [
       'GET /api/users/profile',
       'PUT /api/users/profile',
+      'POST /api/users/switch-role',
       'GET /api/users/buyer-dashboard',
       'GET /api/users/seller-dashboard',
       'GET /api/users/admin-dashboard',
@@ -74,6 +81,9 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'PATCH /api/super-admin/admins/:adminId/access',
       'GET /api/super-admin/audit-logs',
       'GET /api/super-admin/security-center',
+      'GET /api/super-admin/reports',
+      'GET /api/super-admin/revenue-analytics',
+      'PUT /api/super-admin/platform-settings',
     ],
   },
   {
@@ -98,6 +108,8 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'GET /api/seller/providers',
       'POST /api/seller/register',
       'POST /api/seller/onboard',
+      'POST /api/seller/apply',
+      'GET /api/seller/applications/me',
       'POST /api/seller/login',
       'POST /api/seller/google-login',
       'POST /api/seller/verify-email',
@@ -210,8 +222,25 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'PATCH /api/orders/:id/status',
       'POST /api/orders/:id/payment/initiate',
       'POST /api/orders/:id/payment/verify',
+      'POST /api/orders/:id/payment/fail',
       'POST /api/orders/:id/return',
       'POST /api/orders/:id/cancel',
+    ],
+  },
+  {
+    prefix: '/deals',
+    module: 'deal.routes.js',
+    router: dealRoutes,
+    endpoints: [
+      'GET /api/deals/buyer',
+      'GET /api/deals/seller',
+      'GET /api/deals/conversation/:conversationId',
+      'POST /api/deals',
+      'PATCH /api/deals/:id/accept',
+      'PATCH /api/deals/:id/reject',
+      'GET /api/deals/:id',
+      'PATCH /api/deals/:id/confirm',
+      'PATCH /api/deals/:id/cancel',
     ],
   },
   {
@@ -306,6 +335,9 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'GET /api/admin/platform-config',
       'PUT /api/admin/platform-config',
       'GET /api/admin/finance',
+      'GET /api/admin/orders',
+      'GET /api/admin/deals',
+      'GET /api/admin/activity',
       'PATCH /api/admin/payouts/:transactionId',
       'POST /api/admin/orders/:orderId/refund',
       'GET /api/admin/monitoring',
@@ -449,21 +481,50 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'GET /api/public/settings',
       'GET /api/public/cms',
       'GET /api/public/cms/:slug',
+      'GET /api/public/sitemap.xml',
       'POST /api/public/subscribe',
     ],
   },
 ]);
 
+
+// @desc    Mount all SWAYYSL backend feature routers, health probe, cache metrics, and endpoint catalog
+// @layer   API Registry
+// @access  Public / Mixed
+// Ye function allProjectApis module ke 'mountAllProjectApis' operation se related hai — central router par saare module sub-routers aur telemetry endpoints register karta hai.
 export function mountAllProjectApis(targetRouter = Router()) {
+
+  // @desc    API root status endpoint
+  // @route   GET /api/
+  // @access  Public
+  // Ye route backend service ka welcome status aur health/catalog links return karta hai.
+  targetRouter.get('/', (_req, res) => {
+    res.status(200).json({
+      success: true,
+      service: 'swayysl-backend',
+      message: 'SwayYSL API is running',
+      health: '/api/health',
+      catalog: '/api/catalog',
+    });
+  });
+
+  // @desc    Liveness health probe for API router
+  // @route   GET /api/health
+  // @access  Public
+  // Ye route monitoring aur deployment probes ke liye service uptime timestamp return karta hai.
   targetRouter.get('/health', (_req, res) => {
     res.status(200).json({
       success: true,
-      service: 'voicemarket-backend',
+      service: 'swayysl-backend',
       status: 'ok',
       timestamp: new Date().toISOString(),
     });
   });
 
+  // @desc    Inspect in-memory fast public cache hit/miss telemetry
+  // @route   GET /api/cache-stats
+  // @access  Public
+  // Ye route RAM fast-cache performance aur key count metrics debug karne ke liye deta hai.
   targetRouter.get('/cache-stats', (_req, res) => {
     res.status(200).json({
       success: true,
@@ -471,6 +532,10 @@ export function mountAllProjectApis(targetRouter = Router()) {
     });
   });
 
+  // @desc    Return catalog of all registered API modules and endpoint paths
+  // @route   GET /api/catalog
+  // @access  Public
+  // Ye route backend ke saare mounted modules aur unke endpoint paths ki structured directory list return karta hai.
   targetRouter.get('/catalog', (_req, res) => {
     res.status(200).json({
       success: true,
@@ -487,6 +552,7 @@ export function mountAllProjectApis(targetRouter = Router()) {
     });
   });
 
+  // Mount all project modules
   for (const entry of SWAYYSL_BACKEND_API_CATALOG) {
     if (entry.router) {
       targetRouter.use(entry.prefix, entry.router);

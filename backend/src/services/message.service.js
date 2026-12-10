@@ -21,6 +21,10 @@ const SUSPICIOUS_PATTERNS = [
   { regex: /advance\s+booking\s+fee|customs\s+clearance|army\s+canteen\s+offer/i, reason: 'Common classifieds advance-fee pattern' },
 ];
 
+// @desc    Scan outgoing chat text against phishing, OTP/UPI scam & suspicious external redirect patterns
+// @layer   Service Security Helper
+// @access  Internal
+// Ye security helper chat messages mein OTP/UPI PIN maangne ya phishing links wale scam patterns detect karke flag karta hai.
 export function detectSuspiciousContent(text = '') {
   const reasons = [];
   for (const rule of SUSPICIOUS_PATTERNS) {
@@ -32,6 +36,10 @@ export function detectSuspiciousContent(text = '') {
   };
 }
 
+// @desc    Check conversation blocklist and personal user/seller block lists between two participants
+// @layer   Service Security Helper
+// @access  Internal
+// Ye helper check karta hai ki buyer ya seller ne ek-doosre ko block toh nahi kar rakha hai message bhejne se pehle.
 async function isBlockedBetween(userAId, userBId, conversation = null) {
   if (conversation?.blockedBy?.length) {
     const blocked = conversation.blockedBy.some(
@@ -64,6 +72,10 @@ async function isBlockedBetween(userAId, userBId, conversation = null) {
   return false;
 }
 
+// @desc    Start duplicate-free buyer-seller listing enquiry thread, capture CRM lead & auto-send seller FAQ
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function message service ke 'startOrSendEnquiry' operation se related hai — duplicate conversation banaye bina buyer enquiry, CRM lead aur auto-FAQ reply bhejta hai.
 export async function startOrSendEnquiry(buyerUser, listingId, text) {
   const listing = await Listing.findById(listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
@@ -180,6 +192,10 @@ export async function startOrSendEnquiry(buyerUser, listingId, text) {
   return { conversation, message };
 }
 
+// @desc    List user's chat threads (buyer/seller/all) with real-time online presence, unread counts & search filter
+// @layer   Service
+// @access  Private (Authenticated User)
+// Ye function message service ke 'listConversations' operation se related hai — user ke chat threads, online status aur unread counts return karta hai.
 export async function listConversations(userId, query = {}) {
   const { role = 'all', archived = 'false', unreadOnly = 'false', q = '' } = query;
   const isArchived = archived === 'true';
@@ -253,6 +269,10 @@ export async function listConversations(userId, query = {}) {
   return results;
 }
 
+// @desc    Enforce conversation participant authorization before reading or modifying a thread
+// @layer   Service Security Helper
+// @access  Internal
+// Ye security helper verify karta hai ki acting user is chat thread ka actual buyerId ya sellerId hai.
 async function assertParticipant(conversationId, userId) {
   const conv = await Conversation.findById(conversationId)
     .populate('listingId', 'title price images status negotiable priceType location.city sellerId')
@@ -268,6 +288,10 @@ async function assertParticipant(conversationId, userId) {
   return { conv, isSeller, isBuyer };
 }
 
+// @desc    Fetch paginated messages & negotiation offers for a chat thread while marking incoming unread messages READ
+// @layer   Service
+// @access  Private (Conversation Participant)
+// Ye function message service ke 'getConversationMessages' operation se related hai — chat history aur linked offers load karke unread messages ko READ mark karta hai.
 export async function getConversationMessages(conversationId, userId, query = {}) {
   const { conv, isSeller } = await assertParticipant(conversationId, userId);
 
@@ -360,6 +384,10 @@ export async function getConversationMessages(conversationId, userId, query = {}
   };
 }
 
+// @desc    Persist text/image/voice/document message, measure seller response latency & emit Socket.IO events
+// @layer   Service
+// @access  Private (Conversation Participant)
+// Ye function message service ke 'sendMessage' operation se related hai — message validate/scan karke DB mein save aur real-time socket room mein emit karta hai.
 export async function sendMessage(
   senderUser,
   {
@@ -480,6 +508,10 @@ export async function sendMessage(
   return { conversation: conv, message };
 }
 
+// @desc    Pin or unpin an important message inside a conversation and sync pinnedMessageIds
+// @layer   Service
+// @access  Private (Conversation Participant)
+// Ye function message service ke 'togglePinMessage' operation se related hai — chat message ko pin/unpin toggle karke participants ko emit karta hai.
 export async function togglePinMessage(messageId, userId) {
   const message = await Message.findById(messageId);
   if (!message) throw new ApiError(404, 'Message not found');
@@ -519,6 +551,10 @@ const BASIC_GLOSSARY = [
   ['bill and box', 'bill aur box ke saath'],
 ];
 
+// @desc    Translate a chat message into En/Hi via configured Gemini AI or honest marketplace glossary fallback
+// @layer   Service
+// @access  Private (Conversation Participant)
+// Ye function message service ke 'translateConversationMessage' operation se related hai — message ko Hindi/English mein Gemini ya glossary se translate karta hai.
 export async function translateConversationMessage(messageId, userId, targetLang = 'hi') {
   const message = await Message.findById(messageId);
   if (!message) throw new ApiError(404, 'Message not found');
@@ -586,6 +622,10 @@ export async function translateConversationMessage(messageId, userId, targetLang
   };
 }
 
+// @desc    Retrieve seller's saved quick-reply templates and automatic FAQ greeting config
+// @layer   Service
+// @access  Private (Seller Tenant)
+// Ye function message service ke 'getQuickRepliesAndFaq' operation se related hai — seller ki fast chat replies aur auto-FAQ settings load karta hai.
 export async function getQuickRepliesAndFaq(sellerTenantId) {
   const seller = await Seller.findOne({ userId: sellerTenantId }).select(
     'quickReplies autoFaqEnabled autoFaqMessage'
@@ -597,6 +637,10 @@ export async function getQuickRepliesAndFaq(sellerTenantId) {
   };
 }
 
+// @desc    Save up to 15 custom quick-reply templates and auto-FAQ responder message for seller
+// @layer   Service
+// @access  Private (Seller Tenant)
+// Ye function message service ke 'updateQuickRepliesAndFaq' operation se related hai — max 15 quick replies aur auto-FAQ toggle update karta hai.
 export async function updateQuickRepliesAndFaq(sellerTenantId, payload) {
   const seller = await Seller.findOne({ userId: sellerTenantId });
   if (!seller) throw new ApiError(404, 'Seller profile not found');
@@ -619,6 +663,10 @@ export async function updateQuickRepliesAndFaq(sellerTenantId, payload) {
   };
 }
 
+// @desc    Mark a single received message as READ, decrement unread badge counter & emit read receipt
+// @layer   Service
+// @access  Private (Message Recipient)
+// Ye function message service ke 'markMessageRead' operation se related hai — message read receipt update karke conversation unread count kam karta hai.
 export async function markMessageRead(messageId, userId) {
   const message = await Message.findById(messageId);
   if (!message) throw new ApiError(404, 'Message not found');
@@ -653,6 +701,10 @@ export async function markMessageRead(messageId, userId) {
   return message;
 }
 
+// @desc    Archive or unarchive a chat conversation independently for buyer or seller view
+// @layer   Service
+// @access  Private (Conversation Participant)
+// Ye function message service ke 'archiveConversation' operation se related hai — viewer side ke liye conversation archive toggle karta hai.
 export async function archiveConversation(conversationId, userId, archived = true) {
   const { conv, isSeller } = await assertParticipant(conversationId, userId);
   if (isSeller) conv.archivedBySeller = Boolean(archived);
@@ -661,6 +713,10 @@ export async function archiveConversation(conversationId, userId, archived = tru
   return { archived: Boolean(archived) };
 }
 
+// @desc    Block or unblock counterparty inside conversation & Seller blockedUsers list
+// @layer   Service
+// @access  Private (Conversation Participant)
+// Ye function message service ke 'blockConversationUser' operation se related hai — conversation aur seller blocklist mein doosre user ko block/unblock karta hai.
 export async function blockConversationUser(conversationId, userId, block = true) {
   const { conv, isSeller } = await assertParticipant(conversationId, userId);
   const otherId = isSeller ? conv.buyerId._id : conv.sellerId._id;
@@ -678,6 +734,10 @@ export async function blockConversationUser(conversationId, userId, block = true
   return { blocked: Boolean(block) };
 }
 
+// @desc    Submit an abuse/fraud report against a chat thread and open high-priority moderation dispute ticket
+// @layer   Service
+// @access  Private (Conversation Participant)
+// Ye function message service ke 'reportConversationUser' operation se related hai — conversation report record karke HIGH priority moderation ticket kholta hai.
 export async function reportConversationUser(conversationId, userId, reason) {
   const { conv } = await assertParticipant(conversationId, userId);
   const cleanReason = (reason || '').trim();

@@ -1,17 +1,28 @@
 import mongoose from 'mongoose';
 
+// @desc    Online Order Status Lifecycle Enum
+// @layer   Model / Constants
+// @access  Internal (Order Workflow)
+// Ye constants Order model ke 'order status enum' operation se related hai — checkout payment se lekar shipping, delivery, cancel aur refund tak ke order states define karta hai.
 export const ORDER_STATUSES = Object.freeze({
+  PENDING_PAYMENT: 'PENDING_PAYMENT',
   NEW: 'NEW',
+  CONFIRMED: 'CONFIRMED',
   ACCEPTED: 'ACCEPTED',
   REJECTED: 'REJECTED',
   PROCESSING: 'PROCESSING',
   SHIPPED: 'SHIPPED',
+  OUT_FOR_DELIVERY: 'OUT_FOR_DELIVERY',
   DELIVERED: 'DELIVERED',
   CANCELLED: 'CANCELLED',
   RETURN_REQUESTED: 'RETURN_REQUESTED',
   REFUNDED: 'REFUNDED',
 });
 
+// @desc    Order Payment Status Enum
+// @layer   Model / Constants
+// @access  Internal (Payment Workflow)
+// Ye constants Order model ke 'payment status enum' operation se related hai — Razorpay aur checkout payment states (PENDING, PAID, FAILED, REFUNDED) define karta hai.
 export const PAYMENT_STATUSES = Object.freeze({
   PENDING: 'PENDING',
   PAID: 'PAID',
@@ -19,6 +30,10 @@ export const PAYMENT_STATUSES = Object.freeze({
   REFUNDED: 'REFUNDED',
 });
 
+// @desc    Order Status Timeline Sub-Schema
+// @layer   Model / Sub-Schema
+// @access  Database Layer (MongoDB)
+// Ye sub-schema Order model ke 'order status audit log' operation se related hai — har order status transition ke saath note, actorId aur timestamp store karta hai.
 const statusHistorySchema = new mongoose.Schema(
   {
     status: { type: String, required: true },
@@ -29,6 +44,10 @@ const statusHistorySchema = new mongoose.Schema(
   { _id: false }
 );
 
+// @desc    Marketplace Online Order Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Order model ke 'checkout order & fulfillment storage' operation se related hai — product snapshot, pricing, idempotencyKey, Razorpay reference aur tracking details store karta hai.
 const orderSchema = new mongoose.Schema(
   {
     orderNumber: { type: String, required: true, unique: true, index: true },
@@ -50,10 +69,33 @@ const orderSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    offerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Offer',
+      default: null,
+    },
+    productSnapshot: {
+      title: { type: String, trim: true, default: '' },
+      price: { type: Number, default: 0 },
+      originalPrice: { type: Number, default: 0 },
+      image: { type: String, trim: true, default: '' },
+      condition: { type: String, trim: true, default: '' },
+      category: { type: String, trim: true, default: '' },
+      sellerName: { type: String, trim: true, default: '' },
+      locationCity: { type: String, trim: true, default: '' },
+    },
     quantity: { type: Number, default: 1, min: 1 },
     itemPrice: { type: Number, required: true, min: 0 },
+    discountAmount: { type: Number, default: 0, min: 0 },
+    deliveryCharges: { type: Number, default: 0, min: 0 },
+    taxAmount: { type: Number, default: 0, min: 0 },
     platformFee: { type: Number, default: 0, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
+    deliveryMode: {
+      type: String,
+      enum: ['STANDARD_COURIER', 'EXPRESS', 'LOCAL_PICKUP'],
+      default: 'STANDARD_COURIER',
+    },
     status: {
       type: String,
       enum: Object.values(ORDER_STATUSES),
@@ -70,6 +112,14 @@ const orderSchema = new mongoose.Schema(
       enum: ['RAZORPAY', 'UPI_ESCROW', 'COD'],
       default: 'UPI_ESCROW',
     },
+    paymentPreference: {
+      type: String,
+      enum: ['UPI', 'DEBIT_CARD', 'CREDIT_CARD', 'NET_BANKING', 'COD', ''],
+      default: '',
+    },
+    paymentReference: { type: String, trim: true, default: '' },
+    idempotencyKey: { type: String, trim: true, default: '' },
+    paymentExpiresAt: { type: Date, default: null },
     shippingAddress: {
       fullName: { type: String, trim: true, default: '' },
       line1: { type: String, trim: true, default: '' },
@@ -94,5 +144,12 @@ const orderSchema = new mongoose.Schema(
 );
 
 orderSchema.index({ sellerId: 1, status: 1, createdAt: -1 });
+orderSchema.index(
+  { buyerId: 1, listingId: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string', $gt: '' } },
+  }
+);
 
 export const Order = mongoose.model('Order', orderSchema);

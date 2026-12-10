@@ -22,6 +22,7 @@ interface AuthContextValue {
   register: (payload: RegisterPayload) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  switchRole: (activeRole: 'BUYER' | 'SELLER') => Promise<User>;
   setUser: (user: User | null) => void;
   setSession: (user: User, accessToken: string) => void;
 }
@@ -87,6 +88,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.data.data.user);
   }
 
+  async function switchRole(activeRole: 'BUYER' | 'SELLER') {
+    const res = await authApi.switchActiveRole(activeRole);
+    setAccessToken(res.data.data.accessToken);
+    setUser(res.data.data.user);
+    return res.data.data.user;
+  }
+
   function setSession(nextUser: User, accessToken: string) {
     setAccessToken(accessToken);
     setUser(nextUser);
@@ -102,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         register,
         logout,
         refreshUser,
+        switchRole,
         setUser,
         setSession,
       }}

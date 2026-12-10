@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Buyer-to-Seller Storefront Follow Relation Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerFollow model ke 'seller follower mapping' operation se related hai — kaunsa buyer kis seller ko follow karta hai uska unique relation store karta hai.
 const sellerFollowSchema = new mongoose.Schema(
   {
     sellerId: {

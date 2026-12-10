@@ -5,6 +5,10 @@ import { Message } from '../models/Message.js';
 import { ApiError } from '../utils/ApiError.js';
 import { buildExportSpreadsheet } from '../utils/spreadsheet.js';
 
+// @desc    Create or update a CRM buyer lead entry whenever buyer sends enquiry, offer, or contact request
+// @layer   Service
+// @access  Internal
+// Ye function lead service ke 'upsertBuyerLead' operation se related hai — buyer-listing pair ka CRM lead track karke repeat-buyer priority automatically assign karta hai.
 export async function upsertBuyerLead({
   sellerId,
   buyerId,
@@ -65,6 +69,10 @@ export async function upsertBuyerLead({
   return lead;
 }
 
+// @desc    Increment seller response counter and move NEW lead to CONTACTED stage on seller reply
+// @layer   Service
+// @access  Internal
+// Ye function lead service ke 'recordLeadSellerResponse' operation se related hai — seller reply bhejte hi lead stage CONTACTED update karta hai.
 export async function recordLeadSellerResponse({ sellerId, buyerId, listingId = null }) {
   if (!sellerId || !buyerId) return;
   const lead = await BuyerLead.findOne({ sellerId, buyerId, listingId });
@@ -77,6 +85,10 @@ export async function recordLeadSellerResponse({ sellerId, buyerId, listingId = 
   await lead.save();
 }
 
+// @desc    List paginated seller CRM leads with stage counts while masking buyer contact info without consent
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_LEADS Staff)
+// Ye function lead service ke 'listSellerLeads' operation se related hai — seller ke CRM buyer leads filter/search karta hai aur bina consent buyer phone/email hide rakhta hai.
 export async function listSellerLeads(sellerTenantId, query = {}) {
   const { status, priority, source, repeatOnly, q, page = 1, limit = 30 } = query;
   const filter = { sellerId: sellerTenantId };
@@ -153,6 +165,10 @@ export async function listSellerLeads(sellerTenantId, query = {}) {
   };
 }
 
+// @desc    Fetch single lead profile along with recent negotiation offers and chat messages
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_LEADS Staff)
+// Ye function lead service ke 'getLeadDetail' operation se related hai — ek specific buyer lead ke recent messages, offers aur seller notes laata hai.
 export async function getLeadDetail(sellerTenantId, leadId) {
   const lead = await BuyerLead.findOne({ _id: leadId, sellerId: sellerTenantId })
     .populate('buyerId', 'name profileImage location.city email phone')
@@ -189,6 +205,10 @@ export async function getLeadDetail(sellerTenantId, leadId) {
   };
 }
 
+// @desc    Update buyer lead CRM stage, priority level, or scheduled follow-up reminder
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_LEADS Staff)
+// Ye function lead service ke 'updateSellerLead' operation se related hai — lead pipeline status, priority aur followUpAt update karta hai.
 export async function updateSellerLead(sellerTenantId, leadId, payload) {
   const lead = await BuyerLead.findOne({ _id: leadId, sellerId: sellerTenantId });
   if (!lead) throw new ApiError(404, 'Buyer lead not found');
@@ -206,6 +226,10 @@ export async function updateSellerLead(sellerTenantId, leadId, payload) {
   return lead;
 }
 
+// @desc    Append an internal seller CRM follow-up note onto a buyer lead record
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_LEADS Staff)
+// Ye function lead service ke 'addLeadNote' operation se related hai — buyer lead par timestamped internal note add karta hai.
 export async function addLeadNote(sellerTenantId, actorId, leadId, text) {
   if (!text || !text.trim()) {
     throw new ApiError(400, 'Note text is required');
@@ -222,6 +246,10 @@ export async function addLeadNote(sellerTenantId, actorId, leadId, text) {
   return lead;
 }
 
+// @desc    Export privacy-safe seller CRM leads report in CSV or Excel format
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_LEADS Staff)
+// Ye function lead service ke 'exportSellerLeads' operation se related hai — buyer leads pipeline aur follow-up dates spreadsheet format mein export karta hai.
 export async function exportSellerLeads(sellerTenantId, query = {}) {
   const format = query.format === 'xlsx' ? 'xlsx' : 'csv';
   const { leads } = await listSellerLeads(sellerTenantId, { ...query, page: 1, limit: 500 });

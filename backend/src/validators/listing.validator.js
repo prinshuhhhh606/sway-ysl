@@ -5,6 +5,10 @@ import {
   PRICE_TYPES,
 } from '../models/Listing.js';
 
+// @desc    Sub-schema validating uploaded image objects (URL, cover toggle, order index)
+// @layer   Validator Helper
+// @access  Internal
+// Ye sub-schema product listing images ke url, filename, isCover aur order validate karta hai.
 const imageItemSchema = z.object({
   url: z.string().trim().min(1).max(600),
   filename: z.string().trim().max(200).optional().default(''),
@@ -12,6 +16,10 @@ const imageItemSchema = z.object({
   order: z.number().int().min(0).optional().default(0),
 });
 
+// @desc    Validation schema for creating a new product listing (title, price, 6-digit PIN, specs, inventory)
+// @layer   Validator Schema
+// @access  Private (Approved Seller)
+// Ye schema nayi listing post karte waqt title, category, condition, price, location pincode aur specs validate karta hai.
 export const createListingSchema = z.object({
   body: z.object({
     title: z.string().trim().min(3, 'Title must be at least 3 characters').max(140),
@@ -57,6 +65,10 @@ export const createListingSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for partially updating an existing product listing
+// @layer   Validator Schema
+// @access  Private (Approved Seller)
+// Ye schema listing edit karte waqt optional product fields, inventory quantity aur changeSummary validate karta hai.
 export const updateListingSchema = z.object({
   body: z.object({
     title: z.string().trim().min(3).max(140).optional(),
@@ -102,6 +114,10 @@ export const updateListingSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for saving minimal incomplete drafts during auto-save
+// @layer   Validator Schema
+// @access  Private (Approved Seller)
+// Ye schema compose screen ke dauran partial ad draft ko bina strict publish constraints ke save karta hai.
 export const autoDraftSchema = z.object({
   body: z.object({
     title: z.string().trim().max(140).optional().default('Untitled Draft'),
@@ -139,6 +155,10 @@ export const autoDraftSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for bulk listing mutations (status, category, price adjustment, inventory, delete)
+// @layer   Validator Schema
+// @access  Private (Approved Seller)
+// Ye schema multiple listings par batch update operation aur price/status parameters validate karta hai.
 export const bulkUpdateListingsSchema = z.object({
   body: z.object({
     listingIds: z.array(z.string().trim().min(1)).min(1, 'Select at least one listing').max(200),
@@ -169,6 +189,10 @@ export const bulkUpdateListingsSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for saving reusable seller listing templates
+// @layer   Validator Schema
+// @access  Private (Approved Seller)
+// Ye schema reusable listing template creation ke name, category aur default specs validate karta hai.
 export const createTemplateSchema = z.object({
   body: z.object({
     name: z.string().trim().min(2).max(80),
@@ -191,15 +215,23 @@ export const createTemplateSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for seller listing lifecycle status transitions (PAUSE/RESUME/RENEW/SUBMIT/DRAFT)
+// @layer   Validator Schema
+// @access  Private (Approved Seller)
+// Ye schema seller listing status action enum validate karta hai.
 export const listingStatusActionSchema = z.object({
   body: z.object({
     action: z.enum(['PAUSE', 'RESUME', 'RENEW', 'SUBMIT', 'DRAFT']),
   }),
 });
 
+// @desc    Validation schema for Admin approving, rejecting, or blocking a listing
+// @layer   Validator Schema
+// @access  Private (Admin)
+// Ye schema admin moderation decision (APPROVE/REJECT/BLOCK) aur optional rejectionReason validate karta hai.
 export const moderateListingSchema = z.object({
   body: z.object({
-    decision: z.enum(['APPROVE', 'REJECT']),
+    decision: z.enum(['APPROVE', 'REJECT', 'BLOCK']),
     rejectionReason: z.string().trim().max(500).optional().default(''),
   }),
 });

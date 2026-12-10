@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Product Listing Lifecycle Statuses Enum
+// @layer   Model / Constants
+// @access  Internal (Listing Workflow)
+// Ye constants Listing model ke 'listing status enum' operation se related hai — draft, approval queue, active, sold, expired aur blocked states define karta hai.
 export const LISTING_STATUSES = Object.freeze({
   DRAFT: 'DRAFT',
   PENDING_APPROVAL: 'PENDING_APPROVAL',
@@ -7,9 +11,14 @@ export const LISTING_STATUSES = Object.freeze({
   REJECTED: 'REJECTED',
   SOLD: 'SOLD',
   EXPIRED: 'EXPIRED',
+  BLOCKED: 'BLOCKED',
   INACTIVE: 'INACTIVE',
 });
 
+// @desc    Listing Inventory Availability Statuses Enum
+// @layer   Model / Constants
+// @access  Internal (Inventory Control)
+// Ye constants Listing model ke 'inventory status enum' operation se related hai — stock ke AVAILABLE, RESERVED, SOLD aur OUT_OF_STOCK states define karta hai.
 export const INVENTORY_STATUSES = Object.freeze({
   AVAILABLE: 'AVAILABLE',
   RESERVED: 'RESERVED',
@@ -17,9 +26,17 @@ export const INVENTORY_STATUSES = Object.freeze({
   OUT_OF_STOCK: 'OUT_OF_STOCK',
 });
 
+// @desc    Listing Product Conditions & Price Type Enums
+// @layer   Model / Constants
+// @access  Internal (Catalog Attributes)
+// Ye constants Listing model ke 'condition & pricing enums' operation se related hai — product condition aur fixed/negotiable pricing types define karta hai.
 export const LISTING_CONDITIONS = ['New', 'Like New', 'Good', 'Fair'];
 export const PRICE_TYPES = ['Fixed', 'Negotiable'];
 
+// @desc    Listing Media Image Sub-Schema
+// @layer   Model / Sub-Schema
+// @access  Database Layer (MongoDB)
+// Ye sub-schema Listing model ke 'product image gallery' operation se related hai — har uploaded photo ka URL, cover flag aur display order store karta hai.
 const imageSchema = new mongoose.Schema(
   {
     url: { type: String, required: true },
@@ -30,6 +47,10 @@ const imageSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// @desc    Per-Day Listing Engagement Sub-Schema
+// @layer   Model / Sub-Schema
+// @access  Database Layer (MongoDB)
+// Ye sub-schema Listing model ke 'daily listing telemetry' operation se related hai — har date ke views, unique views aur enquiries count store karta hai.
 const dailyStatSchema = new mongoose.Schema(
   {
     date: { type: String, required: true },
@@ -40,6 +61,10 @@ const dailyStatSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// @desc    Marketplace Product Listing Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Listing model ke 'C2C product catalog storage' operation se related hai — seller product details, pricing, stock, geo location, SEO aur moderation metadata store karta hai.
 const listingSchema = new mongoose.Schema(
   {
     sellerId: {
@@ -89,6 +114,10 @@ const listingSchema = new mongoose.Schema(
       type: [imageSchema],
       default: [],
       validate: {
+        // @desc    Maximum Listing Images Array Validator
+        // @layer   Model / Schema Validator
+        // @access  Internal (Data Integrity)
+        // Ye validator Listing model ke 'image limit enforcement' operation se related hai — ensure karta hai ki ek listing me maximum 10 images hi attach ho sakein.
         validator: (arr) => arr.length <= 10,
         message: 'A listing can have at most 10 images',
       },
@@ -204,6 +233,10 @@ const CITY_CENTER_COORDS = {
   chandigarh: [76.7794, 30.7333],
 };
 
+// @desc    Sync 2dsphere GeoJSON Point Pre-Save Hook
+// @layer   Model / Mongoose Pre-Hook
+// @access  Internal (Geo-Indexing)
+// Ye hook Listing model ke 'geo coordinate synchronization' operation se related hai — save se pehle explicit lat/lng ya city center coordinates ko 2dsphere Point me sync karta hai.
 listingSchema.pre('save', function syncGeoCoordinates(next) {
   const lat = Number(this.location?.lat);
   const lng = Number(this.location?.lng);

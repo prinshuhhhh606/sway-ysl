@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Customer/Seller Support & Dispute Ticket Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SupportTicket model ke 'support & dispute resolution tracking' operation se related hai — bug reports, order/payment disputes, priority, assignee aur resolution notes store karta hai.
 const supportTicketSchema = new mongoose.Schema(
   {
     userId: {

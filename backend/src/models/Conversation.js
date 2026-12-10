@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Conversation Abuse Report Sub-Schema
+// @layer   Model / Sub-Schema
+// @access  Database Layer (MongoDB)
+// Ye sub-schema Conversation model ke 'chat report logging' operation se related hai — user dwara conversation ke against submit ki gayi report details store karta hai.
 const reportSchema = new mongoose.Schema(
   {
     reporterId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
@@ -9,6 +13,10 @@ const reportSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// @desc    Buyer-Seller Real-Time Chat Conversation Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Conversation model ke 'listing chat thread storage' operation se related hai — listing, buyer, seller, unread counts aur block/report state maintain karta hai.
 const conversationSchema = new mongoose.Schema(
   {
     listingId: {

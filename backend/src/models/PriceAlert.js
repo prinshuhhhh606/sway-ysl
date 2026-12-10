@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Buyer Listing Price Drop Alert Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema PriceAlert model ke 'price drop watch subscription' operation se related hai — buyer ka targetPrice aur alert trigger state track karta hai.
 const priceAlertSchema = new mongoose.Schema(
   {
     userId: {

@@ -21,6 +21,7 @@ const TEST_PORT = 27099;
 let mongodProcess = null;
 let tempDbPath = null;
 
+// Yeh test helper 'start local mongod' test environment setup aur execution se related hai
 function startLocalMongod(dbPath, port) {
   return new Promise((resolve, reject) => {
     const proc = spawn(SYSTEM_MONGOD, [
@@ -58,6 +59,7 @@ function startLocalMongod(dbPath, port) {
   });
 }
 
+// Yeh test lifecycle hook (before) database aur server test setup/cleanup se related hai
 before(async () => {
   let uri = process.env.TEST_MONGO_URI;
   if (!uri && fs.existsSync(SYSTEM_MONGOD)) {
@@ -73,6 +75,7 @@ before(async () => {
   await mongoose.connect(uri);
 });
 
+// Yeh test lifecycle hook (after) database aur server test setup/cleanup se related hai
 after(async () => {
   await mongoose.disconnect();
   if (mongodProcess) {
@@ -95,6 +98,7 @@ after(async () => {
   }
 });
 
+// Yeh test lifecycle hook (beforeEach) database aur server test setup/cleanup se related hai
 beforeEach(async () => {
   await Promise.all([
     User.deleteMany({}),
@@ -103,7 +107,24 @@ beforeEach(async () => {
   ]);
 });
 
+// Yeh test suite 'Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance' module behaviors verify karne se related hai
 describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () => {
+  // Yeh test case 'GET / returns service status ok' functionality test karne se related hai
+  it('GET / returns service status ok', async () => {
+    const res = await request(app).get('/');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.status, 'ok');
+  });
+
+  // Yeh test case 'GET /api returns API status' functionality test karne se related hai
+  it('GET /api returns API status', async () => {
+    const res = await request(app).get('/api');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.success, true);
+  });
+
+  // Yeh test case 'GET /api/health returns service status ok' functionality test karne se related hai
   it('GET /api/health returns service status ok', async () => {
     const res = await request(app).get('/api/health');
     assert.equal(res.status, 200);
@@ -111,6 +132,7 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(res.body.status, 'ok');
   });
 
+  // Yeh test case 'registers a unified USER, blocks duplicate email, and never exposes password' functionality test karne se related hai
   it('registers a unified USER, blocks duplicate email, and never exposes password', async () => {
     const payload = {
       name: 'Aarav Patel',
@@ -125,13 +147,15 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(res.body.success, true);
     assert.ok(res.body.data.accessToken);
     assert.equal(res.body.data.user.email, 'aarav@example.com');
-    assert.equal(res.body.data.user.role, 'USER');
+    assert.deepEqual(res.body.data.user.roles, ['BUYER']);
+    assert.equal(res.body.data.user.role, 'BUYER');
     assert.equal(res.body.data.user.password, undefined);
 
     const dup = await request(app).post('/api/auth/register').send(payload);
     assert.equal(dup.status, 409);
   });
 
+  // Yeh test case 'accepts six-character passwords and rejects shorter passwords' functionality test karne se related hai
   it('accepts six-character passwords and rejects shorter passwords', async () => {
     const tooShort = await request(app).post('/api/auth/register').send({
       name: 'Short Password',
@@ -148,11 +172,13 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(valid.status, 201);
   });
 
+  // Yeh test case 'returns no content when restoring a session without a refresh cookie' functionality test karne se related hai
   it('returns no content when restoring a session without a refresh cookie', async () => {
     const res = await request(app).post('/api/auth/refresh');
     assert.equal(res.status, 204);
   });
 
+  // Yeh test case 'rejects self-registration as ADMIN or SUPER_ADMIN' functionality test karne se related hai
   it('rejects self-registration as ADMIN or SUPER_ADMIN', async () => {
     const resAdmin = await request(app).post('/api/auth/register').send({
       name: 'Fake Admin',
@@ -171,6 +197,7 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(resSuper.status, 400);
   });
 
+  // Yeh test case 'logs in, fetches /me, and rotates refresh tokens' functionality test karne se related hai
   it('logs in, fetches /me, and rotates refresh tokens', async () => {
     await request(app).post('/api/auth/register').send({
       name: 'Priya Verma',
@@ -191,7 +218,8 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
       .get('/api/auth/me')
       .set('Authorization', `Bearer ${token}`);
     assert.equal(meRes.status, 200);
-    assert.equal(meRes.body.data.user.role, 'USER');
+    assert.deepEqual(meRes.body.data.user.roles, ['BUYER']);
+    assert.equal(meRes.body.data.user.role, 'BUYER');
 
     const refreshRes = await request(app)
       .post('/api/auth/refresh')
@@ -205,7 +233,8 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(replayRes.status, 401);
   });
 
-  it('allows unified USER in both buyer & seller dashboards, blocks admin/super-admin', async () => {
+  // Yeh test case 'allows BUYER in buyer-dashboard, blocks unapproved seller/admin/super-admin dashboard' functionality test karne se related hai
+  it('allows BUYER in buyer-dashboard, blocks unapproved seller/admin/super-admin dashboards', async () => {
     const userReg = await request(app).post('/api/auth/register').send({
       name: 'Unified User',
       email: 'user1@example.com',
@@ -219,7 +248,7 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     );
     assert.equal(
       (await request(app).get('/api/users/seller-dashboard').set('Authorization', `Bearer ${userToken}`)).status,
-      200
+      403
     );
     assert.equal(
       (await request(app).get('/api/users/admin-dashboard').set('Authorization', `Bearer ${userToken}`)).status,
@@ -231,6 +260,7 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     );
   });
 
+  // Yeh test case 'lets SUPER_ADMIN create/suspend ADMIN accounts and logs audit events' functionality test karne se related hai
   it('lets SUPER_ADMIN create/suspend ADMIN accounts and logs audit events', async () => {
     await User.create({
       name: 'Root Super Admin',
@@ -299,6 +329,61 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(auditRes.body.data.items.length, 2);
   });
 
+  // Yeh test case 'validates POST /api/super-admin/admins payloads and defaults blank roleTitle cleanly' functionality test karne se related hai
+  it('validates POST /api/super-admin/admins payloads and defaults blank roleTitle cleanly', async () => {
+    await User.create({
+      name: 'Root Super Admin',
+      email: 'super.val@example.com',
+      password: 'Password123',
+      role: USER_ROLES.SUPER_ADMIN,
+      isVerified: true,
+    });
+
+    const superLogin = await request(app).post('/api/auth/login').send({
+      email: 'super.val@example.com',
+      password: 'Password123',
+    });
+    const superToken = superLogin.body.data.accessToken;
+
+    const weakPassRes = await request(app)
+      .post('/api/super-admin/admins')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'Moderator Two',
+        email: 'mod2@example.com',
+        password: 'admin123',
+        permissions: ['MODERATE_LISTINGS'],
+      });
+    assert.equal(weakPassRes.status, 400);
+    assert.equal(weakPassRes.body.message, 'Password must include an uppercase letter');
+
+    const shortNameRes = await request(app)
+      .post('/api/super-admin/admins')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'A',
+        email: 'mod2@example.com',
+        password: 'Password123',
+        permissions: ['MODERATE_LISTINGS'],
+      });
+    assert.equal(shortNameRes.status, 400);
+    assert.equal(shortNameRes.body.message, 'Name must be at least 2 characters');
+
+    const blankRoleTitleRes = await request(app)
+      .post('/api/super-admin/admins')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        name: 'Moderator Two',
+        email: 'mod2@example.com',
+        roleTitle: '   ',
+        password: 'Password123',
+        permissions: ['MODERATE_LISTINGS'],
+      });
+    assert.equal(blankRoleTitleRes.status, 201);
+    assert.equal(blankRoleTitleRes.body.data.admin.roleTitle, 'Admin');
+  });
+
+  // Yeh test case 'completes forgot-password and reset-password flow' functionality test karne se related hai
   it('completes forgot-password and reset-password flow', async () => {
     await request(app).post('/api/auth/register').send({
       name: 'Reset User',
@@ -326,6 +411,7 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(newLogin.status, 200);
   });
 
+  // Yeh test case 'updates user profile and strips NoSQL operators' functionality test karne se related hai
   it('updates user profile and strips NoSQL operators', async () => {
     const reg = await request(app).post('/api/auth/register').send({
       name: 'Profile User',
@@ -345,7 +431,8 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
 
     assert.equal(updateRes.status, 200);
     assert.equal(updateRes.body.data.user.name, 'Updated Name');
-    assert.equal(updateRes.body.data.user.role, 'USER');
+    assert.deepEqual(updateRes.body.data.user.roles, ['BUYER']);
+    assert.equal(updateRes.body.data.user.role, 'BUYER');
     assert.equal(updateRes.body.data.user.location.city, 'Bhopal');
   });
 });

@@ -1,6 +1,10 @@
 import { logger } from '../config/logger.js';
 import { env } from '../config/env.js';
 
+// @desc    Handle unmatched API/route paths with a clean JSON 404 payload
+// @layer   Middleware
+// @access  Public
+// Ye middleware function error module ke 'notFoundHandler' operation se related hai — galat route path par 404 JSON error response return karta hai.
 export function notFoundHandler(req, res) {
   res.status(404).json({
     success: false,
@@ -9,6 +13,10 @@ export function notFoundHandler(req, res) {
   });
 }
 
+// @desc    Centralized Express error handler normalizing Mongo 11000, ValidationError, CastError & ApiError responses
+// @layer   Middleware
+// @access  Public
+// Ye middleware function error module ke 'errorHandler' operation se related hai — duplicate key (409), Mongoose validation/cast errors aur unexpected 500 errors serialize karta hai.
 export function errorHandler(err, req, res, _next) {
   let statusCode = err.statusCode || 500;
   let message = err.message || 'Internal Server Error';

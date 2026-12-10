@@ -27,6 +27,9 @@ export const authApi = {
 
   me: () => apiClient.get<ApiEnvelope<{ user: User }>>('/auth/me'),
 
+  switchActiveRole: (activeRole: 'BUYER' | 'SELLER') =>
+    apiClient.post<ApiEnvelope<AuthResponseData>>('/users/switch-role', { activeRole }),
+
   forgotPassword: (email: string) =>
     apiClient.post<ApiEnvelope<{ sent: boolean; resetToken?: string }>>('/auth/forgot-password', {
       email,

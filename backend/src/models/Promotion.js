@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import { PROMOTION_PLAN_KEYS } from './PromotionPlan.js';
 
+// @desc    Listing Promotion Lifecycle Statuses Enum
+// @layer   Model / Constants
+// @access  Internal (Monetization & Boosts)
+// Ye constants Promotion model ke 'promotion status enum' operation se related hai — paid listing boost ke active, pending, expired ya cancelled states define karta hai.
 export const PROMOTION_STATUSES = Object.freeze({
   PENDING_PAYMENT: 'PENDING_PAYMENT',
   ACTIVE: 'ACTIVE',
@@ -8,6 +12,10 @@ export const PROMOTION_STATUSES = Object.freeze({
   CANCELLED: 'CANCELLED',
 });
 
+// @desc    Purchased Listing Boost Promotion Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Promotion model ke 'listing visibility boost tracking' operation se related hai — seller dwara kharide gaye promotion plan, boostScore aur expiry dates store karta hai.
 const promotionSchema = new mongoose.Schema(
   {
     sellerId: {

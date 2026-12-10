@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import * as orderController from '../controllers/order.controller.js';
-import { authenticate } from '../middleware/auth.middleware.js';
+import { authenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
+import { authorizeRoles, requireApprovedSeller } from '../middleware/role.middleware.js';
 import {
   requireStaffPermission,
   resolveSellerTenant,
@@ -9,14 +10,29 @@ import {
 import { validate } from '../middleware/validate.middleware.js';
 import { ORDER_STATUSES } from '../models/Order.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
+import { USER_ROLES } from '../models/User.js';
 
 const router = Router();
-router.use(authenticate, resolveSellerTenant);
+// @desc    Require authenticated active account and resolve seller tenant for order operations
+// @layer   Router Middleware
+// @access  Private (Authenticated User)
+// Ye middleware order routes ke sabhi requests par active JWT user aur tenant resolution lagata hai.
+router.use(authenticate, requireActiveAccount, resolveSellerTenant);
 
+// @desc    Validation schema for placing an online Buy Now order on a listing
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema checkout order payload (address, paymentMethod, deliveryMode, idempotencyKey, agreedPrice) validate karta hai.
 const createOrderSchema = z.object({
   body: z.object({
     quantity: z.coerce.number().int().min(1).max(20).optional().default(1),
     paymentMethod: z.enum(['RAZORPAY', 'UPI_ESCROW', 'COD']).optional().default('UPI_ESCROW'),
+    paymentPreference: z.enum(['UPI', 'DEBIT_CARD', 'CREDIT_CARD', 'NET_BANKING', 'COD', '']).optional(),
+    deliveryMode: z.enum(['STANDARD_COURIER', 'EXPRESS', 'LOCAL_PICKUP']).optional(),
+    onlineCheckoutFlow: z.boolean().optional(),
+    includePlatformFeeBreakdown: z.boolean().optional(),
+    idempotencyKey: z.string().trim().max(120).optional(),
+    offerId: z.string().trim().optional(),
     couponCode: z.string().trim().max(24).optional(),
     agreedPrice: z.coerce.number().min(1).optional(),
     fullName: z.string().trim().min(2).max(80).optional(),
@@ -28,6 +44,10 @@ const createOrderSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for seller updating order fulfillment and courier tracking status
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema order status transitions aur shipping tracking fields (carrier, trackingNumber, trackingUrl) validate karta hai.
 const updateStatusSchema = z.object({
   body: z.object({
     status: z.enum(Object.values(ORDER_STATUSES)),
@@ -38,6 +58,10 @@ const updateStatusSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for verifying Razorpay payment signature
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema Razorpay checkout callback ke orderId, paymentId aur cryptographic signature fields validate karta hai.
 const verifyOrderPaymentSchema = z.object({
   body: z.object({
     razorpayOrderId: z.string().trim().min(1),
@@ -46,26 +70,99 @@ const verifyOrderPaymentSchema = z.object({
   }),
 });
 
+// @desc    List incoming orders for the seller tenant
+// @route   GET /api/orders/seller
+// @access  Private (Approved Seller / MANAGE_ORDERS Staff)
+// Ye route order module ke 'getSellerOrders' operation se related hai — seller ko aaye saare orders paginate karke return karta hai.
 router.get(
   '/seller',
+  requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_ORDERS),
   orderController.getSellerOrders
 );
 
-router.get('/buyer', orderController.getBuyerOrders);
-router.post('/listing/:listingId', validate(createOrderSchema), orderController.createOrder);
-router.get('/:id', orderController.getOrder);
+// @desc    List orders placed by the logged-in buyer
+// @route   GET /api/orders/buyer
+// @access  Private (Buyer)
+// Ye route order module ke 'getBuyerOrders' operation se related hai — customer ke purchases aur payment/delivery status laata hai.
+router.get('/buyer', authorizeRoles(USER_ROLES.BUYER), orderController.getBuyerOrders);
 
-router.get('/:id/invoice', orderController.getInvoice);
+// @desc    Create a pending online order for an eligible listing (with idempotency and price breakdown)
+// @route   POST /api/orders/listing/:listingId
+// @access  Private (Buyer)
+// Ye route order module ke 'createOrder' operation se related hai — eligible listing par safe snapshot ke saath pending order create karta hai.
+router.post(
+  '/listing/:listingId',
+  authorizeRoles(USER_ROLES.BUYER),
+  validate(createOrderSchema),
+  orderController.createOrder
+);
+
+// @desc    Get detailed order information for authorized participant or admin
+// @route   GET /api/orders/:id
+// @access  Private (Buyer / Seller / Admin / Super Admin)
+// Ye route order module ke 'getOrder' operation se related hai — single order ki delivery, payment aur timeline details return karta hai.
+router.get(
+  '/:id',
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  orderController.getOrder
+);
+
+// @desc    Generate or retrieve invoice breakdown for an order
+// @route   GET /api/orders/:id/invoice
+// @access  Private (Buyer / Seller / Admin / Super Admin)
+// Ye route order module ke 'getInvoice' operation se related hai — order ke line items, delivery aur fee breakdown ke saath invoice deta hai.
+router.get(
+  '/:id/invoice',
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  orderController.getInvoice
+);
+
+// @desc    Update order fulfillment status and shipment tracking details
+// @route   PATCH /api/orders/:id/status
+// @access  Private (Approved Seller / MANAGE_ORDERS Staff)
+// Ye route order module ke 'updateOrderStatus' operation se related hai — seller ko CONFIRMED/SHIPPED/DELIVERED status aur tracking number update karne deta hai.
 router.patch(
   '/:id/status',
+  requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_ORDERS),
   validate(updateStatusSchema),
   orderController.updateOrderStatus
 );
-router.post('/:id/payment/initiate', orderController.initiatePayment);
-router.post('/:id/payment/verify', validate(verifyOrderPaymentSchema), orderController.verifyPayment);
-router.post('/:id/return', orderController.requestReturn);
-router.post('/:id/cancel', orderController.cancelOrder);
+
+// @desc    Create Razorpay gateway order for initiating payment on a pending order
+// @route   POST /api/orders/:id/payment/initiate
+// @access  Private (Buyer)
+// Ye route order module ke 'initiatePayment' operation se related hai — pending order ke liye Razorpay order ID aur checkout payload banata hai.
+router.post('/:id/payment/initiate', authorizeRoles(USER_ROLES.BUYER), orderController.initiatePayment);
+
+// @desc    Verify Razorpay HMAC payment signature and confirm paid order
+// @route   POST /api/orders/:id/payment/verify
+// @access  Private (Buyer)
+// Ye route order module ke 'verifyPayment' operation se related hai — server-side HMAC signature verify karke order CONFIRMED aur listing SOLD mark karta hai.
+router.post(
+  '/:id/payment/verify',
+  authorizeRoles(USER_ROLES.BUYER),
+  validate(verifyOrderPaymentSchema),
+  orderController.verifyPayment
+);
+
+// @desc    Record Razorpay payment failure or dismissal and release reservation lock
+// @route   POST /api/orders/:id/payment/fail
+// @access  Private (Buyer)
+// Ye route order module ke 'failPayment' operation se related hai — failed payment mark karke held inventory reservation ko release karta hai.
+router.post('/:id/payment/fail', authorizeRoles(USER_ROLES.BUYER), orderController.failPayment);
+
+// @desc    Submit a return/refund request on a delivered eligible order
+// @route   POST /api/orders/:id/return
+// @access  Private (Buyer)
+// Ye route order module ke 'requestReturn' operation se related hai — delivered order par buyer ki return/refund request create karta hai.
+router.post('/:id/return', authorizeRoles(USER_ROLES.BUYER), orderController.requestReturn);
+
+// @desc    Cancel an eligible unpaid or unshipped order
+// @route   POST /api/orders/:id/cancel
+// @access  Private (Buyer)
+// Ye route order module ke 'cancelOrder' operation se related hai — shipping se pehle order cancel karke stock restore karta hai.
+router.post('/:id/cancel', authorizeRoles(USER_ROLES.BUYER), orderController.cancelOrder);
 
 export default router;

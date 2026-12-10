@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Real-Time Chat Message Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Message model ke 'chat messages persistence' operation se related hai — conversation ke text, image attachments, offer payloads aur read receipts store karta hai.
 const messageSchema = new mongoose.Schema(
   {
     conversationId: {

@@ -1,26 +1,16 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
-import { env } from '../config/env.js';
 import * as authService from '../services/auth.service.js';
+import { clearRefreshCookie, setRefreshCookie } from '../utils/cookies.js';
 
-function clearRefreshCookie(res) {
-  res.clearCookie('refreshToken', { path: '/api/auth' });
-}
-
-function getRefreshCookieOptions() {
-  return {
-    httpOnly: true,
-    secure: env.nodeEnv === 'production',
-    sameSite: env.nodeEnv === 'production' ? 'none' : 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-    path: '/api/auth',
-  };
-}
-
+// @desc    Register Unified Marketplace Customer (BUYER) Account
+// @route   POST /api/auth/register
+// @access  Public
+// Ye function auth controller ke 'register' operation se related hai — naya unified user account (default BUYER role) banata hai, refresh cookie set karta hai aur JWT access token bhejta hai.
 export const register = asyncHandler(async (req, res) => {
   const result = await authService.registerUser(req.body);
-  res.cookie('refreshToken', result.refreshToken, getRefreshCookieOptions());
+  setRefreshCookie(res, result.refreshToken);
 
   res.status(201).json(
     new ApiResponse(
@@ -34,9 +24,13 @@ export const register = asyncHandler(async (req, res) => {
   );
 });
 
+// @desc    Authenticate Existing User (Buyer / Seller / Admin / Super Admin)
+// @route   POST /api/auth/login
+// @access  Public
+// Ye function auth controller ke 'login' operation se related hai — email/password verify karke unified user profile aur fresh tokens issue karta hai.
 export const login = asyncHandler(async (req, res) => {
   const result = await authService.loginUser(req.body);
-  res.cookie('refreshToken', result.refreshToken, getRefreshCookieOptions());
+  setRefreshCookie(res, result.refreshToken);
 
   res.status(200).json(
     new ApiResponse(
@@ -50,6 +44,10 @@ export const login = asyncHandler(async (req, res) => {
   );
 });
 
+// @desc    Rotate Refresh Token Cookie & Issue Fresh JWT Access Token
+// @route   POST /api/auth/refresh
+// @access  Public (Requires Valid Refresh Cookie / Token)
+// Ye function auth controller ke 'refresh' operation se related hai — refresh token validate aur rotate karke session active rakhta hai ya invalid cookie clear karta hai.
 export const refresh = asyncHandler(async (req, res) => {
   const token = req.cookies?.refreshToken || req.body?.refreshToken;
   if (!token) {
@@ -66,7 +64,7 @@ export const refresh = asyncHandler(async (req, res) => {
     }
     throw error;
   }
-  res.cookie('refreshToken', result.refreshToken, getRefreshCookieOptions());
+  setRefreshCookie(res, result.refreshToken);
 
   res.status(200).json(
     new ApiResponse(
@@ -80,18 +78,42 @@ export const refresh = asyncHandler(async (req, res) => {
   );
 });
 
+// @desc    Logout Authenticated User & Revoke Refresh Session
+// @route   POST /api/auth/logout
+// @access  Private (Authenticated User)
+// Ye function auth controller ke 'logout' operation se related hai — DB mein refresh token hash clear karta hai aur browser cookie hata deta hai.
 export const logout = asyncHandler(async (req, res) => {
   await authService.logoutUser(req.user?._id);
   clearRefreshCookie(res);
   res.status(200).json(new ApiResponse(200, null, 'Logged out successfully'));
 });
 
+// @desc    Get Current Logged-in User Profile With Synced Seller Status
+// @route   GET /api/auth/me
+// @access  Private (Authenticated User)
+// Ye function auth controller ke 'me' operation se related hai — current user ke roles, activeRole aur latest sellerStatus DB se sync karke return karta hai.
 export const me = asyncHandler(async (req, res) => {
+  await authService.syncUserSellerStatus(req.user);
   res
     .status(200)
     .json(new ApiResponse(200, { user: req.user.toPublicProfile() }, 'Current user fetched'));
 });
 
+// @desc    Switch Active Dashboard Role Securely Between BUYER and Approved SELLER
+// @route   PATCH /api/auth/active-role
+// @access  Private (Authenticated User)
+// Ye function auth controller ke 'switch active role' operation se related hai — server-side roles/sellerStatus check karke BUYER/SELLER dashboard switch aur naya access token issue karta hai.
+export const switchActiveRole = asyncHandler(async (req, res) => {
+  const result = await authService.switchUserActiveRole(req.user._id, req.body.activeRole);
+  res
+    .status(200)
+    .json(new ApiResponse(200, result, `Switched active dashboard role to ${result.user.activeRole}`));
+});
+
+// @desc    Generate Password Reset Token for Forgotten Account Password
+// @route   POST /api/auth/forgot-password
+// @access  Public
+// Ye function auth controller ke 'forgot password' operation se related hai — user email check karke time-limited password reset token generate karta hai.
 export const forgotPassword = asyncHandler(async (req, res) => {
   const data = await authService.initiateForgotPassword(req.body.email);
   res
@@ -105,6 +127,10 @@ export const forgotPassword = asyncHandler(async (req, res) => {
     );
 });
 
+// @desc    Reset User Password Using Valid Reset Token
+// @route   POST /api/auth/reset-password
+// @access  Public
+// Ye function auth controller ke 'reset password' operation se related hai — reset token verify karke naya hashed password save karta hai aur purane sessions invalidate karta hai.
 export const resetPassword = asyncHandler(async (req, res) => {
   await authService.resetUserPassword(req.body);
   res.status(200).json(new ApiResponse(200, null, 'Password has been reset successfully'));

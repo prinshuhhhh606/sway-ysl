@@ -204,7 +204,7 @@ export function FloatingVoiceAssistant() {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-label="Open Customer Voice Assistant"
-        className="fixed right-5 bottom-5 z-50 inline-flex items-center gap-2 rounded-full bg-[#0d3b2b] px-4 py-3 text-xs font-bold text-white shadow-[0_12px_28px_-8px_rgba(13,59,43,0.45)] transition hover:-translate-y-0.5 hover:bg-[#109b63]"
+        className="btn-primary fixed right-5 bottom-5 z-50 inline-flex items-center gap-2 rounded-full px-4 py-3 text-xs font-bold shadow-[0_12px_28px_-8px_rgba(233,30,99,0.45)] transition hover:-translate-y-0.5"
       >
         <Mic className="h-4 w-4" />
         <span className="hidden sm:inline">Voice Assistant</span>
@@ -215,36 +215,36 @@ export function FloatingVoiceAssistant() {
           role="dialog"
           aria-modal="true"
           aria-label="SWAYYSL Customer Voice Assistant"
-          className="fixed right-4 bottom-20 z-50 flex h-[470px] w-[min(92vw,390px)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+          className="fixed right-4 bottom-20 z-50 flex h-[470px] w-[min(92vw,390px)] flex-col overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-2xl"
         >
-          <div className="flex items-center justify-between border-b border-slate-100 bg-[#0d3b2b] px-4 py-3 text-white">
+          <div className="flex items-center justify-between border-b border-[var(--color-border)] bg-gradient-to-r from-[#5c0d31] via-[#880e4f] to-[#b0104a] px-4 py-3 text-white">
             <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#109b63] text-white">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 text-white">
                 <Sparkles className="h-4 w-4" />
               </span>
               <div>
-                <p className="text-xs font-bold">SWAYYSL Voice Assistant</p>
-                <p className="text-[10px] text-slate-300">Search deals or navigate your hub</p>
+                <p className="font-serif-display text-xs font-bold">SWAYYSL Voice Assistant</p>
+                <p className="text-[10px] text-pink-100/85">Search deals or navigate your hub</p>
               </div>
             </div>
             <button
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Close voice assistant"
-              className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+              className="rounded-lg p-1 text-pink-100 hover:bg-white/15 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50 p-3.5 text-xs">
+          <div className="flex-1 space-y-3 overflow-y-auto bg-[var(--color-bg)] p-3.5 text-xs">
             {turns.map((turn) => (
               <div key={turn.id} className={`flex flex-col ${turn.role === 'user' ? 'items-end' : 'items-start'}`}>
                 <div
                   className={`max-w-[85%] rounded-2xl px-3.5 py-2 leading-relaxed ${
                     turn.role === 'user'
-                      ? 'bg-[#109b63] text-white'
-                      : 'border border-slate-200 bg-white text-slate-800 shadow-2xs'
+                      ? 'bg-[var(--color-primary)] text-[var(--color-primary-text)]'
+                      : 'border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-2xs'
                   }`}
                 >
                   {turn.text}
@@ -257,7 +257,7 @@ export function FloatingVoiceAssistant() {
                       navigate(turn.navTo!.path);
                       setOpen(false);
                     }}
-                    className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                    className="btn-soft mt-1.5 inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold text-[var(--color-primary)]"
                   >
                     {turn.navTo.label} <ArrowRight className="h-3 w-3" />
                   </button>
@@ -270,16 +270,16 @@ export function FloatingVoiceAssistant() {
                         key={item._id}
                         to={`/listings/${item._id}`}
                         onClick={() => setOpen(false)}
-                        className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-2 transition hover:border-emerald-300"
+                        className="flex items-center gap-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2 transition hover:border-[var(--color-primary)]"
                       >
                         <img
                           src={resolveMediaUrl(item.images?.[0]?.url)}
                           alt={item.title}
-                          className="h-10 w-10 shrink-0 rounded-lg bg-slate-100 object-cover"
+                          className="h-10 w-10 shrink-0 rounded-lg bg-[var(--color-surface-soft)] object-cover"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-semibold text-slate-900">{item.title}</p>
-                          <p className="text-[11px] font-bold text-[#109b63]">
+                          <p className="truncate font-semibold text-[var(--color-text)]">{item.title}</p>
+                          <p className="text-[11px] font-bold text-[var(--color-primary)]">
                             ₹{item.price.toLocaleString('en-IN')} · {item.location?.city}
                           </p>
                         </div>
@@ -290,21 +290,21 @@ export function FloatingVoiceAssistant() {
               </div>
             ))}
             {busy && (
-              <div className="inline-block rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">
+              <div className="inline-block rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[11px] text-[var(--color-text-muted)]">
                 Searching marketplace...
               </div>
             )}
             <div ref={bodyEndRef} />
           </div>
 
-          <div className="border-t border-slate-100 bg-white p-2.5">
+          <div className="border-t border-[var(--color-border)] bg-[var(--color-surface)] p-2.5">
             <div className="mb-2 flex flex-wrap gap-1.5">
               {['Show my orders', 'Open wishlist', 'Mobiles under 20k in Indore'].map((q) => (
                 <button
                   key={q}
                   type="button"
                   onClick={() => runAssistantQuery(q)}
-                  className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700"
+                  className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface-input)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--color-text-muted)] transition hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
                 >
                   {q}
                 </button>
@@ -323,10 +323,10 @@ export function FloatingVoiceAssistant() {
                 disabled={!speechSupported}
                 title={speechSupported ? 'Speak query' : 'Voice recognition unsupported in this browser'}
                 aria-label="Toggle microphone"
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition ${
                   listening
-                    ? 'border-red-500 bg-red-50 text-red-600 animate-pulse'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-emerald-300 hover:text-emerald-600 disabled:opacity-40'
+                    ? 'border-red-500 bg-[var(--color-danger-bg)] text-[var(--color-danger-text)] animate-pulse'
+                    : 'border-[var(--color-border)] bg-[var(--color-surface-input)] text-[var(--color-text-muted)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] disabled:opacity-40'
                 }`}
               >
                 {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
@@ -336,13 +336,13 @@ export function FloatingVoiceAssistant() {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder="Ask or search products..."
-                className="customer-input flex-1 rounded-xl px-3 py-2 text-xs"
+                className="market-input flex-1 rounded-full px-3.5 py-2 text-xs"
               />
               <button
                 type="submit"
                 disabled={busy || !input.trim()}
                 aria-label="Send query"
-                className="customer-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-50"
+                className="btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
               </button>

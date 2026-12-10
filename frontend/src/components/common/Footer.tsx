@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { marketplaceApi } from '../../api/marketplace.api';
+import { getBackendOrigin } from '../../utils/mediaUrl';
 import { BrandBagMark } from './Navbar';
 import { ViewportVideo } from './ViewportVideo';
 
@@ -270,6 +271,7 @@ export function Footer() {
               <ul className="mt-3 space-y-2 text-xs text-[var(--color-text-muted)]">
                 <li><Link to="/buyer" className="transition hover:text-[var(--color-primary)]">Customer Panel</Link></li>
                 <li><Link to="/seller" className="transition hover:text-[var(--color-primary)]">Seller Panel</Link></li>
+                <li><Link to="/seller/register" className="transition hover:text-[var(--color-primary)]">Seller Register</Link></li>
                 <li><Link to="/admin" className="transition hover:text-[var(--color-primary)]">Admin Panel</Link></li>
                 <li><Link to="/super-admin" className="transition hover:text-[var(--color-primary)]">Super Admin Panel</Link></li>
                 <li><Link to="/login" className="transition hover:text-[var(--color-primary)]">Sign In / Register</Link></li>
@@ -349,7 +351,7 @@ export function Footer() {
             <span aria-hidden="true">|</span>
             <Link to="/safety" className="hover:text-[var(--color-primary)]">Safety</Link>
             <span aria-hidden="true">|</span>
-            <a href="/api/v1/public/sitemap.xml" target="_blank" rel="noreferrer" className="hover:text-[var(--color-primary)]">
+            <a href={`${getBackendOrigin()}/api/public/sitemap.xml`} target="_blank" rel="noreferrer" className="hover:text-[var(--color-primary)]">
               Sitemap
             </a>
             <button

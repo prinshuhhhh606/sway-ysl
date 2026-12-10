@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { SellerCoupon } from '../models/SellerCoupon.js';
 import { SellerCampaign } from '../models/SellerCampaign.js';
 import { Listing } from '../models/Listing.js';
-import { authenticate } from '../middleware/auth.middleware.js';
-import { authorizeRoles } from '../middleware/role.middleware.js';
+import { authenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
+import { authorizeRoles, requireApprovedSeller } from '../middleware/role.middleware.js';
 import {
   requireStaffPermission,
   resolveSellerTenant,
@@ -19,6 +19,10 @@ import { computeListingQuality } from '../services/listing.service.js';
 
 const router = Router();
 
+// @desc    Validation schema for creating a seller discount coupon
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema coupon code, discountType (PERCENT/FLAT), usage limit aur expiry date validate karta hai.
 const createCouponSchema = z.object({
   body: z.object({
     code: z.string().trim().min(3).max(24),
@@ -33,6 +37,10 @@ const createCouponSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for launching a UTM-tracked seller sharing campaign
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema social/WhatsApp marketing campaign ke name, channel aur UTM source validate karta hai.
 const createCampaignSchema = z.object({
   body: z.object({
     listingId: z.string().trim().nullable().optional(),
@@ -44,6 +52,10 @@ const createCampaignSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for checking coupon eligibility during buyer checkout
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema buyer checkout par coupon apply karne se pehle listingId, code aur orderAmount validate karta hai.
 const validateCouponSchema = z.object({
   body: z.object({
     listingId: z.string().trim().min(1),
@@ -53,9 +65,15 @@ const validateCouponSchema = z.object({
 });
 
 // Public / buyer coupon verification
+// @desc    Validate seller coupon code against listing eligibility and calculate discount preview
+// @route   POST /api/marketing/coupons/validate
+// @access  Private (Buyer)
+// Ye route marketing module ke 'validateCoupon' operation se related hai — buyer checkout par coupon validity, min amount aur final discount calculate karta hai.
 router.post(
   '/coupons/validate',
   authenticate,
+  requireActiveAccount,
+  authorizeRoles(USER_ROLES.BUYER),
   validate(validateCouponSchema),
   asyncHandler(async (req, res) => {
     const listing = await Listing.findById(req.body.listingId).select('sellerId price');
@@ -104,13 +122,22 @@ router.post(
 );
 
 // Seller Marketing Workspace
+// @desc    Composite guard requiring approved seller tenant and MANAGE_PROMOTIONS staff permission
+// @layer   Middleware Chain
+// @access  Private (Approved Seller / MANAGE_PROMOTIONS Staff)
+// Ye guard seller coupons aur campaigns routes par tenant aur MANAGE_PROMOTIONS adhikar check karta hai.
 const sellerPromoGuard = [
   authenticate,
-  authorizeRoles(USER_ROLES.USER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  requireActiveAccount,
   resolveSellerTenant,
+  requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_PROMOTIONS),
 ];
 
+// @desc    Fetch all promotional discount coupons created by the seller
+// @route   GET /api/marketing/coupons
+// @access  Private (Approved Seller / MANAGE_PROMOTIONS Staff)
+// Ye route marketing module ke 'getCoupons' operation se related hai — seller ke store coupons aur usage counts fetch karta hai.
 router.get(
   '/coupons',
   ...sellerPromoGuard,
@@ -122,6 +149,10 @@ router.get(
   })
 );
 
+// @desc    Create a new seller discount coupon scoped to store or selected listings
+// @route   POST /api/marketing/coupons
+// @access  Private (Approved Seller / MANAGE_PROMOTIONS Staff)
+// Ye route marketing module ke 'createCoupon' operation se related hai — duplicate code check karke naya seller coupon create karta hai.
 router.post(
   '/coupons',
   ...sellerPromoGuard,
@@ -154,6 +185,10 @@ router.post(
   })
 );
 
+// @desc    Toggle active/inactive state of a seller coupon
+// @route   PATCH /api/marketing/coupons/:id/toggle
+// @access  Private (Approved Seller / MANAGE_PROMOTIONS Staff)
+// Ye route marketing module ke 'toggleCoupon' operation se related hai — seller coupon ko pause ya reactivate karta hai.
 router.patch(
   '/coupons/:id/toggle',
   ...sellerPromoGuard,
@@ -169,6 +204,10 @@ router.patch(
   })
 );
 
+// @desc    Delete a seller discount coupon permanently
+// @route   DELETE /api/marketing/coupons/:id
+// @access  Private (Approved Seller / MANAGE_PROMOTIONS Staff)
+// Ye route marketing module ke 'deleteCoupon' operation se related hai — seller store se selected coupon remove karta hai.
 router.delete(
   '/coupons/:id',
   ...sellerPromoGuard,
@@ -182,6 +221,10 @@ router.delete(
   })
 );
 
+// @desc    List UTM social sharing campaigns created by the seller
+// @route   GET /api/marketing/campaigns
+// @access  Private (Approved Seller / MANAGE_PROMOTIONS Staff)
+// Ye route marketing module ke 'getCampaigns' operation se related hai — seller ke promotional sharing links aur unke click stats laata hai.
 router.get(
   '/campaigns',
   ...sellerPromoGuard,
@@ -193,6 +236,10 @@ router.get(
   })
 );
 
+// @desc    Create a trackable UTM sharing campaign for a listing or storefront
+// @route   POST /api/marketing/campaigns
+// @access  Private (Approved Seller / MANAGE_PROMOTIONS Staff)
+// Ye route marketing module ke 'createCampaign' operation se related hai — seller ke listing/store ko share karne ke liye tracked campaign record banata hai.
 router.post(
   '/campaigns',
   ...sellerPromoGuard,
@@ -216,6 +263,10 @@ router.post(
   })
 );
 
+// @desc    Update custom SEO meta title, description, tags, and recompute listing quality score
+// @route   PATCH /api/marketing/listings/:listingId/seo
+// @access  Private (Seller Tenant / MANAGE_LISTINGS or MANAGE_PROMOTIONS Staff)
+// Ye route marketing module ke 'updateListingSeo' operation se related hai — listing SEO metadata save karke qualityScore recalculate karta hai.
 router.patch(
   '/listings/:listingId/seo',
   authenticate,

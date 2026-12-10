@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   BadgeCheck,
@@ -18,6 +18,12 @@ import { apiClient, getAccessToken } from '../../api/axiosInstance';
 import { sellerApi } from '../../api/seller.api';
 import { adminEnterpriseApi, type EnterpriseOverviewData } from '../../api/adminEnterprise.api';
 import { getSocketBaseUrl } from '../../utils/mediaUrl';
+import {
+  ADMIN_NAV_ITEMS,
+  canAccessAdminSection,
+  hasAdminPermission,
+  type AdminRoleContext,
+} from '../../utils/adminPermissions';
 import { DashboardSkeleton } from '../../components/common/SkeletonLoader';
 import { AdminOverviewSection } from './AdminOverviewSection';
 import {
@@ -30,6 +36,7 @@ import type {
   ListingItem,
   OrderItem,
   PromotionPlanItem,
+  SellerApplicationItem,
   SellerReviewItem,
   SupportMessageItem,
   SupportTicketItem,
@@ -38,11 +45,39 @@ import type {
 
 interface AdminSellerRecord {
   _id: string;
-  userId: { _id: string; name?: string; email?: string } | string;
+  userId:
+    | {
+        _id: string;
+        name?: string;
+        email?: string;
+        roles?: string[];
+        sellerStatus?: string;
+      }
+    | string;
   displayName?: string;
+  storeName?: string;
   businessName?: string;
+  businessPhone?: string;
+  phone?: string;
+  businessType?: string;
+  businessAddress?: {
+    line1?: string;
+    city?: string;
+    state?: string;
+    pincode?: string;
+  };
+  address?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
+  submittedAt?: string;
+  createdAt?: string;
+  businessDocuments?: Array<{ documentType: string; documentLast4?: string; status?: string }>;
   gstNumber?: string;
   kycStatus?: string;
+  verificationStatus?: string;
+  approvalStatus?: string;
+  rejectionReason?: string;
   isVerifiedSeller?: boolean;
   businessVerified?: boolean;
   riskScore?: number;
@@ -56,11 +91,22 @@ interface AdminSellerRecord {
     appealReason?: string;
   } | null;
   store?: { username?: string; storeName?: string; isFeaturedStore?: boolean; followersCount?: number } | null;
+  application?: SellerApplicationItem | null;
 }
 
 export function AdminDashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('section') || 'overview';
+  const roleMeta = useOutletContext<AdminRoleContext | undefined>();
+  const permissionsLoaded = roleMeta?.permissionsLoaded ?? true;
+  const permissions = roleMeta?.permissions ?? [];
+  const permissionsKey = permissions.join(',');
+  const canAccessCurrentSection =
+    permissionsLoaded && canAccessAdminSection(permissions, activeTab);
+  const visibleMobileSections = ADMIN_NAV_ITEMS.filter((item) => {
+    if (!permissionsLoaded) return item.requiredPerms.length === 0;
+    return hasAdminPermission(permissions, ...item.requiredPerms);
+  });
 
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState('');
@@ -80,6 +126,7 @@ export function AdminDashboardPage() {
 
   // Sellers
   const [sellers, setSellers] = useState<AdminSellerRecord[]>([]);
+  const [sellerStatusFilter, setSellerStatusFilter] = useState('ALL');
   const [kycReasons, setKycReasons] = useState<Record<string, string>>({});
   const [suspendReasons, setSuspendReasons] = useState<Record<string, string>>({});
   const [kycPreview, setKycPreview] = useState<{ url: string; mime: string; label: string } | null>(null);
@@ -144,63 +191,111 @@ export function AdminDashboardPage() {
   };
 
   const loadAll = useCallback(async () => {
+    if (!permissionsLoaded) return;
+
+    const currentPermissions = permissionsKey ? permissionsKey.split(',') : [];
+    const canSellers = hasAdminPermission(
+      currentPermissions,
+      'VERIFY_SELLERS',
+      'MANAGE_USERS',
+      'READ_ONLY'
+    );
+    const canListings = hasAdminPermission(currentPermissions, 'MODERATE_LISTINGS', 'READ_ONLY');
+    const canFinance = hasAdminPermission(
+      currentPermissions,
+      'MANAGE_ORDERS_REFUNDS',
+      'MANAGE_FINANCE',
+      'VIEW_ANALYTICS',
+      'READ_ONLY'
+    );
+    const canMarketing = hasAdminPermission(
+      currentPermissions,
+      'MANAGE_FEATURED_ADS',
+      'READ_ONLY'
+    );
+
     try {
       const [ovRes, listRes, planRes, tktRes, selRes, catRes, cfgRes, finRes, monRes, mktRes] =
         await Promise.all([
-          adminEnterpriseApi.getAnalyticsOverview({ range, from: customFrom, to: customTo }).catch(() => null),
-          sellerApi.getAdminListings(statusFilter),
-          sellerApi.getAdminPromotionPlans(),
-          sellerApi.getAdminSupportTickets(),
-          sellerApi.getAdminSellers(),
-          sellerApi.getAdminCategories(),
-          sellerApi.getAdminPlatformConfig(),
-          sellerApi.getAdminFinance(),
-          sellerApi.getAdminMonitoring(),
-          adminEnterpriseApi.getMarketingOversight().catch(() => null),
+          adminEnterpriseApi
+            .getAnalyticsOverview({ range, from: customFrom, to: customTo })
+            .catch(() => null),
+          canListings
+            ? sellerApi.getAdminListings(statusFilter).catch(() => null)
+            : Promise.resolve(null),
+          sellerApi.getAdminPromotionPlans().catch(() => null),
+          sellerApi.getAdminSupportTickets().catch(() => null),
+          canSellers ? sellerApi.getAdminSellers().catch(() => null) : Promise.resolve(null),
+          sellerApi.getAdminCategories().catch(() => null),
+          sellerApi.getAdminPlatformConfig().catch(() => null),
+          canFinance ? sellerApi.getAdminFinance().catch(() => null) : Promise.resolve(null),
+          sellerApi.getAdminMonitoring().catch(() => null),
+          canMarketing
+            ? adminEnterpriseApi.getMarketingOversight().catch(() => null)
+            : Promise.resolve(null),
         ]);
 
       if (ovRes?.data?.data) setOverview(ovRes.data.data);
-      setListings(listRes.data.data.items || []);
-      setPlans(planRes.data.data.plans || []);
-      setTickets((tktRes.data.data.tickets || []) as Array<SupportTicketItem & { userId?: { name?: string; email?: string } }>);
-      setSellers((selRes.data.data.sellers || []) as unknown as AdminSellerRecord[]);
+      if (listRes?.data?.data) setListings(listRes.data.data.items || []);
+      if (planRes?.data?.data) setPlans(planRes.data.data.plans || []);
+      if (tktRes?.data?.data) {
+        setTickets(
+          (tktRes.data.data.tickets || []) as Array<
+            SupportTicketItem & { userId?: { name?: string; email?: string } }
+          >
+        );
+      }
+      if (selRes?.data?.data) {
+        setSellers((selRes.data.data.sellers || []) as unknown as AdminSellerRecord[]);
+      }
 
-      const cats = catRes.data.data.categories || [];
-      setCategories(cats);
-      const nextCatEdits: Record<string, { name: string; subcategories: string; policyNote: string; isActive: boolean }> = {};
-      cats.forEach((c) => {
-        nextCatEdits[c._id] = {
-          name: c.name,
-          subcategories: (c.subcategories || []).join(', '),
-          policyNote: c.policyNote || '',
-          isActive: c.isActive !== false,
-        };
-      });
-      setCatEdits(nextCatEdits);
+      if (catRes?.data?.data) {
+        const cats = catRes.data.data.categories || [];
+        setCategories(cats);
+        const nextCatEdits: Record<
+          string,
+          { name: string; subcategories: string; policyNote: string; isActive: boolean }
+        > = {};
+        cats.forEach((c) => {
+          nextCatEdits[c._id] = {
+            name: c.name,
+            subcategories: (c.subcategories || []).join(', '),
+            policyNote: c.policyNote || '',
+            isActive: c.isActive !== false,
+          };
+        });
+        setCatEdits(nextCatEdits);
+      }
 
-      const cfg = (cfgRes.data.data.config || {}) as Record<string, unknown>;
-      setPlatformConfig({
-        commissionRate: Number(cfg.commissionRate ?? 0.05),
-        prohibitedKeywordsText: Array.isArray(cfg.prohibitedKeywords)
-          ? (cfg.prohibitedKeywords as string[]).join(', ')
-          : '',
-        autoModerationEnabled: cfg.autoModerationEnabled !== false,
-        aiDailyLimitPerSeller: Number(cfg.aiDailyLimitPerSeller ?? 25),
-      });
+      if (cfgRes?.data?.data) {
+        const cfg = (cfgRes.data.data.config || {}) as Record<string, unknown>;
+        setPlatformConfig({
+          commissionRate: Number(cfg.commissionRate ?? 0.05),
+          prohibitedKeywordsText: Array.isArray(cfg.prohibitedKeywords)
+            ? (cfg.prohibitedKeywords as string[]).join(', ')
+            : '',
+          autoModerationEnabled: cfg.autoModerationEnabled !== false,
+          aiDailyLimitPerSeller: Number(cfg.aiDailyLimitPerSeller ?? 25),
+        });
+      }
 
-      setFinance({
-        transactions: finRes.data.data.transactions || [],
-        pendingPayouts: finRes.data.data.pendingPayouts || [],
-        orders: (finRes.data.data.orders || []) as Array<OrderItem & { sellerId?: { name?: string } }>,
-      });
-      setMonitoring(monRes.data.data || {});
+      if (finRes?.data?.data) {
+        setFinance({
+          transactions: finRes.data.data.transactions || [],
+          pendingPayouts: finRes.data.data.pendingPayouts || [],
+          orders: (finRes.data.data.orders || []) as Array<
+            OrderItem & { sellerId?: { name?: string } }
+          >,
+        });
+      }
+      if (monRes?.data?.data) setMonitoring(monRes.data.data || {});
       if (mktRes?.data?.data) setMarketingOversight(mktRes.data.data);
     } catch {
       notify('Some admin modules could not be loaded (check permissions).', true);
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, range, customFrom, customTo]);
+  }, [statusFilter, range, customFrom, customTo, permissionsLoaded, permissionsKey]);
 
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
@@ -222,6 +317,7 @@ export function AdminDashboardPage() {
       sock = io(getSocketBaseUrl(), {
         auth: { token },
         transports: ['polling', 'websocket'],
+        withCredentials: true,
       });
       sock.on('admin:event', (evt: { type: string }) => {
         setLiveAlert(`Live platform event: ${evt.type}`);
@@ -268,13 +364,32 @@ export function AdminDashboardPage() {
     }
   };
 
-  const handleVerifySeller = async (uid: string, decision: 'verify' | 'reject', docReq = false) => {
-    await sellerApi.verifyAdminSeller(uid, {
-      kycDecision: (docReq ? 'DOCUMENTS_REQUIRED' : decision) as 'verify' | 'reject',
-      isVerifiedSeller: decision === 'verify' && !docReq,
-      reason: kycReasons[uid] || '',
-    });
-    notify(`Seller KYC updated (${docReq ? 'DOCUMENTS_REQUIRED' : decision}).`);
+  const handleVerifySeller = async (
+    sellerId: string,
+    decision: 'verify' | 'reject',
+    docReq = false
+  ) => {
+    const reason = (kycReasons[sellerId] || '').trim();
+    if (decision === 'verify' && !docReq) {
+      await sellerApi.approveAdminSeller(sellerId, {
+        isVerifiedSeller: true,
+        reason,
+      });
+      notify('Seller approved and activated.');
+    } else if (docReq) {
+      await sellerApi.verifyAdminSeller(sellerId, {
+        kycDecision: 'DOCUMENTS_REQUIRED',
+        isVerifiedSeller: false,
+        reason: reason || 'Additional business/KYC documents required',
+      });
+      notify('Requested additional KYC documents from seller.');
+    } else {
+      await sellerApi.rejectAdminSeller(sellerId, {
+        reason: reason.length >= 3 ? reason : 'Application rejected after compliance review',
+        resubmissionAllowed: true,
+      });
+      notify('Seller application rejected.');
+    }
     await loadAll();
   };
 
@@ -322,19 +437,31 @@ export function AdminDashboardPage() {
 
       {/* Quick Mobile Section Switcher */}
       <div className="flex flex-wrap gap-1.5 md:hidden">
-        {['overview', 'customers', 'sellers', 'moderation', 'catalog', 'finance', 'disputes', 'monitoring', 'plans', 'tickets', 'cms', 'settings'].map((s) => (
+        {visibleMobileSections.map((item) => (
           <button
-            key={s}
+            key={item.section}
             type="button"
-            onClick={() => setSearchParams({ section: s })}
-            className={`rounded-full px-3 py-1 text-[11px] font-bold capitalize ${activeTab === s ? 'btn-primary' : 'btn-soft'}`}
+            onClick={() => setSearchParams({ section: item.section })}
+            className={`rounded-full px-3 py-1 text-[11px] font-bold ${activeTab === item.section ? 'btn-primary' : 'btn-soft'}`}
           >
-            {s}
+            {item.shortLabel}
           </button>
         ))}
       </div>
 
-      {activeTab === 'overview' && (
+      {!permissionsLoaded ? (
+        <DashboardSkeleton />
+      ) : !canAccessCurrentSection ? (
+        <div className="market-card space-y-2 p-6 text-sm">
+          <h2 className="font-serif-display text-lg font-bold">Module Access Restricted</h2>
+          <p className="text-[var(--color-text-muted)]">
+            Your assigned admin role ({roleMeta?.roleTitle || 'Admin'}) does not include permission for the{' '}
+            <span className="font-semibold">{activeTab}</span> section. Ask Super Admin to grant access if needed.
+          </p>
+        </div>
+      ) : null}
+
+      {canAccessCurrentSection && activeTab === 'overview' && (
         loading && !overview ? (
           <DashboardSkeleton />
         ) : (
@@ -351,107 +478,278 @@ export function AdminDashboardPage() {
         )
       )}
 
-      {activeTab === 'customers' && <AdminCustomersPanel onNotify={notify} />}
+      {canAccessCurrentSection && activeTab === 'customers' && (
+        <AdminCustomersPanel onNotify={notify} permissions={permissions} />
+      )}
 
-      {activeTab === 'sellers' && (
+      {canAccessCurrentSection && activeTab === 'sellers' && (
         <div className="market-card space-y-4 p-6">
-          <h2 className="font-serif-display text-lg font-bold">Seller Verification, KYC &amp; Suspension ({sellers.length})</h2>
-          {sellers.map((s) => {
-            const uid = typeof s.userId === 'string' ? s.userId : s.userId?._id || '';
-            const name = s.displayName || (typeof s.userId !== 'string' ? s.userId?.name : '') || 'Seller';
-            const isSuspended = s.suspensionStatus === 'SUSPENDED';
-            return (
-              <div key={s._id} className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold">{name}</span>
-                    <span className="rounded-full bg-[var(--color-surface-soft)] px-2 py-0.5 font-bold">
-                      KYC: {s.verification?.kycStatus || s.kycStatus || 'unverified'}
-                    </span>
-                    {s.isVerifiedSeller && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-700">
-                        <BadgeCheck className="h-3 w-3" /> Verified
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-serif-display text-lg font-bold">
+              Seller Applications, Verification &amp; Approval ({sellers.length})
+            </h2>
+            <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+              {['ALL', 'PENDING', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUSPENDED', 'BLOCKED'].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setSellerStatusFilter(st)}
+                  className={`rounded-full px-3 py-1 transition ${
+                    sellerStatusFilter === st
+                      ? 'bg-[var(--color-primary)] text-white'
+                      : 'bg-[var(--color-surface-soft)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {sellers
+            .filter(
+              (s) =>
+                sellerStatusFilter === 'ALL' ||
+                (s.approvalStatus || 'PENDING') === sellerStatusFilter
+            )
+            .map((s) => {
+              const uid = typeof s.userId === 'string' ? s.userId : s.userId?._id || '';
+              const name =
+                s.displayName || (typeof s.userId !== 'string' ? s.userId?.name : '') || 'Seller';
+              const userEmail = typeof s.userId !== 'string' ? s.userId?.email : '';
+              const isSuspended =
+                s.suspensionStatus === 'SUSPENDED' || s.approvalStatus === 'SUSPENDED';
+              const addressSummary = [
+                s.businessAddress?.line1 || s.address,
+                s.businessAddress?.city || s.city,
+                s.businessAddress?.state || s.state,
+                s.businessAddress?.pincode || s.pincode,
+              ]
+                .filter(Boolean)
+                .join(', ');
+              return (
+                <div
+                  key={s._id}
+                  className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold">{s.storeName || name}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-bold ${
+                          s.approvalStatus === 'APPROVED'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : s.approvalStatus === 'REJECTED' || s.approvalStatus === 'SUSPENDED'
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        Approval: {s.approvalStatus || 'PENDING'}
                       </span>
-                    )}
-                    {isSuspended && <span className="rounded-full bg-red-100 px-2 py-0.5 font-bold text-red-700">SUSPENDED</span>}
-                  </div>
-                  <div className="flex gap-2">
-                    {s.verification?.kycDocumentPath && (
-                      <button type="button" onClick={() => handleViewKyc(uid, `${name} KYC`)} className="btn-soft inline-flex items-center gap-1 rounded-full px-3 py-1 font-semibold">
-                        <Eye className="h-3.5 w-3.5" /> View KYC Doc
-                      </button>
-                    )}
-                    {s.store && (
-                      <button
-                        type="button"
-                        onClick={() => runAdminAction(
-                          () => sellerApi.toggleFeaturedStore(uid, !s.store?.isFeaturedStore).then(() => undefined),
-                          'Featured store updated.'
-                        )}
+                      <span className="rounded-full bg-[var(--color-surface-soft)] px-2 py-0.5 font-bold">
+                        Verification: {s.verificationStatus || s.verification?.kycStatus || s.kycStatus || 'UNVERIFIED'}
+                      </span>
+                      {s.isVerifiedSeller && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-700">
+                          <BadgeCheck className="h-3 w-3" /> Verified
+                        </span>
+                      )}
+                      {isSuspended && (
+                        <span className="rounded-full bg-red-100 px-2 py-0.5 font-bold text-red-700">
+                          SUSPENDED
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Link
+                        to={`/admin/sellers/${s._id}`}
                         className="btn-soft inline-flex items-center gap-1 rounded-full px-3 py-1 font-semibold"
                       >
-                        <Store className="h-3.5 w-3.5" /> {s.store.isFeaturedStore ? 'Unfeature Store' : 'Feature Store'}
+                        <Eye className="h-3.5 w-3.5" /> View Details
+                      </Link>
+                      {s.verification?.kycDocumentPath && (
+                        <button
+                          type="button"
+                          onClick={() => handleViewKyc(uid, `${name} KYC`)}
+                          className="btn-soft inline-flex items-center gap-1 rounded-full px-3 py-1 font-semibold"
+                        >
+                          <Eye className="h-3.5 w-3.5" /> View KYC Doc
+                        </button>
+                      )}
+                      {s.store && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            runAdminAction(
+                              () =>
+                                sellerApi
+                                  .toggleFeaturedStore(uid, !s.store?.isFeaturedStore)
+                                  .then(() => undefined),
+                              'Featured store updated.'
+                            )
+                          }
+                          className="btn-soft inline-flex items-center gap-1 rounded-full px-3 py-1 font-semibold"
+                        >
+                          <Store className="h-3.5 w-3.5" />{' '}
+                          {s.store.isFeaturedStore ? 'Unfeature Store' : 'Feature Store'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Structured Seller Application Details Summary */}
+                  <div className="grid gap-2 rounded-lg bg-[var(--color-surface-soft)]/50 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <span className="font-semibold text-[var(--color-text)]">Applicant:</span>{' '}
+                      {name} ({userEmail || '—'})
+                    </div>
+                    <div>
+                      <span className="font-semibold text-[var(--color-text)]">Account Status:</span>{' '}
+                      {typeof s.userId !== 'string' ? s.userId?.sellerStatus || '—' : '—'} ·{' '}
+                      <span className="font-semibold text-[var(--color-text)]">Roles:</span>{' '}
+                      {typeof s.userId !== 'string' && s.userId?.roles?.length
+                        ? s.userId.roles.join(', ')
+                        : '—'}
+                    </div>
+                    <div>
+                      <span className="font-semibold text-[var(--color-text)]">Business Phone:</span>{' '}
+                      {s.businessPhone || s.application?.mobile || s.phone || '—'} ·{' '}
+                      <span className="font-semibold text-[var(--color-text)]">Type:</span>{' '}
+                      {s.application?.sellerType || s.businessType || 'INDIVIDUAL'}
+                    </div>
+                    <div>
+                      <span className="font-semibold text-[var(--color-text)]">Submitted:</span>{' '}
+                      {s.submittedAt || s.application?.createdAt || s.createdAt
+                        ? new Date(
+                            s.submittedAt || s.application?.createdAt || s.createdAt || ''
+                          ).toLocaleDateString('en-IN')
+                        : '—'}
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="font-semibold text-[var(--color-text)]">Business Address:</span>{' '}
+                      {addressSummary || 'Not specified'}
+                    </div>
+                    <div>
+                      <span className="font-semibold text-[var(--color-text)]">KYC Docs:</span>{' '}
+                      {s.businessDocuments?.length
+                        ? s.businessDocuments.map((d) => `${d.documentType} (••••${d.documentLast4 || ''})`).join(', ')
+                        : s.application?.documents?.length
+                          ? s.application.documents
+                              .map((d) => `${d.documentType}${d.documentLast4 ? ` (••••${d.documentLast4})` : ''}`)
+                              .join(', ')
+                          : s.verification?.kycDocumentType || 'None uploaded'}
+                      {s.application?.history?.length ? (
+                        <span className="ml-2 text-[var(--color-text-muted)]">
+                          · {s.application.history.length} audit event{s.application.history.length > 1 ? 's' : ''}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {s.rejectionReason && (
+                    <p className="text-red-600">
+                      <strong>Rejection Reason:</strong> {s.rejectionReason}
+                    </p>
+                  )}
+
+                  {s.verification?.appealStatus === 'SUBMITTED' && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-950">
+                      <p className="font-bold">Appeal: {s.verification.appealReason}</p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAdminAction(
+                            () =>
+                              sellerApi
+                                .suspendAdminSeller(s._id, {
+                                  suspended: false,
+                                  appealDecision: 'APPROVED',
+                                })
+                                .then(() => undefined),
+                            'Seller appeal approved.'
+                          )
+                        }
+                        className="mt-1 rounded-full bg-emerald-600 px-3 py-1 font-bold text-white"
+                      >
+                        Approve Appeal &amp; Reactivate
                       </button>
-                    )}
+                    </div>
+                  )}
+
+                  <div className="grid gap-2 md:grid-cols-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      <input
+                        type="text"
+                        value={kycReasons[s._id] || ''}
+                        onChange={(e) => setKycReasons((p) => ({ ...p, [s._id]: e.target.value }))}
+                        placeholder="Reviewer notes / rejection reason"
+                        className="market-input flex-1 rounded-lg px-2.5 py-1.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleVerifySeller(s._id, 'verify')}
+                        className="rounded-full bg-emerald-600 px-3 py-1.5 font-semibold text-white"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleVerifySeller(s._id, 'reject', true)}
+                        className="rounded-full bg-amber-600 px-3 py-1.5 font-semibold text-white"
+                      >
+                        Req. Docs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleVerifySeller(s._id, 'reject')}
+                        className="rounded-full bg-slate-700 px-3 py-1.5 font-semibold text-white"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <input
+                        type="text"
+                        value={suspendReasons[s._id] || ''}
+                        onChange={(e) => setSuspendReasons((p) => ({ ...p, [s._id]: e.target.value }))}
+                        placeholder="Suspension reason"
+                        className="market-input flex-1 rounded-lg px-2.5 py-1.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAdminAction(
+                            () =>
+                              isSuspended
+                                ? sellerApi
+                                    .reactivateAdminSeller(s._id, {
+                                      reason: suspendReasons[s._id] || '',
+                                    })
+                                    .then(() => undefined)
+                                : sellerApi
+                                    .suspendAdminSeller(s._id, {
+                                      suspended: true,
+                                      reason: suspendReasons[s._id] || '',
+                                    })
+                                    .then(() => undefined),
+                            isSuspended ? 'Seller reactivated.' : 'Seller suspended.'
+                          )
+                        }
+                        className={`rounded-full px-3 py-1.5 font-semibold text-white ${
+                          isSuspended ? 'bg-blue-600' : 'bg-red-600'
+                        }`}
+                      >
+                        {isSuspended ? 'Reactivate' : 'Suspend'}
+                      </button>
+                    </div>
                   </div>
                 </div>
-
-                {s.verification?.appealStatus === 'SUBMITTED' && (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-950">
-                    <p className="font-bold">Appeal: {s.verification.appealReason}</p>
-                    <button
-                      type="button"
-                      onClick={() => runAdminAction(
-                        () => sellerApi.suspendAdminSeller(uid, { suspended: false, appealDecision: 'APPROVED' }).then(() => undefined),
-                        'Seller appeal approved.'
-                      )}
-                      className="mt-1 rounded-full bg-emerald-600 px-3 py-1 font-bold text-white"
-                    >
-                      Approve Appeal &amp; Reactivate
-                    </button>
-                  </div>
-                )}
-
-                <div className="grid gap-2 md:grid-cols-2">
-                  <div className="flex flex-wrap gap-1.5">
-                    <input
-                      type="text"
-                      value={kycReasons[uid] || ''}
-                      onChange={(e) => setKycReasons((p) => ({ ...p, [uid]: e.target.value }))}
-                      placeholder="Reviewer notes / rejection reason"
-                      className="market-input flex-1 rounded-lg px-2.5 py-1.5"
-                    />
-                    <button type="button" onClick={() => handleVerifySeller(uid, 'verify')} className="rounded-full bg-emerald-600 px-3 py-1.5 font-semibold text-white">Approve</button>
-                    <button type="button" onClick={() => handleVerifySeller(uid, 'reject', true)} className="rounded-full bg-amber-600 px-3 py-1.5 font-semibold text-white">Req. Docs</button>
-                    <button type="button" onClick={() => handleVerifySeller(uid, 'reject')} className="rounded-full bg-slate-700 px-3 py-1.5 font-semibold text-white">Reject</button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <input
-                      type="text"
-                      value={suspendReasons[uid] || ''}
-                      onChange={(e) => setSuspendReasons((p) => ({ ...p, [uid]: e.target.value }))}
-                      placeholder="Suspension reason"
-                      className="market-input flex-1 rounded-lg px-2.5 py-1.5"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => runAdminAction(
-                        () => sellerApi.suspendAdminSeller(uid, { suspended: !isSuspended, reason: suspendReasons[uid] || '' }).then(() => undefined),
-                        'Seller status updated.'
-                      )}
-                      className={`rounded-full px-3 py-1.5 font-semibold text-white ${isSuspended ? 'bg-emerald-600' : 'bg-red-600'}`}
-                    >
-                      {isSuspended ? 'Unsuspend' : 'Suspend'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
         </div>
       )}
 
-      {activeTab === 'moderation' && (
+      {canAccessCurrentSection && activeTab === 'moderation' && (
         <div className="market-card space-y-4 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-serif-display text-lg font-bold">Product &amp; Listing Moderation Console</h2>
@@ -501,7 +799,7 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {activeTab === 'catalog' && (
+      {canAccessCurrentSection && activeTab === 'catalog' && (
         <div className="space-y-6">
           <div className="market-card space-y-4 p-6 text-xs">
             <h2 className="font-serif-display text-lg font-bold">Categories Management &amp; Prohibited Keywords</h2>
@@ -619,7 +917,7 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {activeTab === 'finance' && (
+      {canAccessCurrentSection && activeTab === 'finance' && (
         <div className="space-y-6 text-xs">
           <div className="market-card space-y-3 p-6">
             <h2 className="font-serif-display text-lg font-bold">Pending Seller Payouts ({finance.pendingPayouts.length})</h2>
@@ -651,9 +949,14 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {(activeTab === 'disputes' || activeTab === 'monitoring') && (
+      {canAccessCurrentSection && (activeTab === 'disputes' || activeTab === 'monitoring') && (
         <div className="space-y-6">
-          <AdminDisputesAndReportsPanel tickets={tickets} onReload={loadAll} onNotify={notify} />
+          <AdminDisputesAndReportsPanel
+            tickets={tickets}
+            onReload={loadAll}
+            onNotify={notify}
+            permissions={permissions}
+          />
           {flaggedReviews.length > 0 && (
             <div className="market-card space-y-2 p-6 text-xs">
               <h3 className="font-bold">Flagged Reviews Moderation</h3>
@@ -671,7 +974,7 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {activeTab === 'plans' && (
+      {canAccessCurrentSection && activeTab === 'plans' && (
         <div className="space-y-6 text-xs">
           <div className="market-card space-y-4 p-6">
             <h2 className="font-serif-display text-lg font-bold">Promotion Plans &amp; Broadcasts</h2>
@@ -722,7 +1025,7 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {activeTab === 'tickets' && (
+      {canAccessCurrentSection && activeTab === 'tickets' && (
         <div className="market-card space-y-3 p-6 text-xs">
           <h2 className="font-serif-display text-lg font-bold">Support Tickets &amp; Resolution Desk ({tickets.length})</h2>
           {tickets.map((t) => (
@@ -756,7 +1059,9 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {(activeTab === 'cms' || activeTab === 'settings') && <AdminCmsAndSettingsPanel onNotify={notify} />}
+      {canAccessCurrentSection && (activeTab === 'cms' || activeTab === 'settings') && (
+        <AdminCmsAndSettingsPanel onNotify={notify} permissions={permissions} />
+      )}
 
       {kycPreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">

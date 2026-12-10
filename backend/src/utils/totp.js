@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
+// @desc    Generate a cryptographically random Base32 shared secret key for 2FA authenticator setup
+// @layer   Security Utility
+// @access  Internal
+// Ye helper authenticator app (Google Authenticator / Authy) ke liye random Base32 2FA secret banata hai.
 export function generateBase32Secret(byteLength = 20) {
   const bytes = crypto.randomBytes(byteLength);
   let bits = '';
@@ -16,6 +20,10 @@ export function generateBase32Secret(byteLength = 20) {
   return secret;
 }
 
+// @desc    Decode Base32 secret string back into raw HMAC key Buffer
+// @layer   Security Utility
+// @access  Internal
+// Ye internal helper Base32 secret text ko RFC-compliant binary key Buffer mein decode karta hai.
 function decodeBase32(secret = '') {
   const clean = secret.toUpperCase().replace(/=+$/, '').replace(/\s+/g, '');
   let bits = '';
@@ -31,6 +39,10 @@ function decodeBase32(secret = '') {
   return Buffer.from(bytes);
 }
 
+// @desc    Compute 6-digit RFC 6238 HMAC-SHA1 TOTP code for current or adjacent 30s time step
+// @layer   Security Utility
+// @access  Internal
+// Ye function totp module ke 'generateTotpCode' operation se related hai — 30-second window ke mutabik 6-digit TOTP OTP generate karta hai.
 export function generateTotpCode(secret, stepOffset = 0, stepSeconds = 30) {
   const key = decodeBase32(secret);
   const counter = Math.floor(Date.now() / 1000 / stepSeconds) + stepOffset;
@@ -47,6 +59,10 @@ export function generateTotpCode(secret, stepOffset = 0, stepSeconds = 30) {
   return String(binCode % 1000000).padStart(6, '0');
 }
 
+// @desc    Constant-time verification of a 6-digit TOTP code across [-window, +window] drift tolerance
+// @layer   Security Utility
+// @access  Internal
+// Ye function totp module ke 'verifyTotpCode' operation se related hai — clock drift tolerance ke saath constant-time comparison se 2FA code verify karta hai.
 export function verifyTotpCode(secret, candidateCode = '', window = 1) {
   const clean = String(candidateCode).trim();
   if (!/^[0-9]{6}$/.test(clean) || !secret) return false;

@@ -8,6 +8,10 @@ import { SellerFollow } from '../models/SellerFollow.js';
 import { Conversation } from '../models/Conversation.js';
 import { buildExportSpreadsheet } from '../utils/spreadsheet.js';
 
+// @desc    Compute start/end UTC dates and window length for 1d/7d/30d/90d/12m or custom range queries
+// @layer   Service Helper
+// @access  Internal
+// Ye helper seller analytics charts ke liye date range aur day count resolve karta hai.
 function resolveWindowDates({ range = '30d', startDate, endDate }) {
   const now = endDate ? new Date(endDate) : new Date();
   now.setUTCHours(23, 59, 59, 999);
@@ -26,6 +30,10 @@ function resolveWindowDates({ range = '30d', startDate, endDate }) {
   return { start, end: now, days };
 }
 
+// @desc    Aggregate seller funnel KPIs, daily/monthly performance charts, CTR & category breakdowns
+// @layer   Service
+// @access  Private (Approved Seller / VIEW_ANALYTICS Staff)
+// Ye function analytics service ke 'getSellerAnalytics' operation se related hai — seller listings, offers, orders, leads aur chat metrics se sales funnel aur timeline series banata hai.
 export async function getSellerAnalytics(userId, query = {}) {
   const { range = '30d', startDate, endDate } = query;
   const { start, end, days } = resolveWindowDates({ range, startDate, endDate });
@@ -281,6 +289,10 @@ export async function getSellerAnalytics(userId, query = {}) {
   const curWindowViews = sellerDailyRows.reduce((s, r) => s + (r.views || 0), 0) || totalViews;
   const curWindowEnq = sellerDailyRows.reduce((s, r) => s + (r.enquiries || 0), 0) || buyerEnquiries;
 
+  // @desc    Calculate percentage period-over-period growth between current & previous windows
+  // @layer   Helper Function
+  // @access  Internal
+  // Ye inline helper current aur previous period ke beech percentage change compute karta hai.
   const pctChange = (cur, prev) =>
     prev > 0 ? Number((((cur - prev) / prev) * 100).toFixed(1)) : cur > 0 ? 100 : 0;
 
@@ -356,6 +368,10 @@ export async function getSellerAnalytics(userId, query = {}) {
   };
 }
 
+// @desc    Export top-performing seller listings metrics table to CSV or styled Excel workbook
+// @layer   Service
+// @access  Private (Approved Seller / VIEW_ANALYTICS Staff)
+// Ye function analytics service ke 'exportSellerAnalytics' operation se related hai — seller ke top listings KPIs ko CSV ya XLSX spreadsheet mein export karta hai.
 export async function exportSellerAnalytics(userId, query = {}) {
   const format = query.format === 'xlsx' ? 'xlsx' : 'csv';
   const analytics = await getSellerAnalytics(userId, query);

@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Daily Storefront & Revenue Telemetry Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerAnalytics model ke 'daily seller KPI aggregation' operation se related hai — per-day impressions, views, enquiries, orders, revenue aur response time store karta hai.
 const sellerAnalyticsSchema = new mongoose.Schema(
   {
     sellerId: {

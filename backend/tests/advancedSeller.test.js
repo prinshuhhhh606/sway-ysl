@@ -55,6 +55,7 @@ let serverUrl = '';
 const cleanupAbsPaths = [];
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// Yeh test helper 'start local mongod' test environment setup aur execution se related hai
 function startLocalMongod(dbPath, port) {
   return new Promise((resolve, reject) => {
     const proc = spawn(SYSTEM_MONGOD, [
@@ -83,6 +84,7 @@ function startLocalMongod(dbPath, port) {
 const MINIMAL_PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF');
 const MINIMAL_WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
 
+// Yeh test lifecycle hook (before) database aur server test setup/cleanup se related hai
 before(async () => {
   let uri = process.env.TEST_MONGO_URI;
   if (!uri && fs.existsSync(SYSTEM_MONGOD)) {
@@ -106,6 +108,7 @@ before(async () => {
   });
 });
 
+// Yeh test lifecycle hook (after) database aur server test setup/cleanup se related hai
 after(async () => {
   if (httpServer) {
     await new Promise((resolve) => httpServer.close(resolve));
@@ -140,6 +143,7 @@ after(async () => {
   }
 });
 
+// Yeh test lifecycle hook (beforeEach) database aur server test setup/cleanup se related hai
 beforeEach(async () => {
   resetSeedCache();
   await Promise.all([
@@ -173,7 +177,9 @@ beforeEach(async () => {
   ]);
 });
 
+// Yeh test suite 'SWAYYSL Advanced Seller Features — End-to-End & Security Verification' module behaviors verify karne se related hai
 describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verification', () => {
+  // Yeh test helper 'seed accounts' test environment setup aur execution se related hai
   async function seedAccounts() {
     const s1Reg = await request(app).post('/api/seller/register').send({
       name: 'Rohan Seller One',
@@ -221,7 +227,7 @@ describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verificatio
       name: 'Admin Mod',
       email: 'modadmin@swayysl.in',
       password: 'Password1',
-      role: USER_ROLES.ADMIN,
+      roles: [USER_ROLES.ADMIN],
       isVerified: true,
     });
     const adminLogin = await request(app).post('/api/auth/login').send({
@@ -230,9 +236,20 @@ describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verificatio
     });
     const adminToken = adminLogin.body.data.accessToken;
 
+    // Admin approves both test sellers for full advanced seller E2E workflow
+    await request(app)
+      .patch(`/api/admin/sellers/${seller1Id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kycDecision: 'APPROVED', isVerifiedSeller: true });
+    await request(app)
+      .patch(`/api/admin/sellers/${s2Reg.body.data.user.id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kycDecision: 'APPROVED', isVerifiedSeller: true });
+
     return { seller1Token, seller1Id, seller2Token, buyerToken, buyerId, staffToken, adminToken };
   }
 
+  // Yeh test case 'supports templates, auto-drafts, versioning/restore, bulk CSV import/update/export, s' functionality test karne se related hai
   it('supports templates, auto-drafts, versioning/restore, bulk CSV import/update/export, scheduling & expiry jobs', async () => {
     const { seller1Token, seller2Token, adminToken } = await seedAccounts();
 
@@ -380,6 +397,7 @@ describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verificatio
     assert.equal(updatedSched.status, 'PENDING_APPROVAL');
   });
 
+  // Yeh test case 'enforces Offers, Counter-Offers, Reservations conflict check, Buyer Leads, Public Sto' functionality test karne se related hai
   it('enforces Offers, Counter-Offers, Reservations conflict check, Buyer Leads, Public Store, Verified Reviews, Chat, Security 2FA & Staff RBAC', async () => {
     const { seller1Token, seller1Id, seller2Token, buyerToken, buyerId, staffToken, adminToken } =
       await seedAccounts();

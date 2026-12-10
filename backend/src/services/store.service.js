@@ -5,7 +5,6 @@ import { Listing, LISTING_STATUSES } from '../models/Listing.js';
 import { SellerFollow } from '../models/SellerFollow.js';
 import { SellerReview } from '../models/SellerReview.js';
 import { ApiError } from '../utils/ApiError.js';
-import { ensureSellerProfileForUser } from './seller.service.js';
 import { upsertBuyerLead } from './lead.service.js';
 import { createNotification } from './notification.service.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
@@ -39,6 +38,10 @@ export const RESERVED_STORE_USERNAMES = new Set([
   'api',
 ]);
 
+// @desc    Convert store name into URL-safe unique storefront handle excluding reserved route slugs
+// @layer   Service Helper
+// @access  Internal
+// Ye helper store name se valid URL slug banata hai aur login/register/admin jaise reserved slugs avoid karta hai.
 function sanitizeSlug(raw = '', fallback = 'seller') {
   const cleaned = raw
     .toLowerCase()
@@ -51,6 +54,10 @@ function sanitizeSlug(raw = '', fallback = 'seller') {
   return cleaned;
 }
 
+// @desc    Lazily create or fetch a seller's public SellerStore profile & default branch metadata
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function store service ke 'ensureSellerStoreForUser' operation se related hai — seller profile ke liye SellerStore document create ya fetch karta hai.
 export async function ensureSellerStoreForUser(userId) {
   let store = await SellerStore.findOne({ userId });
   if (store) return store;
@@ -59,8 +66,10 @@ export async function ensureSellerStoreForUser(userId) {
     User.findById(userId).select('name email'),
     Seller.findOne({ userId }),
   ]);
-  if (!user) throw new ApiError(404, 'Seller account not found');
-  const ensuredSeller = seller || (await ensureSellerProfileForUser(user));
+  if (!user || !seller) {
+    throw new ApiError(403, 'Approved seller profile required to access storefront settings');
+  }
+  const ensuredSeller = seller;
 
   let baseSlug = sanitizeSlug(ensuredSeller.businessName || ensuredSeller.displayName || user.name, 'shop');
   if (await SellerStore.exists({ username: baseSlug })) {
@@ -90,10 +99,18 @@ export async function ensureSellerStoreForUser(userId) {
   return store;
 }
 
+// @desc    Retrieve owner's storefront customization settings and branch config
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_STORE Staff)
+// Ye function store service ke 'getMySellerStore' operation se related hai — seller ki storefront settings return karta hai.
 export async function getMySellerStore(sellerTenantId) {
   return ensureSellerStoreForUser(sellerTenantId);
 }
 
+// @desc    Update storefront handle (with reserved/uniqueness validation), banner, branches & privacy toggles
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_STORE Staff)
+// Ye function store service ke 'updateSellerStore' operation se related hai — unique store username validate karke storefront profile update karta hai.
 export async function updateSellerStore(sellerTenantId, payload) {
   const store = await ensureSellerStoreForUser(sellerTenantId);
 
@@ -143,6 +160,10 @@ export async function updateSellerStore(sellerTenantId, payload) {
   return store;
 }
 
+// @desc    Load public storefront with privacy-filtered contact info, active/sold catalog & verified reviews
+// @layer   Service
+// @access  Public (Optional Auth)
+// Ye function store service ke 'getPublicSellerStore' operation se related hai — store username ke hisaab se public shop, catalog aur follower state return karta hai.
 export async function getPublicSellerStore(username, viewer = null, query = {}) {
   const cleanUsername = (username || '').trim().toLowerCase();
   const store = await SellerStore.findOne({ username: cleanUsername, isActive: true });
@@ -263,6 +284,10 @@ export async function getPublicSellerStore(username, viewer = null, query = {}) 
   };
 }
 
+// @desc    Toggle buyer follow state on a seller storefront and update follower counter atomically
+// @layer   Service
+// @access  Private (Authenticated User)
+// Ye function store service ke 'toggleFollowStore' operation se related hai — buyer dwara storefront follow/unfollow aur count increment/decrement karta hai.
 export async function toggleFollowStore(username, followerUser) {
   const store = await SellerStore.findOne({
     username: username.trim().toLowerCase(),
@@ -291,6 +316,10 @@ export async function toggleFollowStore(username, followerUser) {
   return { following, followersCount: store.followersCount };
 }
 
+// @desc    Record storefront contact click, create CRM BuyerLead, and notify seller in-app
+// @layer   Service
+// @access  Private (Authenticated User)
+// Ye function store service ke 'contactSellerStore' operation se related hai — storefront contact enquiry par CRM lead aur seller alert generate karta hai.
 export async function contactSellerStore(username, buyerUser, messageText = '') {
   const store = await SellerStore.findOne({
     username: username.trim().toLowerCase(),
@@ -324,6 +353,10 @@ export async function contactSellerStore(username, buyerUser, messageText = '') 
   return { contacted: true };
 }
 
+// @desc    Submit a policy violation report against a public storefront and raise seller riskScore
+// @layer   Service
+// @access  Private (Authenticated User)
+// Ye function store service ke 'reportSellerStore' operation se related hai — storefront report store karke seller riskScore +10 badhata hai.
 export async function reportSellerStore(username, reporterUser, reason) {
   const store = await SellerStore.findOne({ username: username.trim().toLowerCase() });
   if (!store) throw new ApiError(404, 'Storefront not found');
@@ -345,6 +378,10 @@ export async function reportSellerStore(username, reporterUser, reason) {
   return { reported: true };
 }
 
+// @desc    Summarize storefront views, shares, contact clicks, followers, active/sold listings & visible reviews
+// @layer   Service
+// @access  Private (Approved Seller / VIEW_ANALYTICS Staff)
+// Ye function store service ke 'getStoreAnalytics' operation se related hai — storefront conversion aur engagement stats compile karta hai.
 export async function getStoreAnalytics(sellerTenantId) {
   const store = await ensureSellerStoreForUser(sellerTenantId);
   const [activeCount, soldCount, followersCount, reviewsCount] = await Promise.all([

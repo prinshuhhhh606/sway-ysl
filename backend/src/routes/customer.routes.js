@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { User } from '../models/User.js';
+import { User, USER_ROLES } from '../models/User.js';
 import { Seller } from '../models/Seller.js';
 import { SellerVerification } from '../models/SellerVerification.js';
 import { Listing } from '../models/Listing.js';
@@ -15,7 +15,8 @@ import { SupportTicket } from '../models/SupportTicket.js';
 import { SupportMessage } from '../models/SupportMessage.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { createNotification } from '../services/notification.service.js';
-import { authenticate } from '../middleware/auth.middleware.js';
+import { authenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
+import { authorizeRoles } from '../middleware/role.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import {
   persistValidatedUpload,
@@ -28,8 +29,39 @@ import { emitAdminEvent } from '../socket/index.js';
 import { recordAuditLog } from '../services/audit.service.js';
 
 const router = Router();
-router.use(authenticate);
+// @desc    Authenticate user and ensure active account on all customer endpoints
+// @layer   Router Middleware
+// @access  Private (Active Authenticated Users)
+// Ye middleware customer routes par JWT auth aur active account check enforce karta hai.
+router.use(authenticate, requireActiveAccount);
 
+// @desc    Fetch listings saved to logged-in user's wishlist across marketplace roles
+// @route   GET /api/customer/wishlist
+// @access  Private (Buyer / Seller / Admin / Super Admin)
+// Ye route customer module ke 'getWishlist' operation se related hai — logged-in user dwara favourited products seller details ke saath return karta hai bina non-buyer roles ko 403 diye.
+router.get(
+  '/wishlist',
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  asyncHandler(async (req, res) => {
+    const items = await Listing.find({ favouritedBy: req.user._id })
+      .sort({ updatedAt: -1 })
+      .populate('sellerId', 'name profileImage location.city')
+      .populate('sellerProfileId', 'displayName isVerifiedSeller ratingAverage ratingCount');
+
+    res.status(200).json(new ApiResponse(200, { items }, 'Wishlist fetched'));
+  })
+);
+
+// @desc    Restrict remaining customer dashboard routes to accounts carrying the BUYER role
+// @layer   Router Middleware
+// @access  Private (Buyer)
+// Ye middleware wishlist ke baad wale customer dashboard routes par BUYER role enforce karta hai.
+router.use(authorizeRoles(USER_ROLES.BUYER));
+
+// @desc    Validation schema for adding a buyer shipping address
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema delivery address save karne ke liye fullName, line1, city, state, pincode aur phone validate karta hai.
 const addressSchema = z.object({
   body: z.object({
     label: z.string().trim().min(1).max(30).default('Home'),
@@ -43,6 +75,10 @@ const addressSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for partially updating an existing buyer address
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema saved address update karte waqt optional address aur default fields validate karta hai.
 const updateAddressSchema = z.object({
   body: z.object({
     label: z.string().trim().min(1).max(30).optional(),
@@ -56,6 +92,10 @@ const updateAddressSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for setting a listing price-drop alert target
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema listingId aur targetPrice validate karta hai taaki price kam hone par customer ko alert bheja ja sake.
 const priceAlertSchema = z.object({
   body: z.object({
     listingId: z.string().trim().min(1, 'Listing ID is required'),
@@ -63,6 +103,10 @@ const priceAlertSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for toggling or changing target price on an existing alert
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema price alert ke updated targetPrice ya enabled flag ko validate karta hai.
 const updatePriceAlertSchema = z.object({
   body: z.object({
     targetPrice: z.coerce.number().min(1).optional(),
@@ -70,6 +114,10 @@ const updatePriceAlertSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for updating buyer location, notification, and privacy preferences
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema buyer preferredLocation, alert channels aur privacy toggles validate karta hai.
 const prefsSchema = z.object({
   body: z.object({
     preferredLocation: z
@@ -100,6 +148,10 @@ const prefsSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for submitting a Trust & Safety report on listing, user, review, or chat
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema buyer fraud/violation complaint ke targetType, targetId, description aur evidence URLs validate karta hai.
 const reportSchema = z.object({
   body: z.object({
     targetType: z.enum(['LISTING', 'SELLER', 'USER', 'CONVERSATION', 'REVIEW']),
@@ -110,6 +162,10 @@ const reportSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for creating a buyer support or order dispute ticket
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema customer support/dispute ticket type, disputeType, subject, description aur listing/order links validate karta hai.
 const disputeTicketSchema = z.object({
   body: z.object({
     type: z.enum(['SUPPORT', 'BUG_REPORT', 'DISPUTE']).optional().default('SUPPORT'),
@@ -128,6 +184,10 @@ const disputeTicketSchema = z.object({
 });
 
 // Safe seller onboarding status without creating a Seller document prematurely
+// @desc    Check logged-in buyer's seller KYC & onboarding verification status safely
+// @route   GET /api/customer/seller-status
+// @access  Private (Buyer)
+// Ye route customer module ke 'getSellerStatus' operation se related hai — naya Seller doc banaye bina buyer ka current KYC/suspension status return karta hai.
 router.get(
   '/seller-status',
   asyncHandler(async (req, res) => {
@@ -157,18 +217,10 @@ router.get(
   })
 );
 
-router.get(
-  '/wishlist',
-  asyncHandler(async (req, res) => {
-    const items = await Listing.find({ favouritedBy: req.user._id })
-      .sort({ updatedAt: -1 })
-      .populate('sellerId', 'name profileImage location.city')
-      .populate('sellerProfileId', 'displayName isVerifiedSeller ratingAverage ratingCount');
-
-    res.status(200).json(new ApiResponse(200, { items }, 'Wishlist fetched'));
-  })
-);
-
+// @desc    Fetch buyer's recently viewed products and search history
+// @route   GET /api/customer/activity
+// @access  Private (Buyer)
+// Ye route customer module ke 'getActivity' operation se related hai — user ki recentlyViewed listings aur search history load karta hai.
 router.get(
   '/activity',
   asyncHandler(async (req, res) => {
@@ -182,6 +234,10 @@ router.get(
   })
 );
 
+// @desc    Fetch users blocked by the logged-in buyer
+// @route   GET /api/customer/blocked-users
+// @access  Private (Buyer)
+// Ye route customer module ke 'getBlockedUsers' operation se related hai — customer dwara block kiye gaye accounts ki list laata hai.
 router.get(
   '/blocked-users',
   asyncHandler(async (req, res) => {
@@ -195,6 +251,10 @@ router.get(
   })
 );
 
+// @desc    Upload and set buyer profile avatar photo
+// @route   POST /api/customer/avatar
+// @access  Private (Buyer)
+// Ye route customer module ke 'uploadAvatar' operation se related hai — avatar image save karke user profileImage update karta hai.
 router.post(
   '/avatar',
   uploadSingleImageMiddleware,
@@ -210,6 +270,10 @@ router.post(
   })
 );
 
+// @desc    Add a new saved shipping address to buyer account
+// @route   POST /api/customer/addresses
+// @access  Private (Buyer)
+// Ye route customer module ke 'addAddress' operation se related hai — naya delivery address savedAddresses list mein push karta hai.
 router.post(
   '/addresses',
   validate(addressSchema),
@@ -227,6 +291,10 @@ router.post(
   })
 );
 
+// @desc    Update an existing buyer saved address
+// @route   PATCH /api/customer/addresses/:addressId
+// @access  Private (Buyer)
+// Ye route customer module ke 'updateAddress' operation se related hai — specific address fields ya default address flag update karta hai.
 router.patch(
   '/addresses/:addressId',
   validate(updateAddressSchema),
@@ -249,6 +317,10 @@ router.patch(
   })
 );
 
+// @desc    Delete a saved address from buyer profile
+// @route   DELETE /api/customer/addresses/:addressId
+// @access  Private (Buyer)
+// Ye route customer module ke 'deleteAddress' operation se related hai — matching saved address array se remove karta hai.
 router.delete(
   '/addresses/:addressId',
   asyncHandler(async (req, res) => {
@@ -263,6 +335,10 @@ router.delete(
 );
 
 // Customer Price Alerts (target price monitoring per listing)
+// @desc    Fetch buyer price-drop alerts and synchronize newly triggered target hits
+// @route   GET /api/customer/price-alerts
+// @access  Private (Buyer)
+// Ye route customer module ke 'getPriceAlerts' operation se related hai — active listings ki current price se compare karke price alerts return karta hai.
 router.get(
   '/price-alerts',
   asyncHandler(async (req, res) => {
@@ -292,6 +368,10 @@ router.get(
   })
 );
 
+// @desc    Create or update a price-drop watch alert for a listing (with instant trigger check)
+// @route   POST /api/customer/price-alerts
+// @access  Private (Buyer)
+// Ye route customer module ke 'upsertPriceAlert' operation se related hai — target price set karke agar daam pehle se kam hai toh turant notification bhejta hai.
 router.post(
   '/price-alerts',
   validate(priceAlertSchema),
@@ -336,6 +416,10 @@ router.post(
   })
 );
 
+// @desc    Update target price or enabled flag on an existing buyer price alert
+// @route   PATCH /api/customer/price-alerts/:alertId
+// @access  Private (Buyer Owner)
+// Ye route customer module ke 'updatePriceAlert' operation se related hai — alert target threshold modify aur re-evaluate karta hai.
 router.patch(
   '/price-alerts/:alertId',
   validate(updatePriceAlertSchema),
@@ -365,6 +449,10 @@ router.patch(
   })
 );
 
+// @desc    Delete a buyer price alert
+// @route   DELETE /api/customer/price-alerts/:alertId
+// @access  Private (Buyer Owner)
+// Ye route customer module ke 'deletePriceAlert' operation se related hai — buyer ka price alert DB se remove karta hai.
 router.delete(
   '/price-alerts/:alertId',
   asyncHandler(async (req, res) => {
@@ -377,6 +465,10 @@ router.delete(
   })
 );
 
+// @desc    Save buyer preferred city, notification channels, and privacy settings
+// @route   PUT /api/customer/preferences
+// @access  Private (Buyer)
+// Ye route customer module ke 'updatePreferences' operation se related hai — buyer ki location aur privacy preferences user document mein update karta hai.
 router.put(
   '/preferences',
   validate(prefsSchema),
@@ -406,6 +498,10 @@ router.put(
   })
 );
 
+// @desc    Block another user/seller from contacting the logged-in buyer
+// @route   POST /api/customer/block/:targetUserId
+// @access  Private (Buyer)
+// Ye route customer module ke 'blockUser' operation se related hai — targetUserId ko buyer ki blockedUsers list mein add karta hai.
 router.post(
   '/block/:targetUserId',
   asyncHandler(async (req, res) => {
@@ -423,6 +519,10 @@ router.post(
   })
 );
 
+// @desc    Unblock a previously blocked user/seller
+// @route   DELETE /api/customer/block/:targetUserId
+// @access  Private (Buyer)
+// Ye route customer module ke 'unblockUser' operation se related hai — blockedUsers array se targetUserId ko remove karta hai.
 router.delete(
   '/block/:targetUserId',
   asyncHandler(async (req, res) => {
@@ -436,6 +536,10 @@ router.delete(
   })
 );
 
+// @desc    Export portable JSON snapshot of buyer's profile, orders, offers, searches, and reports
+// @route   GET /api/customer/data-export
+// @access  Private (Buyer)
+// Ye route customer module ke 'exportData' operation se related hai — buyer ka saara personal aur transaction data safely JSON snapshot mein export karta hai.
 router.get(
   '/data-export',
   asyncHandler(async (req, res) => {
@@ -464,6 +568,10 @@ router.get(
   })
 );
 
+// @desc    Record an account deletion request after optional password verification and audit log it
+// @route   POST /api/customer/delete-request
+// @access  Private (Buyer)
+// Ye route customer module ke 'requestAccountDeletion' operation se related hai — password check aur audit log ke saath account deletion request flag set karta hai.
 router.post(
   '/delete-request',
   asyncHandler(async (req, res) => {
@@ -488,6 +596,10 @@ router.post(
 );
 
 // Trust & Safety Reports
+// @desc    Fetch Trust & Safety complaint reports filed by logged-in buyer
+// @route   GET /api/customer/reports
+// @access  Private (Buyer)
+// Ye route customer module ke 'getReports' operation se related hai — buyer dwara file ki gayi moderation complaints list karta hai.
 router.get(
   '/reports',
   asyncHandler(async (req, res) => {
@@ -498,6 +610,10 @@ router.get(
   })
 );
 
+// @desc    Submit a duplicate-checked Trust & Safety complaint and notify live admin socket room
+// @route   POST /api/customer/reports
+// @access  Private (Buyer)
+// Ye route customer module ke 'createReport' operation se related hai — listing/seller/chat report save karke live admin dashboard par alert bhejta hai.
 router.post(
   '/reports',
   validate(reportSchema),
@@ -533,6 +649,10 @@ router.post(
 );
 
 // Customer Support & Dispute Tickets
+// @desc    Fetch customer support and order dispute tickets opened by logged-in buyer
+// @route   GET /api/customer/disputes
+// @access  Private (Buyer)
+// Ye route customer module ke 'getDisputes' operation se related hai — buyer ke support aur dispute tickets list karta hai.
 router.get(
   '/disputes',
   asyncHandler(async (req, res) => {
@@ -543,6 +663,10 @@ router.get(
   })
 );
 
+// @desc    Open a customer support or order dispute ticket and alert admin room
+// @route   POST /api/customer/disputes
+// @access  Private (Buyer)
+// Ye route customer module ke 'createDispute' operation se related hai — naya DSP/TKT ticket aur initial message banakar admin ko notify karta hai.
 router.post(
   '/disputes',
   validate(disputeTicketSchema),
@@ -582,6 +706,10 @@ router.post(
   })
 );
 
+// @desc    Get single customer support/dispute ticket and full conversation thread
+// @route   GET /api/customer/disputes/:id
+// @access  Private (Ticket Owner Buyer)
+// Ye route customer module ke 'getDisputeById' operation se related hai — ticket owner check karke message thread fetch karta hai.
 router.get(
   '/disputes/:id',
   asyncHandler(async (req, res) => {
@@ -594,6 +722,10 @@ router.get(
   })
 );
 
+// @desc    Post a follow-up customer reply inside a dispute/support ticket thread
+// @route   POST /api/customer/disputes/:id/reply
+// @access  Private (Ticket Owner Buyer)
+// Ye route customer module ke 'replyDispute' operation se related hai — buyer ka reply message save karke waiting tickets ko IN_PROGRESS karta hai.
 router.post(
   '/disputes/:id/reply',
   asyncHandler(async (req, res) => {

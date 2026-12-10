@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.middleware.js';
@@ -12,8 +13,13 @@ import * as adminEnterpriseService from '../services/adminEnterprise.service.js'
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
-import { USER_ROLES, User } from '../models/User.js';
-import { Seller } from '../models/Seller.js';
+import { SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
+import {
+  SELLER_APPROVAL_STATUSES,
+  SELLER_VERIFICATION_STATUSES,
+  Seller,
+} from '../models/Seller.js';
+import { SellerApplication } from '../models/SellerApplication.js';
 import { SellerVerification } from '../models/SellerVerification.js';
 import { SellerStore } from '../models/SellerStore.js';
 import { SellerStaff } from '../models/SellerStaff.js';
@@ -21,6 +27,7 @@ import { SellerReview } from '../models/SellerReview.js';
 import { Category } from '../models/Category.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
 import { Listing } from '../models/Listing.js';
+import { Deal } from '../models/Deal.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { SupportTicket } from '../models/SupportTicket.js';
@@ -31,6 +38,7 @@ import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { moderateListingSchema } from '../validators/listing.validator.js';
 import * as listingService from '../services/listing.service.js';
 import * as paymentService from '../services/payment.service.js';
+import * as sellerService from '../services/seller.service.js';
 import * as sellerSecurityService from '../services/sellerSecurity.service.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { createNotification } from '../services/notification.service.js';
@@ -38,8 +46,16 @@ import { disconnectUserSockets } from '../socket/index.js';
 import { ensureDefaultCatalog } from '../config/seedDefaults.js';
 
 const router = Router();
+// @desc    Enforce JWT authentication, Admin/SuperAdmin role, and load granular AdminRole permission matrix
+// @layer   Router Middleware
+// @access  Private (Admin / Super Admin)
+// Ye middleware admin module ke sabhi endpoints par admin authentication aur permission scope load karta hai.
 router.use(authenticate, authorizeRoles(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN), requireAdminPermission());
 
+// @desc    Return logged-in Admin's resolved permission matrix and role metadata
+// @route   GET /api/admin/permissions
+// @access  Private (Admin / Super Admin)
+// Ye route admin module ke 'getPermissions' operation se related hai — frontend sidebar aur action guards ke liye admin permissions return karta hai.
 router.get(
   '/permissions',
   asyncHandler(async (req, res) => {
@@ -47,6 +63,10 @@ router.get(
   })
 );
 
+// @desc    Fetch enterprise Admin KPI overview across users, sellers, listings, orders, and reports
+// @route   GET /api/admin/analytics/overview
+// @access  Private (Admin / Super Admin)
+// Ye route adminEnterprise module ke 'getEnterpriseOverview' operation se related hai — admin panel ke analytics cards aur charts ka data compile karta hai.
 router.get(
   '/analytics/overview',
   asyncHandler(async (req, res) => {
@@ -55,6 +75,10 @@ router.get(
   })
 );
 
+// @desc    Export platform admin governance metrics report as CSV/Excel buffer
+// @route   GET /api/admin/analytics/export
+// @access  Private (Admin / Super Admin)
+// Ye route adminEnterprise module ke 'exportEnterpriseReport' operation se related hai — downloadable CSV/spreadsheet report generate karta hai.
 router.get(
   '/analytics/export',
   asyncHandler(async (req, res) => {
@@ -65,6 +89,10 @@ router.get(
   })
 );
 
+// @desc    Validation schema for updating featured promotion plan pricing and perks
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema boost plan ke title, price, durationDays, boostScore aur benefits validate karta hai.
 const updatePlanSchema = z.object({
   body: z.object({
     title: z.string().trim().min(2).max(80).optional(),
@@ -78,6 +106,10 @@ const updatePlanSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for updating support ticket lifecycle status and admin internal notes
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema admin dwara support ticket status update aur adminNotes validate karta hai.
 const updateTicketSchema = z.object({
   body: z.object({
     status: z.enum(['OPEN', 'IN_PROGRESS', 'WAITING_FOR_SELLER', 'WAITING_FOR_CUSTOMER', 'RESOLVED', 'CLOSED']),
@@ -85,10 +117,14 @@ const updateTicketSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for comprehensive seller verification decisions and checklist
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema admin KYC decision, verification flags aur document checklist validate karta hai.
 const verifySellerSchema = z.object({
   body: z.object({
     kycDecision: z
-      .enum(['verify', 'reject', 'PENDING', 'UNDER_REVIEW', 'DOCUMENTS_REQUIRED', 'APPROVED', 'REJECTED', 'SUSPENDED'])
+      .enum(['verify', 'reject', 'PENDING', 'UNDER_REVIEW', 'DOCUMENTS_REQUIRED', 'APPROVED', 'REJECTED', 'SUSPENDED', 'BLOCKED'])
       .optional(),
     isVerifiedSeller: z.boolean().optional(),
     businessVerified: z.boolean().optional(),
@@ -104,15 +140,61 @@ const verifySellerSchema = z.object({
   }),
 });
 
-const suspendSellerSchema = z.object({
+// @desc    Validation schema for approving a seller onboarding application
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema seller approval ke saath optional verification badge aur checklist notes validate karta hai.
+const approveSellerSchema = z.object({
+  body: z
+    .object({
+      isVerifiedSeller: z.boolean().optional(),
+      businessVerified: z.boolean().optional(),
+      reason: z.string().trim().max(400).optional().default(''),
+      checklist: z
+        .object({
+          identityMatched: z.boolean().optional(),
+          addressMatched: z.boolean().optional(),
+          businessDocMatched: z.boolean().optional(),
+          notes: z.string().trim().max(400).optional(),
+        })
+        .optional(),
+    })
+    .optional()
+    .default({}),
+});
+
+// @desc    Validation schema for rejecting a seller application with mandatory feedback reason
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema seller application reject karte waqt mandatory reason aur resubmissionAllowed flag validate karta hai.
+const rejectSellerSchema = z.object({
   body: z.object({
-    suspended: z.boolean(),
-    reason: z.string().trim().max(500).optional().default(''),
-    appealDecision: z.enum(['APPROVED', 'REJECTED']).optional(),
-    appealAdminNote: z.string().trim().max(500).optional().default(''),
+    reason: z.string().trim().min(3, 'Rejection reason must be at least 3 characters').max(500),
+    resubmissionAllowed: z.boolean().optional().default(true),
   }),
 });
 
+// @desc    Validation schema for suspending, blocking, or reviewing appeal of a seller account
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema seller suspend/block action aur suspension appeal decision payload validate karta hai.
+const suspendSellerSchema = z.object({
+  body: z
+    .object({
+      suspended: z.boolean().optional().default(true),
+      blocked: z.boolean().optional().default(false),
+      reason: z.string().trim().max(500).optional().default(''),
+      appealDecision: z.enum(['APPROVED', 'REJECTED']).optional(),
+      appealAdminNote: z.string().trim().max(500).optional().default(''),
+    })
+    .optional()
+    .default({ suspended: true }),
+});
+
+// @desc    Validation schema for platform commission rate and automated moderation keywords
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema platform commissionRate, prohibitedKeywords aur AI usage limit validate karta hai.
 const platformConfigSchema = z.object({
   body: z.object({
     commissionRate: z.coerce.number().min(0).max(0.5).optional(),
@@ -123,6 +205,10 @@ const platformConfigSchema = z.object({
 });
 
 // Listings Moderation
+// @desc    Fetch product listings filtered for admin moderation queue
+// @route   GET /api/admin/listings
+// @access  Private (Admin: MODERATE_LISTINGS or READ_ONLY)
+// Ye route admin module ke 'listListingsForAdmin' operation se related hai — PENDING_APPROVAL, FLAGGED ya saare listings admin review ke liye laata hai.
 router.get(
   '/listings',
   requireAdminPermission(ADMIN_PERMISSIONS.MODERATE_LISTINGS, ADMIN_PERMISSIONS.READ_ONLY),
@@ -132,6 +218,10 @@ router.get(
   })
 );
 
+// @desc    Approve, reject, block, or unapprove a marketplace listing with audit trail
+// @route   PATCH /api/admin/listings/:id/moderate
+// @access  Private (Admin: MODERATE_LISTINGS)
+// Ye route admin module ke 'moderateListing' operation se related hai — listing ko ACTIVE/REJECTED/BLOCKED mark karke seller ko notify karta hai.
 router.patch(
   '/listings/:id/moderate',
   requireAdminPermission(ADMIN_PERMISSIONS.MODERATE_LISTINGS),
@@ -142,172 +232,536 @@ router.patch(
   })
 );
 
-// Seller Management, Verification, Suspension & Appeals
+// @desc    Look up a Seller record safely by either Seller._id or User._id
+// @layer   Helper Function
+// @access  Internal
+// Ye helper function admin module ke 'resolveAdminSellerRecord' operation se related hai — Seller ID ya User ID dono se matching Seller profile resolve karta hai.
+async function resolveAdminSellerRecord(idOrUserId) {
+  if (!mongoose.Types.ObjectId.isValid(idOrUserId)) {
+    throw new ApiError(400, 'Invalid seller identifier');
+  }
+  const seller = await Seller.findOne({
+    $or: [{ _id: idOrUserId }, { userId: idOrUserId }],
+  });
+  if (!seller) {
+    throw new ApiError(404, 'Seller not found');
+  }
+  return seller;
+}
+
+// @desc    Atomically synchronize Seller, User roles/sellerStatus, SellerVerification, listings, sockets, and application history on admin decision
+// @layer   Helper Function
+// @access  Internal
+// Ye core helper admin dwara seller approve/reject/suspend/block karne par Seller, User roles array (BUYER retain), KYC verification, listings aur audit logs sync karta hai.
+async function applySellerApprovalState({
+  actor,
+  idOrUserId,
+  decision,
+  reason = '',
+  resubmissionAllowed,
+  isVerifiedSeller,
+  businessVerified,
+  checklist,
+}) {
+  const seller = await resolveAdminSellerRecord(idOrUserId);
+  const userId = seller.userId.toString();
+  const ver = await sellerSecurityService.ensureSellerVerification(userId, seller);
+
+  const dec = decision || 'APPROVED';
+  const approved = ['verify', 'APPROVED', 'REACTIVATE'].includes(dec);
+  const rejected = ['reject', 'REJECTED'].includes(dec);
+  const blocked = dec === 'BLOCKED';
+  const suspended = dec === 'SUSPENDED' || blocked;
+  const docsReq = dec === 'DOCUMENTS_REQUIRED';
+  const underReview = dec === 'UNDER_REVIEW';
+
+  seller.kycStatus = approved ? 'verified' : rejected || suspended ? 'rejected' : 'pending';
+  seller.verificationStatus = approved
+    ? SELLER_VERIFICATION_STATUSES.VERIFIED
+    : docsReq
+      ? SELLER_VERIFICATION_STATUSES.DOCUMENTS_REQUIRED
+      : underReview
+        ? SELLER_VERIFICATION_STATUSES.UNDER_REVIEW
+        : rejected || suspended
+          ? SELLER_VERIFICATION_STATUSES.REJECTED
+          : SELLER_VERIFICATION_STATUSES.PENDING;
+
+  let nextUserSellerStatus = SELLER_STATUSES.PENDING_VERIFICATION;
+  if (approved) {
+    nextUserSellerStatus = SELLER_STATUSES.APPROVED;
+    seller.approvalStatus = SELLER_APPROVAL_STATUSES.APPROVED;
+    seller.isActive = true;
+    seller.suspensionStatus = 'ACTIVE';
+    seller.suspensionReason = '';
+    seller.rejectionReason = '';
+    seller.approvedBy = actor._id;
+    seller.approvedAt = new Date();
+    await User.updateOne(
+      { _id: userId },
+      {
+        $addToSet: { roles: { $each: [USER_ROLES.BUYER, USER_ROLES.SELLER] } },
+        $set: { sellerStatus: SELLER_STATUSES.APPROVED },
+      }
+    );
+  } else if (suspended) {
+    nextUserSellerStatus = blocked ? SELLER_STATUSES.BLOCKED : SELLER_STATUSES.SUSPENDED;
+    seller.approvalStatus = SELLER_APPROVAL_STATUSES.SUSPENDED;
+    seller.isActive = false;
+    seller.suspensionStatus = 'SUSPENDED';
+    seller.suspensionReason = reason || (blocked ? 'Blocked by Admin' : 'Suspended by Admin');
+    seller.suspendedBy = actor._id;
+    seller.suspendedAt = new Date();
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          sellerStatus: nextUserSellerStatus,
+          activeRole: USER_ROLES.BUYER,
+        },
+      }
+    );
+    await Listing.updateMany(
+      { sellerId: seller.userId, status: 'ACTIVE' },
+      { $set: { status: 'INACTIVE' } }
+    );
+  } else if (rejected) {
+    nextUserSellerStatus = SELLER_STATUSES.REJECTED;
+    seller.approvalStatus = SELLER_APPROVAL_STATUSES.REJECTED;
+    seller.isActive = false;
+    seller.rejectionReason = reason || 'Seller application rejected';
+    seller.rejectedBy = actor._id;
+    seller.rejectedAt = new Date();
+    if (resubmissionAllowed !== undefined) {
+      seller.resubmissionAllowed = Boolean(resubmissionAllowed);
+    }
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          sellerStatus: SELLER_STATUSES.REJECTED,
+          activeRole: USER_ROLES.BUYER,
+        },
+      }
+    );
+    await Listing.updateMany(
+      { sellerId: seller.userId, status: 'ACTIVE' },
+      { $set: { status: 'INACTIVE' } }
+    );
+  } else {
+    nextUserSellerStatus = SELLER_STATUSES.PENDING_VERIFICATION;
+    seller.approvalStatus = underReview
+      ? SELLER_APPROVAL_STATUSES.UNDER_REVIEW
+      : SELLER_APPROVAL_STATUSES.PENDING;
+    seller.isActive = false;
+    await User.updateOne(
+      { _id: userId },
+      { $set: { sellerStatus: SELLER_STATUSES.PENDING_VERIFICATION } }
+    );
+  }
+
+  seller.isVerifiedSeller = isVerifiedSeller !== undefined ? isVerifiedSeller : approved;
+  seller.businessVerified = businessVerified !== undefined ? businessVerified : seller.businessVerified;
+
+  if (Array.isArray(seller.businessDocuments) && seller.businessDocuments.length > 0) {
+    const nextDocStatus = approved ? 'VERIFIED' : rejected || suspended ? 'REJECTED' : 'PENDING';
+    seller.businessDocuments = seller.businessDocuments.map((doc) => ({
+      ...(doc.toObject?.() || doc),
+      status: nextDocStatus,
+    }));
+  }
+
+  await seller.save();
+
+  ver.kycStatus = approved ? 'verified' : rejected || suspended ? 'rejected' : dec;
+  ver.businessVerified = seller.businessVerified;
+  ver.suspensionStatus = seller.suspensionStatus;
+  ver.suspensionReason = seller.suspensionReason || '';
+  ver.kycRejectionReason =
+    approved ? '' : reason || (docsReq ? 'Additional documents required' : 'Document review update');
+  ver.verificationBadge = seller.businessVerified
+    ? 'VERIFIED_BUSINESS'
+    : seller.isVerifiedSeller
+      ? 'VERIFIED_SELLER'
+      : 'NONE';
+  if (checklist) {
+    ver.verificationChecklist = {
+      ...ver.verificationChecklist?.toObject?.(),
+      ...checklist,
+    };
+  }
+  ver.reviewedBy = actor._id;
+  ver.reviewedAt = new Date();
+  await ver.save();
+
+  if (suspended) {
+    disconnectUserSockets(userId, 'SELLER_SUSPENDED');
+  }
+
+  await recordAuditLog({
+    actorId: actor._id,
+    actorRole: actor.role,
+    action: approved
+      ? dec === 'REACTIVATE'
+        ? 'REACTIVATE_SELLER'
+        : 'APPROVE_SELLER'
+      : rejected
+        ? 'REJECT_SELLER'
+        : suspended
+          ? 'SUSPEND_SELLER'
+          : 'UPDATE_SELLER_KYC',
+    entityType: 'Seller',
+    entityId: seller._id,
+    metadata: {
+      targetUserId: userId,
+      decision: dec,
+      approvalStatus: seller.approvalStatus,
+      kycStatus: ver.kycStatus,
+      reason,
+    },
+  });
+
+  await createNotification({
+    userId,
+    type: NOTIFICATION_TYPES.VERIFICATION_UPDATED,
+    title: approved ? 'Seller account approved!' : `Seller status updated: ${seller.approvalStatus}`,
+    body: approved
+      ? 'Your seller account is approved. Start selling! Switch to Seller Dashboard anytime.'
+      : `Status: ${seller.approvalStatus}. ${seller.rejectionReason || ver.kycRejectionReason}`.trim(),
+    link: approved ? '/seller' : '/become-seller',
+  });
+
+  const targetUserDoc = await User.findById(userId);
+  if (targetUserDoc) {
+    await sellerService.syncSellerApplicationFromSeller({
+      user: targetUserDoc,
+      seller,
+      sellerType: seller.businessType || 'INDIVIDUAL',
+      status: nextUserSellerStatus,
+      reason: approved ? '' : seller.rejectionReason || seller.suspensionReason || reason || '',
+      note: approved
+        ? 'Seller application approved by Admin'
+        : blocked
+          ? 'Seller account blocked by Admin'
+          : suspended
+            ? 'Seller account suspended by Admin'
+            : rejected
+              ? 'Seller application rejected by Admin'
+              : `Verification updated: ${dec}`,
+      actorId: actor._id,
+    });
+  }
+
+  const populated = await Seller.findById(seller._id)
+    .populate('userId', 'name email isActive roles role activeRole sellerStatus')
+    .populate('approvedBy', 'name email')
+    .populate('rejectedBy', 'name email')
+    .populate('suspendedBy', 'name email');
+
+  return { seller: populated || seller, verification: ver };
+}
+
+// Seller Management, Approval, Verification, Suspension & Appeals
+// @desc    Shared handler listing seller accounts and Become a Seller applications with KYC & store metadata
+// @layer   Route Handler
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS / READ_ONLY)
+// Ye handler admin panel ke liye sellers aur unki Become a Seller applications (documents + history + verification badge) search aur list karta hai.
+const listSellersOrApplicationsHandler = asyncHandler(async (req, res) => {
+  const statusFilter = String(req.query.status || 'ALL').trim().toUpperCase();
+  const q = String(req.query.q || '').trim();
+  const query = {};
+  if (statusFilter && statusFilter !== 'ALL') {
+    query.approvalStatus =
+      statusFilter === 'PENDING_VERIFICATION' ? SELLER_APPROVAL_STATUSES.PENDING : statusFilter;
+  }
+  if (q) {
+    const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    query.$or = [
+      { displayName: rx },
+      { storeName: rx },
+      { businessName: rx },
+      { businessEmail: rx },
+      { phone: rx },
+      { city: rx },
+    ];
+  }
+
+  const [sellers, verifications, stores, applications] = await Promise.all([
+    Seller.find(query)
+      .sort({ createdAt: -1 })
+      .limit(120)
+      .populate('userId', 'name email isActive roles role activeRole sellerStatus')
+      .populate('approvedBy', 'name email')
+      .populate('rejectedBy', 'name email')
+      .populate('suspendedBy', 'name email'),
+    SellerVerification.find(),
+    SellerStore.find().select('userId username storeName isFeaturedStore followersCount'),
+    SellerApplication.find()
+      .populate('reviewedBy', 'name email')
+      .populate('history.actorId', 'name email'),
+  ]);
+  const verMap = new Map(verifications.map((v) => [v.userId.toString(), v]));
+  const storeMap = new Map(stores.map((s) => [s.userId.toString(), s]));
+  const appMap = new Map(applications.map((a) => [a.user.toString(), a]));
+
+  const items = sellers.map((s) => {
+    const uid = s.userId?._id?.toString() || s.userId?.toString();
+    return {
+      ...s.toObject(),
+      verification: verMap.get(uid) || null,
+      store: storeMap.get(uid) || null,
+      application: appMap.get(uid) || null,
+    };
+  });
+
+  res.status(200).json(new ApiResponse(200, { sellers: items, applications: items }, 'Sellers fetched'));
+});
+
+// @desc    List all seller accounts and onboarding applications with filters
+// @route   GET /api/admin/sellers
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS / READ_ONLY)
+// Ye route admin module ke 'listSellers' operation se related hai — seller management directory list karta hai.
 router.get(
   '/sellers',
-  asyncHandler(async (_req, res) => {
-    const [sellers, verifications, stores] = await Promise.all([
-      Seller.find().sort({ createdAt: -1 }).limit(100).populate('userId', 'name email isActive role'),
-      SellerVerification.find(),
-      SellerStore.find().select('userId username storeName isFeaturedStore followersCount'),
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
+  listSellersOrApplicationsHandler
+);
+
+// @desc    List submitted Become a Seller applications with review history and documents
+// @route   GET /api/admin/seller-applications
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS / READ_ONLY)
+// Ye route admin module ke 'listSellerApplications' operation se related hai — customer seller verification applications list karta hai.
+router.get(
+  '/seller-applications',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
+  listSellersOrApplicationsHandler
+);
+
+// @desc    Fetch detailed profile, KYC verification docs, store info, and application history of one seller
+// @route   GET /api/admin/sellers/:id
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS / READ_ONLY)
+// Ye route admin module ke 'getSellerDetail' operation se related hai — single seller application, metrics aur KYC documents load karta hai.
+router.get(
+  '/sellers/:id',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
+  asyncHandler(async (req, res) => {
+    const seller = await resolveAdminSellerRecord(req.params.id);
+    const uid = seller.userId.toString();
+
+    const [populated, ver, store, application, listingsCount, ordersCount] = await Promise.all([
+      Seller.findById(seller._id)
+        .populate('userId', 'name email phone isActive isVerified roles role activeRole sellerStatus createdAt')
+        .populate('approvedBy', 'name email')
+        .populate('rejectedBy', 'name email')
+        .populate('suspendedBy', 'name email'),
+      sellerSecurityService.ensureSellerVerification(uid, seller),
+      SellerStore.findOne({ userId: uid }).select('username storeName isFeaturedStore followersCount'),
+      SellerApplication.findOne({ user: uid })
+        .populate('reviewedBy', 'name email')
+        .populate('history.actorId', 'name email'),
+      Listing.countDocuments({ sellerId: uid }),
+      Order.countDocuments({ sellerId: uid }),
     ]);
-    const verMap = new Map(verifications.map((v) => [v.userId.toString(), v]));
-    const storeMap = new Map(stores.map((s) => [s.userId.toString(), s]));
 
-    const items = sellers.map((s) => {
-      const uid = s.userId?._id?.toString() || s.userId?.toString();
-      return {
-        ...s.toObject(),
-        verification: verMap.get(uid) || null,
-        store: storeMap.get(uid) || null,
-      };
-    });
-
-    res.status(200).json(new ApiResponse(200, { sellers: items }, 'Sellers fetched'));
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          seller: {
+            ...(populated?.toObject?.() || seller.toObject()),
+            verification: ver || null,
+            store: store || null,
+            application: application || null,
+            metrics: { listingsCount, ordersCount },
+          },
+        },
+        'Seller application details fetched'
+      )
+    );
   })
 );
 
+// @desc    Approve seller application, grant SELLER role alongside BUYER, and enable Seller Dashboard access
+// @route   PATCH /api/admin/sellers/:id/approve
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route admin module ke 'approveSeller' operation se related hai — seller approve karke user.roles mein SELLER add karta hai (BUYER role preserve rakhkar).
+router.patch(
+  '/sellers/:id/approve',
+  requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
+  validate(approveSellerSchema),
+  asyncHandler(async (req, res) => {
+    const result = await applySellerApprovalState({
+      actor: req.user,
+      idOrUserId: req.params.id,
+      decision: 'APPROVED',
+      reason: req.body?.reason,
+      isVerifiedSeller: req.body?.isVerifiedSeller ?? true,
+      businessVerified: req.body?.businessVerified,
+      checklist: req.body?.checklist,
+    });
+    res.status(200).json(new ApiResponse(200, result, 'Seller approved and activated'));
+  })
+);
+
+// @desc    Reject pending seller application with documented reason and pause active listings
+// @route   PATCH /api/admin/sellers/:id/reject
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route admin module ke 'rejectSeller' operation se related hai — reason ke saath seller application REJECTED mark karke notification bhejta hai.
+router.patch(
+  '/sellers/:id/reject',
+  requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
+  validate(rejectSellerSchema),
+  asyncHandler(async (req, res) => {
+    const result = await applySellerApprovalState({
+      actor: req.user,
+      idOrUserId: req.params.id,
+      decision: 'REJECTED',
+      reason: req.body.reason,
+      resubmissionAllowed: req.body.resubmissionAllowed,
+      isVerifiedSeller: false,
+    });
+    res.status(200).json(new ApiResponse(200, result, 'Seller application rejected'));
+  })
+);
+
+// @desc    Reactivate a previously suspended or rejected seller account back to APPROVED
+// @route   PATCH /api/admin/sellers/:id/reactivate
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route admin module ke 'reactivateSeller' operation se related hai — suspended seller ka account aur Seller Dashboard access restore karta hai.
+router.patch(
+  '/sellers/:id/reactivate',
+  requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
+  asyncHandler(async (req, res) => {
+    const result = await applySellerApprovalState({
+      actor: req.user,
+      idOrUserId: req.params.id,
+      decision: 'REACTIVATE',
+      reason: req.body?.reason || '',
+      isVerifiedSeller: true,
+    });
+    res.status(200).json(new ApiResponse(200, result, 'Seller account reactivated'));
+  })
+);
+
+// @desc    Shared handler for /verify and /approval seller verification decision endpoints
+// @layer   Route Handler
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye handler admin KYC verification checklist aur decision apply karke updated seller status return karta hai.
+const handleVerifyOrApproveSeller = asyncHandler(async (req, res) => {
+  const result = await applySellerApprovalState({
+    actor: req.user,
+    idOrUserId: req.params.userId,
+    decision: req.body.kycDecision || 'APPROVED',
+    reason: req.body.reason,
+    isVerifiedSeller: req.body.isVerifiedSeller,
+    businessVerified: req.body.businessVerified,
+    checklist: req.body.checklist,
+  });
+  res.status(200).json(new ApiResponse(200, result, 'Seller verification updated'));
+});
+
+// @desc    Apply KYC verification decision to a seller account
+// @route   PATCH /api/admin/sellers/:userId/verify
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route admin module ke 'verifySeller' operation se related hai — seller KYC status verify ya update karta hai.
 router.patch(
   '/sellers/:userId/verify',
   requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
   validate(verifySellerSchema),
-  asyncHandler(async (req, res) => {
-    const { userId } = req.params;
-    const seller = await Seller.findOne({ userId });
-    if (!seller) throw new ApiError(404, 'Seller not found');
-    const ver = await sellerSecurityService.ensureSellerVerification(userId, seller);
-
-    const dec = req.body.kycDecision || 'verify';
-    const verified = ['verify', 'APPROVED'].includes(dec);
-    const rejected = ['reject', 'REJECTED', 'SUSPENDED'].includes(dec);
-    const docsReq = dec === 'DOCUMENTS_REQUIRED';
-
-    seller.kycStatus = verified ? 'verified' : rejected ? 'rejected' : 'pending';
-    seller.isVerifiedSeller =
-      req.body.isVerifiedSeller !== undefined ? req.body.isVerifiedSeller : verified;
-    seller.businessVerified =
-      req.body.businessVerified !== undefined ? req.body.businessVerified : seller.businessVerified;
-    if (dec === 'SUSPENDED') {
-      seller.suspensionStatus = 'SUSPENDED';
-      seller.suspensionReason = req.body.reason || 'Suspended during KYC verification';
-    }
-    await seller.save();
-
-    ver.kycStatus = verified ? 'verified' : rejected ? 'rejected' : dec;
-    ver.businessVerified = seller.businessVerified;
-    ver.kycRejectionReason =
-      verified ? '' : req.body.reason || (docsReq ? 'Additional documents required' : 'Document unclear');
-    ver.verificationBadge = seller.businessVerified
-      ? 'VERIFIED_BUSINESS'
-      : seller.isVerifiedSeller
-        ? 'VERIFIED_SELLER'
-        : 'NONE';
-    if (req.body.checklist) {
-      ver.verificationChecklist = {
-        ...ver.verificationChecklist?.toObject?.(),
-        ...req.body.checklist,
-      };
-    }
-    ver.reviewedBy = req.user._id;
-    ver.reviewedAt = new Date();
-    await ver.save();
-
-    await recordAuditLog({
-      actorId: req.user._id,
-      actorRole: req.user.role,
-      action: verified ? 'VERIFY_SELLER' : 'UPDATE_SELLER_KYC',
-      entityType: 'Seller',
-      entityId: seller._id,
-      metadata: { targetUserId: userId, decision: dec, kycStatus: ver.kycStatus },
-    });
-
-    await createNotification({
-      userId,
-      type: NOTIFICATION_TYPES.VERIFICATION_UPDATED,
-      title: verified ? 'Seller verification approved!' : `KYC status updated: ${ver.kycStatus}`,
-      body: verified
-        ? 'Your verified seller badge is now active across your storefront and listings.'
-        : `KYC status: ${ver.kycStatus}. ${ver.kycRejectionReason}`.trim(),
-      link: '/seller/profile',
-    });
-
-    res.status(200).json(new ApiResponse(200, { seller, verification: ver }, 'Seller verification updated'));
-  })
+  handleVerifyOrApproveSeller
 );
 
+// @desc    Update seller approval status alias endpoint
+// @route   PATCH /api/admin/sellers/:userId/approval
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route '/verify' ka alias hai jo seller approval decision update karta hai.
+router.patch(
+  '/sellers/:userId/approval',
+  requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
+  validate(verifySellerSchema),
+  handleVerifyOrApproveSeller
+);
+
+// @desc    Suspend, block, or adjudicate suspension appeal for a seller account
+// @route   PATCH /api/admin/sellers/:userId/suspend
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route admin module ke 'suspendSeller' operation se related hai — seller ko suspend/block karta hai, live sockets disconnect karta hai ya appeal decision lagata hai.
 router.patch(
   '/sellers/:userId/suspend',
   requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
   validate(suspendSellerSchema),
   asyncHandler(async (req, res) => {
-    const { userId } = req.params;
-    const { suspended, reason, appealDecision, appealAdminNote } = req.body;
-    const seller = await Seller.findOne({ userId });
-    if (!seller) throw new ApiError(404, 'Seller not found');
+    const { suspended = true, blocked = false, reason = '', appealDecision, appealAdminNote } = req.body || {};
+    const seller = await resolveAdminSellerRecord(req.params.userId);
+    const userId = seller.userId.toString();
     const ver = await sellerSecurityService.ensureSellerVerification(userId, seller);
 
-    const nextSuspension = suspended ? 'SUSPENDED' : 'ACTIVE';
-    seller.suspensionStatus = nextSuspension;
-    seller.suspensionReason = suspended ? reason || 'Policy violation under review' : '';
-    await seller.save();
-
-    ver.suspensionStatus = nextSuspension;
-    ver.suspensionReason = seller.suspensionReason;
     if (appealDecision) {
       ver.appealStatus = appealDecision;
       ver.appealAdminNote = appealAdminNote || '';
       if (appealDecision === 'APPROVED') {
-        seller.suspensionStatus = 'ACTIVE';
-        seller.suspensionReason = '';
-        ver.suspensionStatus = 'ACTIVE';
-        ver.suspensionReason = '';
-        await seller.save();
+        const reactivated = await applySellerApprovalState({
+          actor: req.user,
+          idOrUserId: seller._id.toString(),
+          decision: 'REACTIVATE',
+          isVerifiedSeller: seller.isVerifiedSeller || seller.kycStatus === 'verified',
+        });
+        return res
+          .status(200)
+          .json(new ApiResponse(200, reactivated, 'Seller appeal approved & reactivated'));
       }
-    }
-    await ver.save();
-
-    if (seller.suspensionStatus === 'SUSPENDED') {
-      disconnectUserSockets(userId, 'SELLER_SUSPENDED');
+      await ver.save();
     }
 
-    await recordAuditLog({
-      actorId: req.user._id,
-      actorRole: req.user.role,
-      action: suspended ? 'SUSPEND_SELLER' : 'UNSUSPEND_SELLER',
-      entityType: 'Seller',
-      entityId: seller._id,
-      metadata: { targetUserId: userId, reason, appealDecision },
-    });
+    const result = suspended || blocked
+      ? await applySellerApprovalState({
+          actor: req.user,
+          idOrUserId: seller._id.toString(),
+          decision: blocked ? 'BLOCKED' : 'SUSPENDED',
+          reason: reason || (blocked ? 'Blocked by Admin' : 'Policy violation under review'),
+        })
+      : await applySellerApprovalState({
+          actor: req.user,
+          idOrUserId: seller._id.toString(),
+          decision: seller.approvedAt || seller.kycStatus === 'verified' ? 'REACTIVATE' : 'PENDING',
+          isVerifiedSeller: seller.isVerifiedSeller,
+        });
 
-    await createNotification({
-      userId,
-      type: NOTIFICATION_TYPES.ACCOUNT_UPDATE,
-      title: seller.suspensionStatus === 'SUSPENDED' ? 'Seller account suspended' : 'Seller account active',
-      body:
-        seller.suspensionStatus === 'SUSPENDED'
-          ? `Your seller operations were suspended: ${seller.suspensionReason}`
-          : 'Your seller account restrictions have been lifted.',
-      link: '/seller/profile',
-    });
-
-    res.status(200).json(new ApiResponse(200, { seller, verification: ver }, 'Seller account status updated'));
+    res.status(200).json(new ApiResponse(200, result, 'Seller account status updated'));
   })
 );
 
+// @desc    Stream a seller's confidential KYC identity/business verification document for admin compliance audit
+// @route   GET /api/admin/sellers/:userId/kyc-document
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route admin module ke 'viewSellerKycDocument' operation se related hai — private KYC doc read karke audit log mein access record karta hai.
 router.get(
   '/sellers/:userId/kyc-document',
   requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
   asyncHandler(async (req, res) => {
+    const seller = await resolveAdminSellerRecord(req.params.userId);
+    const targetUserId = seller.userId.toString();
     const { buffer, mimeType } = await sellerSecurityService.readRestrictedKycDocument(
       req.user,
-      req.params.userId
+      targetUserId
     );
     await recordAuditLog({
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'ADMIN_VIEW_KYC_DOCUMENT',
       entityType: 'SellerVerification',
-      entityId: req.params.userId,
+      entityId: targetUserId,
       metadata: { reason: 'Admin KYC compliance review' },
     });
     res.setHeader('Content-Type', mimeType);
@@ -316,6 +770,10 @@ router.get(
   })
 );
 
+// @desc    Mark or unmark a seller storefront as a Featured Store on marketplace homepage
+// @route   PATCH /api/admin/stores/:userId/featured
+// @access  Private (Admin: MANAGE_FEATURED_ADS / VERIFY_SELLERS)
+// Ye route admin module ke 'toggleFeaturedStore' operation se related hai — seller store par isFeaturedStore badge toggle karta hai.
 router.patch(
   '/stores/:userId/featured',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FEATURED_ADS, ADMIN_PERMISSIONS.VERIFY_SELLERS),
@@ -331,6 +789,10 @@ router.patch(
 );
 
 // Categories, Subcategories & Platform Config (Commission + Prohibited Keywords)
+// @desc    List all product categories including disabled ones for admin management
+// @route   GET /api/admin/categories
+// @access  Private (Admin)
+// Ye route admin module ke 'getCategories' operation se related hai — marketplace ke saare active aur inactive categories fetch karta hai.
 router.get(
   '/categories',
   asyncHandler(async (_req, res) => {
@@ -340,6 +802,10 @@ router.get(
   })
 );
 
+// @desc    Update category name, subcategories list, active toggle, or moderation policy note
+// @route   PUT /api/admin/categories/:id
+// @access  Private (Admin: MANAGE_CATEGORIES)
+// Ye route admin module ke 'updateCategory' operation se related hai — category ke subcategories, active state aur policy rules update karta hai.
 router.put(
   '/categories/:id',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_CATEGORIES),
@@ -361,6 +827,10 @@ router.put(
   })
 );
 
+// @desc    Fetch global platform commission & auto-moderation configuration
+// @route   GET /api/admin/platform-config
+// @access  Private (Admin)
+// Ye route admin module ke 'getPlatformConfig' operation se related hai — global commission rate aur moderation keywords config load karta hai.
 router.get(
   '/platform-config',
   asyncHandler(async (_req, res) => {
@@ -370,6 +840,10 @@ router.get(
   })
 );
 
+// @desc    Update platform commission rate, prohibited keywords, and auto-moderation toggles
+// @route   PUT /api/admin/platform-config
+// @access  Private (Admin: MANAGE_USERS / MANAGE_CMS)
+// Ye route admin module ke 'updatePlatformConfig' operation se related hai — commission rate aur auto-moderation rules update karke audit log banata hai.
 router.put(
   '/platform-config',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS, ADMIN_PERMISSIONS.MANAGE_CMS),
@@ -393,6 +867,10 @@ router.put(
 );
 
 // Promotion Plans
+// @desc    List all promotion boost plans including inactive plans for admin configuration
+// @route   GET /api/admin/promotion-plans
+// @access  Private (Admin)
+// Ye route admin module ke 'listPromotionPlans' operation se related hai — admin edit ke liye saare listing boost plans list karta hai.
 router.get(
   '/promotion-plans',
   asyncHandler(async (_req, res) => {
@@ -401,6 +879,10 @@ router.get(
   })
 );
 
+// @desc    Modify pricing, boost duration, score, or active status of a promotion plan
+// @route   PUT /api/admin/promotion-plans/:planKey
+// @access  Private (Admin: MANAGE_FEATURED_ADS)
+// Ye route admin module ke 'updatePromotionPlan' operation se related hai — specific promotion boost plan ki keemat aur duration update karta hai.
 router.put(
   '/promotion-plans/:planKey',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FEATURED_ADS),
@@ -416,6 +898,10 @@ router.put(
 );
 
 // Finance, Payout Approvals, Refunds & Transactions Monitoring
+// @desc    Fetch recent platform transactions, pending seller payout requests, and latest orders
+// @route   GET /api/admin/finance
+// @access  Private (Admin: MANAGE_ORDERS_REFUNDS / MANAGE_FINANCE / VIEW_ANALYTICS / READ_ONLY)
+// Ye route admin module ke 'getFinanceOverview' operation se related hai — financial transactions, pending payouts aur recent orders list karta hai.
 router.get(
   '/finance',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS, ADMIN_PERMISSIONS.MANAGE_FINANCE, ADMIN_PERMISSIONS.VIEW_ANALYTICS, ADMIN_PERMISSIONS.READ_ONLY),
@@ -433,6 +919,89 @@ router.get(
   })
 );
 
+// @desc    List marketplace online orders with optional status & paymentStatus filters for admin oversight
+// @route   GET /api/admin/orders
+// @access  Private (Admin: MANAGE_ORDERS_REFUNDS / MANAGE_FINANCE / VIEW_ANALYTICS / READ_ONLY)
+// Ye route admin module ke 'getAdminOrders' operation se related hai — online checkout orders ko payment aur delivery status ke hisaab se monitor karta hai.
+router.get(
+  '/orders',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+    ADMIN_PERMISSIONS.MANAGE_FINANCE,
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
+  asyncHandler(async (req, res) => {
+    const filter = {};
+    if (req.query.status && req.query.status !== 'ALL') {
+      filter.status = String(req.query.status).trim().toUpperCase();
+    }
+    if (req.query.paymentStatus && req.query.paymentStatus !== 'ALL') {
+      filter.paymentStatus = String(req.query.paymentStatus).trim().toUpperCase();
+    }
+    const orders = await Order.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(80)
+      .populate('listingId', 'title price images category status')
+      .populate('buyerId', 'name email')
+      .populate('sellerId', 'name email');
+    res.status(200).json(new ApiResponse(200, { orders }, 'Marketplace orders fetched'));
+  })
+);
+
+// @desc    List direct offline buyer-seller deals and dual-confirmation states for admin monitoring
+// @route   GET /api/admin/deals
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_ORDERS_REFUNDS / MANAGE_DISPUTES / VIEW_ANALYTICS / READ_ONLY)
+// Ye route admin module ke 'getAdminDeals' operation se related hai — offline direct deals aur unki completion history oversee karta hai.
+router.get(
+  '/deals',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+    ADMIN_PERMISSIONS.MANAGE_DISPUTES,
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
+  asyncHandler(async (req, res) => {
+    const filter = {};
+    if (req.query.status && req.query.status !== 'ALL') {
+      filter.completionStatus = String(req.query.status).trim().toUpperCase();
+    }
+    const deals = await Deal.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(80)
+      .populate('listingId', 'title price status location.city')
+      .populate('buyerId', 'name email')
+      .populate('sellerId', 'name email');
+    res.status(200).json(new ApiResponse(200, { deals }, 'Direct deals overview fetched'));
+  })
+);
+
+// @desc    Fetch recent platform admin/system audit activity timeline
+// @route   GET /api/admin/activity
+// @access  Private (Admin: VIEW_ANALYTICS / VIEW_SECURITY / MANAGE_USERS / READ_ONLY)
+// Ye route admin module ke 'getAdminActivityFeed' operation se related hai — platform ke recent governance actions aur audit logs feed karta hai.
+router.get(
+  '/activity',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS,
+    ADMIN_PERMISSIONS.VIEW_SECURITY,
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
+  asyncHandler(async (_req, res) => {
+    const activities = await AuditLog.find()
+      .sort({ createdAt: -1 })
+      .limit(80)
+      .populate('actorId', 'name email role roles');
+    res.status(200).json(new ApiResponse(200, { activities }, 'Admin activity feed fetched'));
+  })
+);
+
+// @desc    Approve or reject a pending seller payout withdrawal request
+// @route   PATCH /api/admin/payouts/:transactionId
+// @access  Private (Admin: MANAGE_FINANCE / MANAGE_ORDERS_REFUNDS)
+// Ye route admin module ke 'decideSellerPayout' operation se related hai — pending payout settle ya reject karke audit log aur seller alert bhejta hai.
 router.patch(
   '/payouts/:transactionId',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FINANCE, ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS),
@@ -466,6 +1035,10 @@ router.patch(
   })
 );
 
+// @desc    Issue administrative refund on a paid order (or cancel unpaid order) with ledger adjustments
+// @route   POST /api/admin/orders/:orderId/refund
+// @access  Private (Admin: MANAGE_ORDERS_REFUNDS / MANAGE_FINANCE)
+// Ye route admin module ke 'refundOrder' operation se related hai — order refund mark karke negative refund ledger entry, audit log aur buyer/seller notifications banata hai.
 router.post(
   '/orders/:orderId/refund',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS, ADMIN_PERMISSIONS.MANAGE_FINANCE),
@@ -541,6 +1114,10 @@ router.post(
 );
 
 // Reported Content, Reviews Moderation, Fraud & AI Usage Monitoring, Staff Oversight
+// @desc    Aggregate Trust & Safety queue: reported ads/stores/chats, flagged reviews, high-risk sellers, AI logs & staff count
+// @route   GET /api/admin/monitoring
+// @access  Private (Admin)
+// Ye route admin module ke 'getMonitoringOverview' operation se related hai — fraud signals, flagged reviews/chats aur AI usage monitoring data ikattha karta hai.
 router.get(
   '/monitoring',
   asyncHandler(async (_req, res) => {
@@ -597,6 +1174,10 @@ router.get(
   })
 );
 
+// @desc    Moderate a flagged buyer review to VISIBLE, FLAGGED, or HIDDEN
+// @route   PATCH /api/admin/reviews/:id/moderate
+// @access  Private (Admin: MANAGE_REPORTS / MODERATE_LISTINGS)
+// Ye route admin module ke 'moderateReview' operation se related hai — flagged seller review ko approve/visible ya hide mark karta hai.
 router.patch(
   '/reviews/:id/moderate',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_REPORTS, ADMIN_PERMISSIONS.MODERATE_LISTINGS),
@@ -615,6 +1196,10 @@ router.patch(
 );
 
 // Platform Notification Broadcast
+// @desc    Broadcast a platform-wide announcement notification to all active sellers
+// @route   POST /api/admin/notifications/broadcast
+// @access  Private (Admin: MANAGE_USERS / MANAGE_SUPPORT)
+// Ye route admin module ke 'broadcastNotification' operation se related hai — saare non-suspended sellers ko announcement alert bhejta hai.
 router.post(
   '/notifications/broadcast',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS, ADMIN_PERMISSIONS.MANAGE_SUPPORT),
@@ -641,6 +1226,10 @@ router.post(
 );
 
 // Support & Dispute Tickets
+// @desc    List all platform support and dispute tickets for admin resolution desk
+// @route   GET /api/admin/support-tickets
+// @access  Private (Admin)
+// Ye route admin module ke 'getSupportTickets' operation se related hai — customer aur seller support/dispute tickets list karta hai.
 router.get(
   '/support-tickets',
   asyncHandler(async (_req, res) => {
@@ -652,6 +1241,10 @@ router.get(
   })
 );
 
+// @desc    Fetch single support ticket and full message timeline for admin view
+// @route   GET /api/admin/support-tickets/:id
+// @access  Private (Admin)
+// Ye route admin module ke 'getSupportTicketById' operation se related hai — ticket details aur chronological conversation messages load karta hai.
 router.get(
   '/support-tickets/:id',
   asyncHandler(async (req, res) => {
@@ -664,6 +1257,10 @@ router.get(
   })
 );
 
+// @desc    Post official admin reply onto a support ticket and notify ticket owner
+// @route   POST /api/admin/support-tickets/:id/reply
+// @access  Private (Admin: MANAGE_SUPPORT / MANAGE_DISPUTES)
+// Ye route admin module ke 'replySupportTicket' operation se related hai — admin reply post karke requester ko notification bhejta hai.
 router.post(
   '/support-tickets/:id/reply',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_SUPPORT, ADMIN_PERMISSIONS.MANAGE_DISPUTES),
@@ -693,6 +1290,10 @@ router.post(
   })
 );
 
+// @desc    Update support ticket status and admin resolution notes
+// @route   PATCH /api/admin/support-tickets/:id
+// @access  Private (Admin: MANAGE_SUPPORT / MANAGE_DISPUTES)
+// Ye route admin module ke 'updateSupportTicket' operation se related hai — support ticket status RESOLVED/CLOSED aur internal notes save karta hai.
 router.patch(
   '/support-tickets/:id',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_SUPPORT, ADMIN_PERMISSIONS.MANAGE_DISPUTES),
@@ -715,6 +1316,10 @@ router.patch(
 );
 
 // Customers Directory & Details (Enterprise)
+// @desc    Search and list buyer/customer accounts for admin management
+// @route   GET /api/admin/customers
+// @access  Private (Admin: MANAGE_USERS / READ_ONLY)
+// Ye route adminEnterprise module ke 'listCustomersForAdmin' operation se related hai — buyer accounts directory filters ke saath laata hai.
 router.get(
   '/customers',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS, ADMIN_PERMISSIONS.READ_ONLY),
@@ -724,6 +1329,10 @@ router.get(
   })
 );
 
+// @desc    Fetch detailed profile, orders, offers, and risk history of one customer
+// @route   GET /api/admin/customers/:userId
+// @access  Private (Admin: MANAGE_USERS / READ_ONLY)
+// Ye route adminEnterprise module ke 'getCustomerDetailsForAdmin' operation se related hai — single buyer ka full activity aur account detail dikhata hai.
 router.get(
   '/customers/:userId',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS, ADMIN_PERMISSIONS.READ_ONLY),
@@ -733,6 +1342,10 @@ router.get(
   })
 );
 
+// @desc    Activate, suspend, verify, or update customer account flags (never touches SUPER_ADMIN)
+// @route   PATCH /api/admin/customers/:userId
+// @access  Private (Admin: MANAGE_USERS)
+// Ye route adminEnterprise module ke 'updateCustomerByAdmin' operation se related hai — buyer account status aur verification flags safely update karta hai.
 router.patch(
   '/customers/:userId',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS),
@@ -747,6 +1360,10 @@ router.patch(
 );
 
 // Dynamic Categories Create/Delete & Listing Featured Toggle
+// @desc    Create a new marketplace product category with optional subcategories
+// @route   POST /api/admin/categories
+// @access  Private (Admin: MANAGE_CATEGORIES)
+// Ye route adminEnterprise module ke 'createAdminCategory' operation se related hai — naya marketplace product category create karta hai.
 router.post(
   '/categories',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_CATEGORIES),
@@ -756,6 +1373,10 @@ router.post(
   })
 );
 
+// @desc    Delete a category and optionally reassign its listings to a fallback category
+// @route   DELETE /api/admin/categories/:id
+// @access  Private (Admin: MANAGE_CATEGORIES)
+// Ye route adminEnterprise module ke 'deleteAdminCategory' operation se related hai — category delete karke existing ads ko reassign karta hai.
 router.delete(
   '/categories/:id',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_CATEGORIES),
@@ -768,6 +1389,10 @@ router.delete(
   })
 );
 
+// @desc    Toggle featured/homepage spotlight status on a specific listing
+// @route   PATCH /api/admin/listings/:id/feature
+// @access  Private (Admin: MANAGE_FEATURED_ADS / MODERATE_LISTINGS)
+// Ye route adminEnterprise module ke 'toggleFeaturedListing' operation se related hai — listing ko featured/unfeatured toggle karta hai.
 router.patch(
   '/listings/:id/feature',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FEATURED_ADS, ADMIN_PERMISSIONS.MODERATE_LISTINGS),
@@ -782,6 +1407,10 @@ router.patch(
 );
 
 // Reports, Disputes, Flagged Conversations Moderation
+// @desc    List submitted Trust & Safety complaints across listings, sellers, users, and chats
+// @route   GET /api/admin/reports
+// @access  Private (Admin: MANAGE_REPORTS / READ_ONLY)
+// Ye route adminEnterprise module ke 'listAndUpdateReports' operation se related hai — filterable fraud aur abuse reports list karta hai.
 router.get(
   '/reports',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_REPORTS, ADMIN_PERMISSIONS.READ_ONLY),
@@ -791,6 +1420,10 @@ router.get(
   })
 );
 
+// @desc    Take moderation action and update status on a Trust & Safety report
+// @route   PATCH /api/admin/reports/:id
+// @access  Private (Admin: MANAGE_REPORTS)
+// Ye route adminEnterprise module ke 'listAndUpdateReports' operation se related hai — report resolution note aur status update karta hai.
 router.patch(
   '/reports/:id',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_REPORTS),
@@ -804,6 +1437,10 @@ router.patch(
   })
 );
 
+// @desc    Resolve or update a customer/seller order dispute ticket
+// @route   PATCH /api/admin/disputes/:id
+// @access  Private (Admin: MANAGE_DISPUTES / MANAGE_SUPPORT)
+// Ye route adminEnterprise module ke 'resolveDisputeTicket' operation se related hai — dispute ticket ka faisla aur status save karta hai.
 router.patch(
   '/disputes/:id',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_DISPUTES, ADMIN_PERMISSIONS.MANAGE_SUPPORT),
@@ -817,6 +1454,10 @@ router.patch(
   })
 );
 
+// @desc    List suspicious or user-reported buyer-seller chat threads
+// @route   GET /api/admin/conversations/flagged
+// @access  Private (Admin: MANAGE_REPORTS / MANAGE_SUPPORT)
+// Ye route adminEnterprise module ke 'listAndInspectFlaggedConversations' operation se related hai — reported chats list karta hai moderation inspection ke liye.
 router.get(
   '/conversations/flagged',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_REPORTS, ADMIN_PERMISSIONS.MANAGE_SUPPORT),
@@ -826,6 +1467,10 @@ router.get(
   })
 );
 
+// @desc    Inspect message logs inside a flagged chat conversation with mandatory admin audit logging
+// @route   GET /api/admin/conversations/:id/messages
+// @access  Private (Admin: MANAGE_REPORTS / MANAGE_SUPPORT)
+// Ye route adminEnterprise module ke 'inspectFlaggedConversation' operation se related hai — flagged chat ke messages audit trail ke saath read karta hai.
 router.get(
   '/conversations/:id/messages',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_REPORTS, ADMIN_PERMISSIONS.MANAGE_SUPPORT),
@@ -839,6 +1484,10 @@ router.get(
 );
 
 // Promotions, Coupons Oversight & CMS & System Settings
+// @desc    Monitor active seller coupons and featured promotion campaigns across marketplace
+// @route   GET /api/admin/marketing-oversight
+// @access  Private (Admin: MANAGE_FEATURED_ADS / READ_ONLY)
+// Ye route adminEnterprise module ke 'manageAdminCouponsAndPromotions' operation se related hai — platform ke saare seller coupons aur promotions oversee karta hai.
 router.get(
   '/marketing-oversight',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FEATURED_ADS, ADMIN_PERMISSIONS.READ_ONLY),
@@ -848,6 +1497,10 @@ router.get(
   })
 );
 
+// @desc    Administratively enable or disable a seller coupon code
+// @route   PATCH /api/admin/coupons/:id/toggle
+// @access  Private (Admin: MANAGE_FEATURED_ADS)
+// Ye route admin module ke 'toggleCoupon' operation se related hai — admin policy enforcement ke liye seller coupon toggle karta hai.
 router.patch(
   '/coupons/:id/toggle',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FEATURED_ADS),
@@ -862,6 +1515,10 @@ router.patch(
   })
 );
 
+// @desc    Cancel or reactivate an active seller listing promotion campaign
+// @route   PATCH /api/admin/promotions/:id/status
+// @access  Private (Admin: MANAGE_FEATURED_ADS)
+// Ye route admin module ke 'updatePromotionStatus' operation se related hai — promoted ad campaign ko ACTIVE ya CANCELLED mark karta hai.
 router.patch(
   '/promotions/:id/status',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FEATURED_ADS),
@@ -876,6 +1533,10 @@ router.patch(
   })
 );
 
+// @desc    List all CMS informational/legal pages for admin editing
+// @route   GET /api/admin/cms
+// @access  Private (Admin: MANAGE_CMS / READ_ONLY)
+// Ye route admin module ke 'listCmsPages' operation se related hai — terms, privacy, help aur safety CMS pages fetch karta hai.
 router.get(
   '/cms',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_CMS, ADMIN_PERMISSIONS.READ_ONLY),
@@ -886,6 +1547,10 @@ router.get(
   })
 );
 
+// @desc    Create or update a CMS page by slug
+// @route   PUT /api/admin/cms/:slug
+// @access  Private (Admin: MANAGE_CMS)
+// Ye route adminEnterprise module ke 'upsertCmsPage' operation se related hai — slug ke basis par CMS content publish ya draft mein save karta hai.
 router.put(
   '/cms/:slug',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_CMS),
@@ -895,6 +1560,10 @@ router.put(
   })
 );
 
+// @desc    Retrieve global marketplace system settings (branding, uploads, toggles)
+// @route   GET /api/admin/system-settings
+// @access  Private (Admin)
+// Ye route admin module ke 'getSystemSettings' operation se related hai — site settings aur upload/maintenance flags fetch karta hai.
 router.get(
   '/system-settings',
   asyncHandler(async (_req, res) => {
@@ -904,6 +1573,10 @@ router.get(
   })
 );
 
+// @desc    Update allowlisted global platform branding, upload limits, and feature flags with audit trail
+// @route   PUT /api/admin/system-settings
+// @access  Private (Admin: MANAGE_USERS / MANAGE_CMS)
+// Ye route admin module ke 'updateSystemSettings' operation se related hai — allowed platform settings update karke AuditLog mein record karta hai.
 router.put(
   '/system-settings',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS, ADMIN_PERMISSIONS.MANAGE_CMS),

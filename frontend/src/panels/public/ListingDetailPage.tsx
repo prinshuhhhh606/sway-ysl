@@ -25,6 +25,7 @@ import { sellerApi } from '../../api/seller.api';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { useAuth } from '../../context/AuthContext';
 import { useCompare } from '../../context/CompareContext';
+import { useWishlist } from '../../context/WishlistContext';
 import { ProductCard } from '../../components/public/ProductCard';
 import { ListingDetailSkeleton } from '../../components/common/SkeletonLoader';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
@@ -36,6 +37,7 @@ export function ListingDetailPage() {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
   const { isCompared, toggleCompare } = useCompare();
+  const { initialized: wishlistInitialized, isWishlisted, toggleWishlist } = useWishlist();
 
   const [listing, setListing] = useState<ListingItem | null>(null);
   const [similarData, setSimilarData] = useState<{
@@ -46,6 +48,7 @@ export function ListingDetailPage() {
   const [isOwner, setIsOwner] = useState(false);
   const [isFavourited, setIsFavourited] = useState(false);
   const [activeImgIdx, setActiveImgIdx] = useState(0);
+  const [imgFailed, setImgFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -73,6 +76,10 @@ export function ListingDetailPage() {
   const [qrUrl, setQrUrl] = useState('');
   const [rating, setRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [id, activeImgIdx]);
 
   useEffect(() => {
     if (!id) return;
@@ -105,17 +112,18 @@ export function ListingDetailPage() {
     description: listing?.seoDescription || listing?.description?.slice(0, 150) || 'Verified listing on SWAYYSL.',
   });
 
+  const activeFavourited =
+    isAuthenticated && listing && wishlistInitialized ? isWishlisted(listing._id) : isFavourited;
+
   const handleToggleFavourite = async () => {
-    if (!isAuthenticated) {
-      navigate('/login');
-      return;
+    if (!listing) return;
+    const res = await toggleWishlist(listing);
+    if (res) {
+      setIsFavourited(res.favourited);
+      setListing((prev) =>
+        prev ? { ...prev, favouritesCount: res.favouritesCount } : prev
+      );
     }
-    if (!id) return;
-    const res = await sellerApi.toggleFavourite(id);
-    setIsFavourited(res.data.data.favourited);
-    setListing((prev) =>
-      prev ? { ...prev, favouritesCount: res.data.data.favouritesCount } : prev
-    );
   };
 
   const handleSendEnquiry = async (e: React.FormEvent) => {
@@ -345,10 +353,11 @@ export function ListingDetailPage() {
         <div className="space-y-3 lg:col-span-7">
           <div className="market-card overflow-hidden p-2">
             <div className="aspect-[4/3] overflow-hidden rounded-xl bg-[var(--color-surface-soft)]">
-              {activeImg ? (
+              {activeImg && !imgFailed ? (
                 <img
                   src={resolveMediaUrl(activeImg.url)}
                   alt={listing.title}
+                  onError={() => setImgFailed(true)}
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -447,14 +456,15 @@ export function ListingDetailPage() {
               <button
                 type="button"
                 onClick={handleToggleFavourite}
-                aria-label="Toggle favourite"
+                aria-label="Toggle wishlist"
+                title={activeFavourited ? 'Remove from wishlist' : 'Save to wishlist'}
                 className={`flex h-9 w-9 items-center justify-center rounded-full border transition ${
-                  isFavourited
+                  activeFavourited
                     ? 'border-[var(--color-primary)] bg-[var(--color-surface-soft)] text-[var(--color-primary)]'
                     : 'border-[var(--color-border)] text-[var(--color-text-muted)]'
                 }`}
               >
-                <Heart className={`h-4 w-4 ${isFavourited ? 'fill-current' : ''}`} />
+                <Heart className={`h-4 w-4 ${activeFavourited ? 'fill-current' : ''}`} />
               </button>
             </div>
 

@@ -1,9 +1,9 @@
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { BadgeCheck, Eye, GitCompare, Heart, MapPin, Package, TrendingDown } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useCompare } from '../../context/CompareContext';
-import { sellerApi } from '../../api/seller.api';
+import { useWishlist } from '../../context/WishlistContext';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import type { ListingItem } from '../../types/seller.types';
 
@@ -26,10 +26,16 @@ export function ProductCard({
 }: ProductCardProps) {
   const { isAuthenticated } = useAuth();
   const { isCompared, toggleCompare } = useCompare();
-  const navigate = useNavigate();
+  const { initialized: wishlistInitialized, isWishlisted, toggleWishlist } = useWishlist();
 
-  const [favourited, setFavourited] = useState(initialFavourited);
   const [compareToast, setCompareToast] = useState('');
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const favourited = isAuthenticated
+    ? wishlistInitialized
+      ? isWishlisted(item._id)
+      : initialFavourited
+    : false;
 
   const cover = item.images?.find((img) => img.isCover) || item.images?.[0];
   const compared = isCompared(item._id);
@@ -41,16 +47,9 @@ export function ProductCard({
   const handleWishlist = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!isAuthenticated) {
-      navigate('/login');
-      return;
-    }
-    try {
-      const res = await sellerApi.toggleFavourite(item._id);
-      setFavourited(res.data.data.favourited);
+    const res = await toggleWishlist(item);
+    if (res) {
       onWishlistChange?.();
-    } catch {
-      // Ignore transient errors
     }
   };
 
@@ -68,11 +67,12 @@ export function ProductCard({
     <div className="market-card group relative flex flex-col overflow-hidden p-3 transition hover:-translate-y-1 hover:border-[var(--color-primary)]">
       <Link to={`/listings/${item._id}`} className="block flex-1">
         <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-[var(--color-surface-soft)]">
-          {cover ? (
+          {cover && !imgFailed ? (
             <img
               src={resolveMediaUrl(cover.url)}
               alt={item.title}
               loading="lazy"
+              onError={() => setImgFailed(true)}
               className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
             />
           ) : (

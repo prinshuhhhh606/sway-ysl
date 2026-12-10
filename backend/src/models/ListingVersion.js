@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Listing Revision & Snapshot History Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema ListingVersion model ke 'listing edit history' operation se related hai — listing me hone wale price ya details edits ka version snapshot save karta hai.
 const listingVersionSchema = new mongoose.Schema(
   {
     listingId: {

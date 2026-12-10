@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Channel & Category Notification Preferences Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerNotificationPreference model ke 'alert opt-in preferences storage' operation se related hai — inApp, email, push, sound aur category-level toggles store karta hai.
 const sellerNotificationPreferenceSchema = new mongoose.Schema(
   {
     userId: {

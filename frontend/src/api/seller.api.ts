@@ -18,6 +18,7 @@ import type {
   PromotionItem,
   PromotionPlanItem,
   ReservationItem,
+  SellerApplicationItem,
   SellerCampaignItem,
   SellerCouponItem,
   SellerDashboardResponse,
@@ -59,6 +60,18 @@ export const sellerApi = {
     city: string;
     state: string;
     pincode: string;
+    storeName?: string;
+    businessName?: string;
+    businessEmail?: string;
+    businessPhone?: string;
+    businessType?: string;
+    businessAddress?: {
+      line1?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+      country?: string;
+    };
     profileImage?: string;
     acceptTerms: boolean;
   }) =>
@@ -77,7 +90,18 @@ export const sellerApi = {
     city: string;
     state: string;
     pincode: string;
+    storeName?: string;
     businessName?: string;
+    businessEmail?: string;
+    businessPhone?: string;
+    businessType?: string;
+    businessAddress?: {
+      line1?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+      country?: string;
+    };
     profileImage?: string;
     acceptTerms: boolean;
   }) =>
@@ -85,10 +109,34 @@ export const sellerApi = {
       ApiEnvelope<{
         user: User;
         seller: SellerProfile;
+        accessToken?: string;
         emailVerificationRequired: boolean;
         devEmailOtp?: string;
       }>
     >('/seller/onboard', payload),
+
+  applyAsSeller: (payload: FormData) =>
+    apiClient.post<
+      ApiEnvelope<{
+        user: User;
+        seller: SellerProfile;
+        application: SellerApplicationItem;
+        accessToken: string;
+      }>
+    >('/seller/apply', payload, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+
+  getMySellerApplication: () =>
+    apiClient.get<
+      ApiEnvelope<{
+        sellerStatus: User['sellerStatus'];
+        activeRole: User['activeRole'];
+        roles: User['roles'];
+        seller: SellerProfile | null;
+        application: SellerApplicationItem | null;
+      }>
+    >('/seller/applications/me'),
 
   loginSeller: (payload: {
     identifier: string;
@@ -101,6 +149,12 @@ export const sellerApi = {
         requires2fa?: boolean;
         user: User;
         seller: SellerProfile;
+        sellerApproval?: {
+          approvalStatus: string;
+          verificationStatus?: string;
+          isApproved: boolean;
+          rejectionReason?: string;
+        };
         accessToken: string;
         sessionId: string;
       }>
@@ -908,6 +962,9 @@ export const sellerApi = {
   reportReview: (reviewId: string, reason: string) =>
     apiClient.post<ApiEnvelope<{ reported: boolean }>>(`/reviews/${reviewId}/report`, { reason }),
 
+  resubmitApplication: (payload: Record<string, unknown>) =>
+    apiClient.post<ApiEnvelope<{ user: User; seller: SellerProfile }>>('/seller/resubmit', payload),
+
   // Admin Moderation, Sellers, Categories, Config, Finance & Monitoring
   getAdminListings: (status = 'PENDING_APPROVAL') =>
     apiClient.get<ApiEnvelope<{ items: ListingItem[] }>>('/admin/listings', { params: { status } }),
@@ -915,13 +972,47 @@ export const sellerApi = {
   moderateListing: (id: string, payload: { decision: 'APPROVE' | 'REJECT'; rejectionReason?: string }) =>
     apiClient.patch<ApiEnvelope<{ listing: ListingItem }>>(`/admin/listings/${id}/moderate`, payload),
 
-  getAdminSellers: () =>
-    apiClient.get<ApiEnvelope<{ sellers: Array<Record<string, unknown>> }>>('/admin/sellers'),
+  getAdminSellers: (params?: { status?: string; q?: string }) =>
+    apiClient.get<ApiEnvelope<{ sellers: Array<Record<string, unknown>> }>>('/admin/sellers', {
+      params,
+    }),
+
+  getAdminSellerById: (id: string) =>
+    apiClient.get<ApiEnvelope<{ seller: Record<string, unknown> }>>(`/admin/sellers/${id}`),
+
+  approveAdminSeller: (
+    id: string,
+    payload?: {
+      isVerifiedSeller?: boolean;
+      businessVerified?: boolean;
+      reason?: string;
+      checklist?: {
+        identityMatched?: boolean;
+        addressMatched?: boolean;
+        businessDocMatched?: boolean;
+        notes?: string;
+      };
+    }
+  ) => apiClient.patch<ApiEnvelope<Record<string, unknown>>>(`/admin/sellers/${id}/approve`, payload || {}),
+
+  rejectAdminSeller: (id: string, payload: { reason: string; resubmissionAllowed?: boolean }) =>
+    apiClient.patch<ApiEnvelope<Record<string, unknown>>>(`/admin/sellers/${id}/reject`, payload),
+
+  reactivateAdminSeller: (id: string, payload?: { reason?: string }) =>
+    apiClient.patch<ApiEnvelope<Record<string, unknown>>>(`/admin/sellers/${id}/reactivate`, payload || {}),
 
   verifyAdminSeller: (
     userId: string,
     payload: {
-      kycDecision: 'verify' | 'reject';
+      kycDecision:
+        | 'verify'
+        | 'reject'
+        | 'PENDING'
+        | 'UNDER_REVIEW'
+        | 'DOCUMENTS_REQUIRED'
+        | 'APPROVED'
+        | 'REJECTED'
+        | 'SUSPENDED';
       isVerifiedSeller?: boolean;
       businessVerified?: boolean;
       reason?: string;

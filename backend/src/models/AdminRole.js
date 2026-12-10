@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Admin Permission Keys Constants
+// @layer   Model / Constants
+// @access  Internal (RBAC Catalog)
+// Ye constants AdminRole model ke 'permission keys catalog' operation se related hai — platform ke saare granular admin permissions define karta hai.
 export const ADMIN_PERMISSIONS = Object.freeze({
   MANAGE_USERS: 'MANAGE_USERS',
   MODERATE_LISTINGS: 'MODERATE_LISTINGS',
@@ -17,6 +21,10 @@ export const ADMIN_PERMISSIONS = Object.freeze({
   READ_ONLY: 'READ_ONLY',
 });
 
+// @desc    Predefined Admin Role Permission Presets
+// @layer   Model / Constants
+// @access  Internal (RBAC Presets)
+// Ye constants AdminRole model ke 'role presets mapping' operation se related hai — standard admin role templates ko default permissions list se map karta hai.
 export const ADMIN_ROLE_PRESETS = Object.freeze({
   Admin: Object.values(ADMIN_PERMISSIONS).filter((p) => p !== 'READ_ONLY'),
   'Product Moderator': ['MODERATE_LISTINGS', 'MANAGE_CATEGORIES', 'MANAGE_FEATURED_ADS', 'MANAGE_REPORTS'],
@@ -28,6 +36,10 @@ export const ADMIN_ROLE_PRESETS = Object.freeze({
   'Read-only Analyst': ['READ_ONLY', 'VIEW_ANALYTICS'],
 });
 
+// @desc    Admin Role & Permission Assignment Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema AdminRole model ke 'role metadata & permissions storage' operation se related hai — custom admin roles aur unke allowed permissions store karta hai.
 const adminRoleSchema = new mongoose.Schema(
   {
     userId: {

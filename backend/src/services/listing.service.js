@@ -12,12 +12,12 @@ import { ListingVersion } from '../models/ListingVersion.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
 import { SellerCampaign } from '../models/SellerCampaign.js';
 import { SellerStore } from '../models/SellerStore.js';
+import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { JOB_TYPES } from '../models/ScheduledJob.js';
 import { ApiError } from '../utils/ApiError.js';
 import { env } from '../config/env.js';
 import { ensureDefaultCatalog } from '../config/seedDefaults.js';
-import { ensureSellerProfileForUser } from './seller.service.js';
 import { createNotification } from './notification.service.js';
 import { recordAuditLog } from './audit.service.js';
 import { cancelEntityJobs, enqueueScheduledJob } from './jobQueue.service.js';
@@ -35,10 +35,18 @@ import { buildExportSpreadsheet, parseUploadedSpreadsheet } from '../utils/sprea
 
 const LISTING_DURATION_DAYS = 30;
 
+// @desc    Return UTC YYYY-MM-DD key string for per-listing daily stat buckets
+// @layer   Service Helper
+// @access  Internal
+// Ye helper dailyStats timeline record karne ke liye aaj ki UTC date key format karta hai.
 function todayKey() {
   return new Date().toISOString().slice(0, 10);
 }
 
+// @desc    Normalize uploaded listing gallery images array ensuring one cover image and clean ordering
+// @layer   Service Helper
+// @access  Internal
+// Ye helper gallery photos ko clean order mein index karke cover image flag normalize karta hai.
 function normalizeImages(images = []) {
   if (!images.length) return [];
   const hasCover = images.some((img) => img.isCover);
@@ -50,6 +58,10 @@ function normalizeImages(images = []) {
   }));
 }
 
+// @desc    Compute short SHA-256 fingerprint of (sellerId + title + category + city) to flag duplicate ads
+// @layer   Service Helper
+// @access  Internal
+// Ye helper duplicate listing detector ke liye seller/title/category/city signature hash banata hai.
 function computeDuplicateHash({ sellerId, title = '', category = '', city = '' }) {
   const norm = `${sellerId}:${title.trim().toLowerCase().replace(/\s+/g, ' ')}:${category
     .trim()
@@ -57,6 +69,10 @@ function computeDuplicateHash({ sellerId, title = '', category = '', city = '' }
   return crypto.createHash('sha256').update(norm).digest('hex').slice(0, 20);
 }
 
+// @desc    Scan listing title, description & tags against admin-configured prohibited keywords list
+// @layer   Service Moderation Helper
+// @access  Internal
+// Ye helper GLOBAL PlatformConfig ke prohibitedKeywords se product text scan karke blocked terms nikalta hai.
 async function checkProhibitedKeywords({ title = '', description = '', tags = [] }) {
   const config = await PlatformConfig.findOne({ key: 'GLOBAL' });
   const keywords = config?.prohibitedKeywords || [];
@@ -65,6 +81,10 @@ async function checkProhibitedKeywords({ title = '', description = '', tags = []
   return matched;
 }
 
+// @desc    Score listing completeness (0-100) across 10 checks and generate actionable SEO improvement tips
+// @layer   Service Helper
+// @access  Internal / Controller
+// Ye function listing service ke 'computeListingQuality' operation se related hai — photos, specs, title aur tags check karke qualityScore aur seoSuggestions calculate karta hai.
 export function computeListingQuality(listing) {
   const suggestions = [];
   let filled = 0;
@@ -115,6 +135,10 @@ export function computeListingQuality(listing) {
   };
 }
 
+// @desc    Save an immutable ListingVersion edit snapshot before mutating a product listing
+// @layer   Service Helper
+// @access  Internal
+// Ye helper har edit se pehle current listing state ka versioned rollback snapshot save karta hai.
 async function createVersionSnapshot(listing, actorId, summary = 'Snapshot saved') {
   const latest = await ListingVersion.findOne({ listingId: listing._id })
     .sort({ versionNumber: -1 })
@@ -154,6 +178,10 @@ async function createVersionSnapshot(listing, actorId, summary = 'Snapshot saved
   });
 }
 
+// @desc    Synchronize Listing inventoryStatus with available/reserved stock & fire LOW_INVENTORY seller alert
+// @layer   Service Helper
+// @access  Internal
+// Ye helper stock quantity kam hone par seller ko LOW_INVENTORY alert bhejta hai aur inventoryStatus sync karta hai.
 async function syncInventoryStatusAndAlerts(listing) {
   const qty = Math.max(0, Number(listing.inventoryQuantity ?? 1));
   const reserved = Math.max(0, Number(listing.reservedQuantity ?? 0));
@@ -182,6 +210,10 @@ async function syncInventoryStatusAndAlerts(listing) {
   }
 }
 
+// @desc    Enqueue scheduled publish, 3-day expiry warning & 30-day auto-expiry jobs for a listing
+// @layer   Service Helper
+// @access  Internal
+// Ye helper listing ke scheduled publish aur 30-day expiry lifecycle background jobs schedule karta hai.
 async function scheduleLifecycleJobs(listing) {
   if (listing.scheduledPublishAt && new Date(listing.scheduledPublishAt) > new Date()) {
     await enqueueScheduledJob({
@@ -213,17 +245,31 @@ async function scheduleLifecycleJobs(listing) {
   }
 }
 
+// @desc    Fetch all active marketplace categories sorted by display order
+// @layer   Service
+// @access  Public
+// Ye function listing service ke 'listCategories' operation se related hai — default catalog ensure karke sabhi active product categories deta hai.
 export async function listCategories() {
   await ensureDefaultCatalog();
   return Category.find({ isActive: true }).sort({ sortOrder: 1 });
 }
 
+// @desc    Create approved-seller product listing (DRAFT, SCHEDULED, or PUBLISH), run safety checks & notify watchers
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_LISTINGS Staff)
+// Ye function listing service ke 'createListing' operation se related hai — approved seller check, prohibited words scan, quality score aur version snapshot ke saath listing banata hai.
 export async function createListing(actorUser, payload, sellerTenantId = null) {
   await ensureDefaultCatalog();
   const ownerId = sellerTenantId || actorUser._id;
-  const seller = await ensureSellerProfileForUser(
-    ownerId.toString() === actorUser._id.toString() ? actorUser : { _id: ownerId, name: actorUser.name }
-  );
+  const seller = await Seller.findOne({ userId: ownerId });
+  if (
+    !seller ||
+    seller.isActive === false ||
+    seller.suspensionStatus === 'SUSPENDED' ||
+    seller.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
+  ) {
+    throw new ApiError(403, 'Only approved and active sellers can create listings');
+  }
 
   const prohibitedFlags = await checkProhibitedKeywords(payload);
   if (prohibitedFlags.length > 0 && payload.action !== 'DRAFT') {
@@ -321,6 +367,10 @@ export async function createListing(actorUser, payload, sellerTenantId = null) {
   return listing;
 }
 
+// @desc    Auto-save partial product listing form into DRAFT state without triggering full publish rules
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function listing service ke 'saveAutoDraft' operation se related hai — incomplete ad fields ko background draft mein auto-save karta hai.
 export async function saveAutoDraft(actorUser, sellerTenantId, listingId, payload) {
   const ownerId = sellerTenantId || actorUser._id;
   if (listingId) {
@@ -355,11 +405,15 @@ export async function saveAutoDraft(actorUser, sellerTenantId, listingId, payloa
     return existing;
   }
 
-  const seller = await ensureSellerProfileForUser(
-    ownerId.toString() === actorUser._id.toString()
-      ? actorUser
-      : { _id: ownerId, name: actorUser.name }
-  );
+  const seller = await Seller.findOne({ userId: ownerId });
+  if (
+    !seller ||
+    seller.isActive === false ||
+    seller.suspensionStatus === 'SUSPENDED' ||
+    seller.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
+  ) {
+    throw new ApiError(403, 'Only approved and active sellers can save listing drafts');
+  }
   const quality = computeListingQuality(payload);
   const draft = await Listing.create({
     sellerId: ownerId,
@@ -393,6 +447,10 @@ export async function saveAutoDraft(actorUser, sellerTenantId, listingId, payloa
   return draft;
 }
 
+// @desc    Fetch paginated seller inventory filterable by status/category/branch/search with status counts
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_LISTINGS Staff)
+// Ye function listing service ke 'getSellerListings' operation se related hai — seller ke saare products status tabs ke counts ke saath list karta hai.
 export async function getSellerListings(userId, query = {}) {
   const { status, category, branchName, q, sort = 'newest', page = 1, limit = 24 } = query;
 
@@ -471,6 +529,10 @@ export async function getSellerListings(userId, query = {}) {
   };
 }
 
+// @desc    Search & filter public ACTIVE listings by text, category, city, price, condition & geo radius
+// @layer   Service
+// @access  Public
+// Ye function listing service ke 'getPublicListings' operation se related hai — suspended/unapproved sellers ko exclude karke public ACTIVE products filter aur geo-distance sort karta hai.
 export async function getPublicListings(query = {}, viewer = null) {
   const {
     q,
@@ -619,13 +681,17 @@ export async function getPublicListings(query = {}, viewer = null) {
   };
 }
 
+// @desc    Fetch single product detail, enforce visibility & seller privacy, track unique views & online checkout eligibility
+// @layer   Service
+// @access  Public (Optional Auth)
+// Ye function listing service ke 'getListingById' operation se related hai — listing visibility verify karke privacy-safe seller info, checkoutEligible flag aur unique view analytics track karta hai.
 export async function getListingById(listingId, viewer = null, viewerMeta = {}) {
   const listing = await Listing.findById(listingId)
     .select('+viewerFingerprints')
     .populate('sellerId', 'name profileImage location.city createdAt')
     .populate(
       'sellerProfileId',
-      'displayName businessName about profileImage city state memberSince ratingAverage ratingCount emailVerified phoneVerified kycStatus isVerifiedSeller businessVerified privacySettings phone'
+      'displayName businessName about profileImage city state memberSince ratingAverage ratingCount emailVerified phoneVerified kycStatus isVerifiedSeller businessVerified approvalStatus suspensionStatus isActive privacySettings phone'
     );
 
   if (!listing) {
@@ -697,20 +763,47 @@ export async function getListingById(listingId, viewer = null, viewerMeta = {}) 
   const obj = listing.toObject();
   delete obj.viewerFingerprints;
 
-  // Enforce seller privacy controls — never expose phone unless seller enabled showPhoneToBuyers
+  // Enforce seller privacy controls — never expose phone unless seller enabled showPhoneToBuyers,
+  // and mask street area when showCityOnly is enabled
   if (!isOwner && !isPrivileged && obj.sellerProfileId) {
     const showPhone = Boolean(obj.sellerProfileId.privacySettings?.showPhoneToBuyers);
     if (!showPhone) {
       delete obj.sellerProfileId.phone;
     }
+    if (obj.sellerProfileId.privacySettings?.showCityOnly && obj.location) {
+      obj.location = {
+        ...obj.location,
+        area: '',
+        pincode: obj.location.pincode ? `${String(obj.location.pincode).slice(0, 3)}***` : '',
+      };
+    }
   }
+
+  const storeDoc = await SellerStore.findOne({ userId: sellerIdStr, isActive: true }).select(
+    'username storeName publicContactPreferences'
+  );
+
+  const sellerApproved = Boolean(
+    obj.sellerProfileId &&
+      obj.sellerProfileId.approvalStatus === SELLER_APPROVAL_STATUSES.APPROVED &&
+      obj.sellerProfileId.isActive !== false &&
+      obj.sellerProfileId.suspensionStatus !== 'SUSPENDED'
+  );
+
+  const allowOffers =
+    Boolean(obj.negotiable || obj.priceType === 'Negotiable') &&
+    storeDoc?.publicContactPreferences?.allowOffers !== false;
+  const allowDirectContact = storeDoc?.publicContactPreferences?.allowDirectMessages !== false;
+  const checkoutEligible =
+    Boolean(obj.checkoutEnabled) &&
+    obj.status === LISTING_STATUSES.ACTIVE &&
+    (obj.inventoryQuantity ?? 1) > 0 &&
+    obj.inventoryStatus !== INVENTORY_STATUSES.SOLD &&
+    !isOwner &&
+    sellerApproved;
 
   const isFavourited = Boolean(
     viewer && (listing.favouritedBy || []).some((id) => id.toString() === viewer._id.toString())
-  );
-
-  const storeDoc = await SellerStore.findOne({ userId: sellerIdStr, isActive: true }).select(
-    'username storeName'
   );
 
   if (viewer?._id && !isOwner) {
@@ -721,11 +814,19 @@ export async function getListingById(listingId, viewer = null, viewerMeta = {}) 
     listing: obj,
     isOwner,
     isFavourited,
+    allowOffers,
+    allowDirectContact,
+    checkoutEligible,
+    sellerApproved,
     sellerStoreUsername: storeDoc?.username || null,
     sellerStoreName: storeDoc?.storeName || null,
   };
 }
 
+// @desc    Verify caller tenant owns the target listing before allowing edits or deletions
+// @layer   Service Security Helper
+// @access  Internal
+// Ye security helper ensure karta hai ki seller sirf apni khud ki listings hi edit/delete kar sake.
 async function assertListingOwner(listingId, userId) {
   const listing = await Listing.findById(listingId);
   if (!listing) {
@@ -737,6 +838,10 @@ async function assertListingOwner(listingId, userId) {
   return listing;
 }
 
+// @desc    Update listing fields, save rollback snapshot, detect price drops & alert saved-search/wishlist watchers
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'updateListing' operation se related hai — ownership check karke version snapshot, price drop alerts aur quality score update karta hai.
 export async function updateListing(listingId, sellerTenantId, payload, actorUserId = null) {
   const listing = await assertListingOwner(listingId, sellerTenantId);
 
@@ -860,6 +965,10 @@ export async function updateListing(listingId, sellerTenantId, payload, actorUse
   return listing;
 }
 
+// @desc    Delete seller listing permanently along with version history and scheduled lifecycle jobs
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'deleteListing' operation se related hai — listing ke saath uske scheduled jobs aur versions clean remove karta hai.
 export async function deleteListing(listingId, sellerTenantId) {
   const listing = await assertListingOwner(listingId, sellerTenantId);
   await cancelEntityJobs(listing._id);
@@ -868,6 +977,10 @@ export async function deleteListing(listingId, sellerTenantId) {
   return { deleted: true, id: listingId };
 }
 
+// @desc    Execute seller status actions (PAUSE, RESUME, RENEW +30d, SUBMIT for review, or DRAFT)
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'updateListingStatus' operation se related hai — ad pause/resume/renew/submit lifecycle transitions aur renewal notifications handle karta hai.
 export async function updateListingStatus(listingId, sellerTenantId, action) {
   const listing = await assertListingOwner(listingId, sellerTenantId);
   const now = new Date();
@@ -935,6 +1048,10 @@ export async function updateListingStatus(listingId, sellerTenantId, action) {
   return listing;
 }
 
+// @desc    Mark seller listing SOLD, zero remaining stock, clear active promotions & record sales stat
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'markListingAsSold' operation se related hai — listing ko SOLD mark karke promotion/expiry jobs cancel karta hai.
 export async function markListingAsSold(listingId, sellerTenantId) {
   const listing = await assertListingOwner(listingId, sellerTenantId);
   listing.status = LISTING_STATUSES.SOLD;
@@ -958,6 +1075,10 @@ export async function markListingAsSold(listingId, sellerTenantId) {
   return listing;
 }
 
+// @desc    Clone an existing seller listing into a fresh editable DRAFT copy
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'duplicateListing' operation se related hai — purane ad ke details copy karke naya DRAFT listing banata hai.
 export async function duplicateListing(listingId, sellerTenantId) {
   const source = await assertListingOwner(listingId, sellerTenantId);
   const quality = computeListingQuality(source);
@@ -997,6 +1118,10 @@ export async function duplicateListing(listingId, sellerTenantId) {
   return copy;
 }
 
+// @desc    Add or remove a listing from a buyer's wishlist and keep favouritesCount synchronized
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function listing service ke 'toggleFavouriteListing' operation se related hai — buyer wishlist mein listing toggle karke count aur analytics update karta hai.
 export async function toggleFavouriteListing(listingId, userId) {
   const listing = await Listing.findById(listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
@@ -1021,6 +1146,10 @@ export async function toggleFavouriteListing(listingId, userId) {
   };
 }
 
+// @desc    Record listing impression, share, contact click, or QR scan telemetry across Listing & campaigns
+// @layer   Service
+// @access  Public
+// Ye function listing service ke 'trackListingMetric' operation se related hai — share/impression/QR scan events ko listing aur SellerCampaign stats mein increment karta hai.
 export async function trackListingMetric(listingId, { type, campaignId }) {
   const listing = await Listing.findById(listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
@@ -1060,6 +1189,10 @@ export async function trackListingMetric(listingId, { type, campaignId }) {
   return { tracked: true };
 }
 
+// @desc    Retrieve up to 25 previous edit version snapshots of a seller listing
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'getListingVersions' operation se related hai — rollback history dikhane ke liye listing versions fetch karta hai.
 export async function getListingVersions(listingId, sellerTenantId) {
   await assertListingOwner(listingId, sellerTenantId);
   return ListingVersion.find({ listingId, sellerId: sellerTenantId })
@@ -1068,6 +1201,10 @@ export async function getListingVersions(listingId, sellerTenantId) {
     .populate('changedBy', 'name');
 }
 
+// @desc    Roll back a seller listing to a historical ListingVersion snapshot after auto-saving current state
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'restoreListingVersion' operation se related hai — selected version snapshot se ad ko restore karta hai.
 export async function restoreListingVersion(listingId, versionId, sellerTenantId, actorUserId) {
   const listing = await assertListingOwner(listingId, sellerTenantId);
   const version = await ListingVersion.findOne({
@@ -1122,6 +1259,10 @@ export async function restoreListingVersion(listingId, versionId, sellerTenantId
   return listing;
 }
 
+// @desc    Group seller listings sharing identical duplicateHash so sellers can clean duplicate ads
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function listing service ke 'detectDuplicateListings' operation se related hai — matching title/category/city wale duplicate listings aggregate karta hai.
 export async function detectDuplicateListings(sellerTenantId) {
   const dupGroups = await Listing.aggregate([
     {
@@ -1150,10 +1291,18 @@ export async function detectDuplicateListings(sellerTenantId) {
   return dupGroups;
 }
 
+// @desc    Fetch reusable listing templates saved under the seller tenant
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function listing service ke 'listTemplates' operation se related hai — fast listing creation ke liye seller ke templates fetch karta hai.
 export async function listTemplates(sellerTenantId) {
   return ListingTemplate.find({ sellerId: sellerTenantId }).sort({ createdAt: -1 });
 }
 
+// @desc    Persist a new reusable listing template for repeatable catalog uploads
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function listing service ke 'createTemplate' operation se related hai — naya listing template DB mein save karta hai.
 export async function createTemplate(sellerTenantId, payload) {
   return ListingTemplate.create({
     sellerId: sellerTenantId,
@@ -1161,6 +1310,10 @@ export async function createTemplate(sellerTenantId, payload) {
   });
 }
 
+// @desc    Delete a reusable seller listing template by ID
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'deleteTemplate' operation se related hai — seller ka chosen template remove karta hai.
 export async function deleteTemplate(sellerTenantId, templateId) {
   const removed = await ListingTemplate.findOneAndDelete({
     _id: templateId,
@@ -1170,6 +1323,10 @@ export async function deleteTemplate(sellerTenantId, templateId) {
   return { deleted: true };
 }
 
+// @desc    Execute batch listing updates (STATUS, CATEGORY, PRICE_UPDATE, INVENTORY, IMAGES, or DELETE)
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function listing service ke 'bulkUpdateSellerListings' operation se related hai — ek saath selected listings par bulk price/status/inventory edits ya delete chalata hai.
 export async function bulkUpdateSellerListings(actorUser, sellerTenantId, payload) {
   const { listingIds, operation } = payload;
   const listings = await Listing.find({
@@ -1241,6 +1398,10 @@ export async function bulkUpdateSellerListings(actorUser, sellerTenantId, payloa
   return { operation, affectedCount: updatedCount };
 }
 
+// @desc    Parse uploaded CSV/XLSX spreadsheet or JSON rows (max 200) and batch-create listings
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function listing service ke 'bulkImportListings' operation se related hai — spreadsheet rows validate karke 200 tak listings import aur row-level errors report karta hai.
 export async function bulkImportListings(actorUser, sellerTenantId, file, jsonListings = null, defaultAction = 'DRAFT') {
   let rawRows = [];
   if (file) {
@@ -1326,6 +1487,10 @@ export async function bulkImportListings(actorUser, sellerTenantId, file, jsonLi
   };
 }
 
+// @desc    Export up to 500 filtered seller listings to downloadable CSV or Excel workbook
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function listing service ke 'exportSellerListings' operation se related hai — seller catalog aur quality metrics spreadsheet mein export karta hai.
 export async function exportSellerListings(sellerTenantId, query = {}) {
   const format = query.format === 'xlsx' ? 'xlsx' : 'csv';
   const { items } = await getSellerListings(sellerTenantId, {
@@ -1378,6 +1543,10 @@ export async function exportSellerListings(sellerTenantId, query = {}) {
   });
 }
 
+// @desc    List marketplace listings filtered by moderation status for Admin review desk
+// @layer   Service
+// @access  Private (Admin: MODERATE_LISTINGS / READ_ONLY)
+// Ye function listing service ke 'listListingsForAdmin' operation se related hai — admin moderation queue mein pending/blocked/all ads list karta hai.
 export async function listListingsForAdmin(query = {}) {
   const filter = {};
   if (query.status && query.status !== 'ALL') {
@@ -1390,6 +1559,10 @@ export async function listListingsForAdmin(query = {}) {
   return items;
 }
 
+// @desc    Admin APPROVE, REJECT, or BLOCK decision on a listing with audit logging, saved-search triggers & seller alert
+// @layer   Service
+// @access  Private (Admin: MODERATE_LISTINGS)
+// Ye function listing service ke 'moderateListing' operation se related hai — listing approve/reject/block karke saved-search watchers aur seller ko notify karta hai.
 export async function moderateListing(actor, listingId, { decision, rejectionReason = '' }) {
   const listing = await Listing.findById(listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
@@ -1398,8 +1571,11 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
     return listing;
   }
 
-  if (decision === 'REJECT' && !rejectionReason.trim()) {
-    throw new ApiError(400, 'Please provide a rejection reason for the seller');
+  if ((decision === 'REJECT' || decision === 'BLOCK') && !rejectionReason.trim()) {
+    throw new ApiError(
+      400,
+      `Please provide a ${decision === 'BLOCK' ? 'blocking' : 'rejection'} reason for the seller`
+    );
   }
 
   const now = new Date();
@@ -1413,6 +1589,9 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
     if (!listing.expiresAt) {
       listing.expiresAt = new Date(now.getTime() + LISTING_DURATION_DAYS * 24 * 60 * 60 * 1000);
     }
+  } else if (decision === 'BLOCK') {
+    listing.status = LISTING_STATUSES.BLOCKED;
+    listing.rejectionReason = rejectionReason.trim();
   } else {
     listing.status = LISTING_STATUSES.REJECTED;
     listing.rejectionReason = rejectionReason.trim();
@@ -1428,10 +1607,15 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
   await recordAuditLog({
     actorId: actor._id,
     actorRole: actor.role,
-    action: decision === 'APPROVE' ? 'APPROVE_LISTING' : 'REJECT_LISTING',
+    action:
+      decision === 'APPROVE'
+        ? 'APPROVE_LISTING'
+        : decision === 'BLOCK'
+          ? 'BLOCK_LISTING'
+          : 'REJECT_LISTING',
     entityType: 'Listing',
     entityId: listing._id,
-    metadata: { title: listing.title, rejectionReason: listing.rejectionReason },
+    metadata: { title: listing.title, decision, rejectionReason: listing.rejectionReason },
   });
 
   await createNotification({
@@ -1440,11 +1624,16 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
       decision === 'APPROVE'
         ? NOTIFICATION_TYPES.LISTING_APPROVED
         : NOTIFICATION_TYPES.LISTING_REJECTED,
-    title: decision === 'APPROVE' ? 'Listing approved!' : 'Listing needs attention',
+    title:
+      decision === 'APPROVE'
+        ? 'Listing approved!'
+        : decision === 'BLOCK'
+          ? 'Listing blocked by moderation'
+          : 'Listing needs attention',
     body:
       decision === 'APPROVE'
         ? `"${listing.title}" is approved and live for buyers on SWAYYSL.`
-        : `"${listing.title}" was rejected: ${listing.rejectionReason}`,
+        : `"${listing.title}" was ${decision === 'BLOCK' ? 'blocked' : 'rejected'}: ${listing.rejectionReason}`,
     link: '/seller/listings',
     metadata: { listingId: listing._id },
   });
@@ -1452,6 +1641,10 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
   return listing;
 }
 
+// @desc    Increment per-listing & daily enquiriesCount whenever a buyer initiates or messages on an ad
+// @layer   Service
+// @access  Internal
+// Ye function listing service ke 'incrementListingEnquiryStat' operation se related hai — enquiry counter aur SellerAnalytics daily stats increment karta hai.
 export async function incrementListingEnquiryStat(listingId) {
   const listing = await Listing.findById(listingId);
   if (!listing) return;

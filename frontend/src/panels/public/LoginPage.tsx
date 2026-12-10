@@ -5,6 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { LogIn } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { hasUserRole } from '../../types/auth.types';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
@@ -33,12 +34,16 @@ export function LoginPage() {
     setServerError('');
     try {
       const user = await login(values);
-      if (user.role === 'SUPER_ADMIN') {
+      if (hasUserRole(user, 'SUPER_ADMIN')) {
         navigate(fromPath?.startsWith('/admin') ? '/admin' : '/super-admin', { replace: true });
-      } else if (user.role === 'ADMIN') {
+      } else if (hasUserRole(user, 'ADMIN')) {
         navigate('/admin', { replace: true });
-      } else {
+      } else if (hasUserRole(user, 'BUYER')) {
         navigate('/buyer', { replace: true });
+      } else if (hasUserRole(user, 'SELLER')) {
+        navigate('/seller', { replace: true });
+      } else {
+        navigate('/', { replace: true });
       }
     } catch (err: unknown) {
       const message =

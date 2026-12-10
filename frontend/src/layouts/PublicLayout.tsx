@@ -43,7 +43,7 @@ export function PublicLayout() {
           <Search className="h-4 w-4" />
           <span>Alerts</span>
         </Link>
-        <Link to="/seller/post-ad" className="flex flex-col items-center justify-center">
+        <Link to="/seller" aria-label="Open Seller Hub" className="flex flex-col items-center justify-center">
           <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-600 text-white shadow-md">
             <Plus className="h-5 w-5" />
           </span>

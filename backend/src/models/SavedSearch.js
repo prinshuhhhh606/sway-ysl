@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Buyer Saved Search & Instant Alert Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SavedSearch model ke 'saved filter & match alert storage' operation se related hai — buyer ki search criteria, location radius aur notification frequency store karta hai.
 const savedSearchSchema = new mongoose.Schema(
   {
     userId: {

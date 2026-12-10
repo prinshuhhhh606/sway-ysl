@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Review Abuse Report Sub-Schema
+// @layer   Model / Sub-Schema
+// @access  Database Layer (MongoDB)
+// Ye sub-schema SellerReview model ke 'review moderation report' operation se related hai — flagged review ke against report reason aur reporter track karta hai.
 const reviewReportSchema = new mongoose.Schema(
   {
     reporterId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
@@ -9,6 +13,10 @@ const reviewReportSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// @desc    Detailed Storefront Review & Reply Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerReview model ke 'verified buyer feedback & seller response' operation se related hai — verified order reviews, seller reply aur moderation status store karta hai.
 const sellerReviewSchema = new mongoose.Schema(
   {
     sellerId: {

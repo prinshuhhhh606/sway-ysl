@@ -1,8 +1,44 @@
 import { useEffect, useState } from 'react';
-import { Activity, Database, Lock, ShieldCheck, UserPlus, Users } from 'lucide-react';
+import { z } from 'zod';
+import {
+  Activity,
+  CheckCircle2,
+  Database,
+  Eye,
+  EyeOff,
+  Lock,
+  ShieldCheck,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import { superAdminApi, type PlatformOverview } from '../../api/superAdmin.api';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
 import type { AdminAccount, AdminPermission, AuditLogItem } from '../../types/auth.types';
+
+const createAdminFormSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Full name must be at least 2 characters.')
+    .max(80, 'Full name must be at most 80 characters.'),
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address (e.g. staff@swayysl.in).'),
+  roleTitle: z
+    .string()
+    .trim()
+    .min(2, 'Role title must be at least 2 characters.')
+    .max(60, 'Role title must be at most 60 characters.'),
+  password: z
+    .string()
+    .min(6, 'Password must be at least 6 characters.')
+    .max(100, 'Password must be at most 100 characters.')
+    .regex(/[A-Z]/, 'Password must include at least 1 uppercase letter (A-Z).')
+    .regex(/[a-z]/, 'Password must include at least 1 lowercase letter (a-z).')
+    .regex(/[0-9]/, 'Password must include at least 1 number (0-9).'),
+  permissions: z.array(z.string()).min(1, 'Select at least one admin permission.'),
+});
 
 const ALL_PERMISSIONS: AdminPermission[] = [
   'MANAGE_USERS',
@@ -42,12 +78,21 @@ export function SuperAdminDashboardPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [roleTitle, setRoleTitle] = useState('Admin');
   const [selectedPerms, setSelectedPerms] = useState<AdminPermission[]>([
     'MODERATE_LISTINGS',
     'MANAGE_REPORTS',
   ]);
+  const [formError, setFormError] = useState('');
   const [creating, setCreating] = useState(false);
+
+  const passwordChecks = [
+    { label: '6+ characters', met: password.length >= 6 },
+    { label: '1 uppercase (A-Z)', met: /[A-Z]/.test(password) },
+    { label: '1 lowercase (a-z)', met: /[a-z]/.test(password) },
+    { label: '1 number (0-9)', met: /[0-9]/.test(password) },
+  ];
 
   async function loadAll() {
     setLoading(true);
@@ -76,12 +121,14 @@ export function SuperAdminDashboardPage() {
   }, [logActionFilter]);
 
   const togglePerm = (perm: AdminPermission) => {
+    setFormError('');
     setSelectedPerms((prev) =>
       prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
     );
   };
 
   const applyPreset = (title: string) => {
+    setFormError('');
     setRoleTitle(title);
     const preset = security.rolePresets[title];
     if (preset) setSelectedPerms(preset);
@@ -90,25 +137,59 @@ export function SuperAdminDashboardPage() {
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setFormError('');
     setSuccess('');
+
+    const normalizedRoleTitle = roleTitle.trim() || 'Admin';
+    const parsed = createAdminFormSchema.safeParse({
+      name,
+      email,
+      roleTitle: normalizedRoleTitle,
+      password,
+      permissions: selectedPerms,
+    });
+
+    if (!parsed.success) {
+      const uniqueMessages = Array.from(
+        new Set(parsed.error.issues.map((issue) => issue.message))
+      );
+      setFormError(uniqueMessages.join(' '));
+      return;
+    }
+
     setCreating(true);
     try {
       await superAdminApi.createAdmin({
-        name,
-        email,
-        password,
-        roleTitle,
+        name: parsed.data.name,
+        email: parsed.data.email.toLowerCase(),
+        password: parsed.data.password,
+        roleTitle: parsed.data.roleTitle,
         permissions: selectedPerms,
       });
       setName('');
       setEmail('');
       setPassword('');
-      setSuccess(`${roleTitle} account created and permissions assigned.`);
+      setSuccess(`${parsed.data.roleTitle} account created and permissions assigned.`);
       await loadAll();
     } catch (err: unknown) {
+      const responseData = (
+        err as {
+          response?: {
+            data?: {
+              message?: string;
+              errors?: Array<{ field?: string; message?: string }>;
+            };
+          };
+        }
+      )?.response?.data;
+      const detailedErrors = responseData?.errors
+        ?.map((item) => item.message)
+        .filter(Boolean);
       const msg =
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        'Could not create admin account.';
+        (detailedErrors && detailedErrors.length > 0
+          ? Array.from(new Set(detailedErrors)).join(' ')
+          : responseData?.message) || 'Could not create admin account.';
+      setFormError(msg);
       setError(msg);
     } finally {
       setCreating(false);
@@ -221,14 +302,25 @@ export function SuperAdminDashboardPage() {
               <h2 className="font-serif-display text-lg font-bold">Provision Enterprise Admin Staff</h2>
             </div>
 
-            <form onSubmit={handleCreateAdmin} className="mt-4 space-y-3">
+            <form noValidate onSubmit={handleCreateAdmin} className="mt-4 space-y-3">
+              {formError && (
+                <div className="rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-3 text-xs font-medium text-[var(--color-danger-text)]">
+                  {formError}
+                </div>
+              )}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <input
                   type="text"
                   required
+                  minLength={2}
+                  maxLength={80}
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Full Name"
+                  onChange={(e) => {
+                    setFormError('');
+                    setName(e.target.value);
+                  }}
+                  placeholder="Full Name (min 2 chars)"
                   className="market-input rounded-xl px-3.5 py-2 text-sm"
                 />
                 <select
@@ -251,18 +343,52 @@ export function SuperAdminDashboardPage() {
                 type="email"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setFormError('');
+                  setEmail(e.target.value);
+                }}
                 placeholder="staff@swayysl.in"
                 className="market-input w-full rounded-xl px-3.5 py-2 text-sm"
               />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Strong Password (Aa1...)"
-                className="market-input w-full rounded-xl px-3.5 py-2 text-sm"
-              />
+              <div>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => {
+                      setFormError('');
+                      setPassword(e.target.value);
+                    }}
+                    placeholder="Strong Password (e.g. Admin@123)"
+                    className="market-input w-full rounded-xl py-2 pl-3.5 pr-10 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {passwordChecks.map((rule) => (
+                    <span
+                      key={rule.label}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                        rule.met
+                          ? 'border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-text)]'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface-input)] text-[var(--color-text-muted)]'
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      {rule.label}
+                    </span>
+                  ))}
+                </div>
+              </div>
 
               <div>
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">

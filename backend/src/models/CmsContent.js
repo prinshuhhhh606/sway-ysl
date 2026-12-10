@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    CMS Dynamic Page Content Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema CmsContent model ke 'static/CMS pages storage' operation se related hai — banners, FAQs, policies aur editable site sections store karta hai.
 const cmsContentSchema = new mongoose.Schema(
   {
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },

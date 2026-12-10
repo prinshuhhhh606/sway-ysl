@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Clock, Heart, MapPin, Package, Search } from 'lucide-react';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { sellerApi } from '../../api/seller.api';
+import { useWishlist } from '../../context/WishlistContext';
 import { usePageMeta } from '../../utils/usePageMeta';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { ListingGridSkeleton } from '../../components/common/SkeletonLoader';
@@ -22,6 +23,7 @@ export function CustomerRecentlyViewedPage() {
   });
 
   const { pushToast } = useCustomerToast();
+  const { refreshWishlist } = useWishlist();
   const [recentlyViewed, setRecentlyViewed] = useState<Array<{ listingId: ListingItem; viewedAt: string }>>([]);
   const [searchHistory, setSearchHistory] = useState<
     Array<{ query: string; category: string; city: string; searchedAt: string }>
@@ -50,6 +52,7 @@ export function CustomerRecentlyViewedPage() {
   const handleSaveItem = async (listingId: string) => {
     try {
       const res = await sellerApi.toggleFavourite(listingId);
+      void refreshWishlist();
       pushToast(res.data.data.favourited ? 'Saved to your wishlist.' : 'Removed from wishlist.');
     } catch (err) {
       pushToast(extractApiError(err, 'Could not update wishlist.'), 'error');

@@ -3,11 +3,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { SupportTicket } from '../models/SupportTicket.js';
 import { SupportMessage } from '../models/SupportMessage.js';
-import { authenticate } from '../middleware/auth.middleware.js';
+import { authenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
+import { authorizeRoles } from '../middleware/role.middleware.js';
 import {
   requireStaffPermission,
   resolveSellerTenant,
 } from '../middleware/sellerTenant.middleware.js';
+import { USER_ROLES } from '../models/User.js';
 import { validate } from '../middleware/validate.middleware.js';
 import {
   persistValidatedUpload,
@@ -19,8 +21,16 @@ import { ApiError } from '../utils/ApiError.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
 
 const router = Router();
-router.use(authenticate, resolveSellerTenant);
+// @desc    Require authenticated active SELLER account and resolve seller tenant for support tickets
+// @layer   Router Middleware
+// @access  Private (Seller Tenant)
+// Ye middleware support module ke sabhi endpoints par active SELLER role aur tenant ID verify karta hai.
+router.use(authenticate, requireActiveAccount, authorizeRoles(USER_ROLES.SELLER), resolveSellerTenant);
 
+// @desc    Validation schema for opening a seller support, bug report, or dispute ticket
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema support ticket create karne ke liye type, subject, description, priority aur attachments validate karta hai.
 const createTicketSchema = z.object({
   body: z.object({
     type: z.enum(['SUPPORT', 'BUG_REPORT', 'DISPUTE']).optional().default('SUPPORT'),
@@ -34,6 +44,10 @@ const createTicketSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for posting a reply message onto an existing support ticket
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema support ticket reply ka message body aur attachments validate karta hai.
 const replyTicketSchema = z.object({
   body: z.object({
     body: z.string().trim().min(2, 'Reply cannot be empty').max(3000),
@@ -41,6 +55,10 @@ const replyTicketSchema = z.object({
   }),
 });
 
+// @desc    Upload a PDF or image evidence attachment for seller support tickets
+// @route   POST /api/support/upload-attachment
+// @access  Private (Seller Tenant)
+// Ye route support module ke 'uploadAttachment' operation se related hai — support ticket attachment file validate karke save karta hai.
 router.post(
   '/upload-attachment',
   uploadDocumentMiddleware,
@@ -51,6 +69,10 @@ router.post(
   })
 );
 
+// @desc    List support and dispute tickets opened under seller tenant
+// @route   GET /api/support/tickets
+// @access  Private (Seller / MANAGE_SUPPORT Staff)
+// Ye route support module ke 'getTickets' operation se related hai — seller tenant ke saare support aur dispute tickets list karta hai.
 router.get(
   '/tickets',
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_SUPPORT),
@@ -65,6 +87,10 @@ router.get(
   })
 );
 
+// @desc    Create a new seller support ticket and initial message thread entry
+// @route   POST /api/support/tickets
+// @access  Private (Seller / MANAGE_SUPPORT Staff)
+// Ye route support module ke 'createTicket' operation se related hai — unique ticketNumber ke saath support ticket aur initial SupportMessage create karta hai.
 router.post(
   '/tickets',
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_SUPPORT),
@@ -95,6 +121,10 @@ router.post(
   })
 );
 
+// @desc    Get single support ticket details with chronological reply thread
+// @route   GET /api/support/tickets/:id
+// @access  Private (Seller Tenant / MANAGE_SUPPORT Staff)
+// Ye route support module ke 'getTicketById' operation se related hai — ownership check karke ticket aur uske messages fetch karta hai.
 router.get(
   '/tickets/:id',
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_SUPPORT),
@@ -111,6 +141,10 @@ router.get(
   })
 );
 
+// @desc    Append a seller reply to an open support ticket and reopen if resolved/waiting
+// @route   POST /api/support/tickets/:id/reply
+// @access  Private (Seller Tenant / MANAGE_SUPPORT Staff)
+// Ye route support module ke 'replyTicket' operation se related hai — support ticket thread mein naya reply add karke status IN_PROGRESS update karta hai.
 router.post(
   '/tickets/:id/reply',
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_SUPPORT),

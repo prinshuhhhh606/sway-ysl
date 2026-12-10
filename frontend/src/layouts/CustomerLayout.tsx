@@ -31,8 +31,11 @@ import {
 } from 'lucide-react';
 import { authApi } from '../api/auth.api';
 import { useAuth } from '../context/AuthContext';
+import { isApprovedSellerUser } from '../types/auth.types';
 import { SellerSocketProvider, useSellerSocket } from '../context/SellerSocketContext';
 import { SwayyslLogo } from '../components/common/SwayyslLogo';
+import { ThemeToggleButton } from '../components/common/ThemeToggle';
+import { RoleSwitcher } from '../components/common/RoleSwitcher';
 import { resolveMediaUrl } from '../utils/mediaUrl';
 import { CustomerToastProvider } from '../components/customer/CustomerUi';
 import { FloatingVoiceAssistant } from '../components/customer/FloatingVoiceAssistant';
@@ -129,6 +132,7 @@ function CustomerShell() {
         },
         { to: '/buyer/seller-chats', label: 'My Seller Chats', icon: MessagesSquare },
         { to: '/buyer/offers', label: 'Price Offers', icon: Handshake },
+        { to: '/buyer/deals', label: 'Direct Deals', icon: Handshake },
       ],
     },
     {
@@ -156,14 +160,18 @@ function CustomerShell() {
     },
     {
       heading: 'Seller Tools',
-      items: [{ to: '/seller', label: 'Seller Studio', icon: Store }],
+      items: [
+        isApprovedSellerUser(user)
+          ? { to: '/seller', label: 'Seller Dashboard', icon: Store }
+          : { to: '/buyer/become-seller', label: 'Become a Seller', icon: Store },
+      ],
     },
   ];
 
   const badgeStyle = (tone?: 'mint' | 'orange' | 'neutral') => {
-    if (tone === 'orange') return 'bg-[#f97316] text-white';
-    if (tone === 'mint') return 'bg-emerald-100 text-emerald-700';
-    return 'bg-emerald-50 text-emerald-700';
+    if (tone === 'orange') return 'bg-[var(--color-primary)] text-[var(--color-primary-text)]';
+    if (tone === 'mint') return 'bg-[var(--color-surface-soft)] text-[var(--color-primary)] border border-[var(--color-border)]';
+    return 'bg-[var(--color-surface-soft)] text-[var(--color-text-muted)] border border-[var(--color-border)]';
   };
 
   const renderSidebarNav = (isCollapsed: boolean, onNavigate?: () => void) => (
@@ -172,10 +180,10 @@ function CustomerShell() {
         {navGroups.map((group, idx) => (
           <div
             key={group.heading || idx}
-            className={idx > 0 ? 'border-t border-slate-100 pt-3' : undefined}
+            className={idx > 0 ? 'border-t border-[var(--color-border)] pt-3' : undefined}
           >
             {!isCollapsed && group.heading && (
-              <p className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <p className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-wider text-[var(--color-text-subtle)]">
                 {group.heading}
               </p>
             )}
@@ -192,8 +200,8 @@ function CustomerShell() {
                     className={({ isActive }) =>
                       `group flex items-center justify-between rounded-xl px-3 py-2 text-[13px] transition-all ${
                         isActive
-                          ? 'bg-[#e6f6ee] font-semibold text-[#0b7a4b]'
-                          : 'font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                          ? 'border border-[var(--color-border)] bg-[var(--color-surface-soft)] font-semibold text-[var(--color-primary)] shadow-2xs'
+                          : 'font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)]/55 hover:text-[var(--color-text)]'
                       }`
                     }
                   >
@@ -202,7 +210,9 @@ function CustomerShell() {
                         <span className="flex min-w-0 items-center gap-2.5">
                           <Icon
                             className={`h-[17px] w-[17px] shrink-0 ${
-                              isActive ? 'text-[#0e935b]' : 'text-slate-400 group-hover:text-slate-600'
+                              isActive
+                                ? 'text-[var(--color-primary)]'
+                                : 'text-[var(--color-text-subtle)] group-hover:text-[var(--color-primary)]'
                             }`}
                           />
                           {!isCollapsed && <span className="truncate">{item.label}</span>}
@@ -226,24 +236,34 @@ function CustomerShell() {
         ))}
       </nav>
 
-      <div className="border-t border-slate-100 p-3 space-y-2">
+      <div className="space-y-2 border-t border-[var(--color-border)] p-3">
         <Link
-          to="/seller/post-ad"
+          to={isApprovedSellerUser(user) ? '/seller' : '/buyer/become-seller'}
           onClick={onNavigate}
-          title={isCollapsed ? 'Sell Product' : undefined}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#5e4ae3] to-[#7456f1] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:from-[#513dd4] hover:to-[#6648e6]"
+          title={
+            isCollapsed
+              ? isApprovedSellerUser(user)
+                ? 'Switch to Seller Dashboard'
+                : 'Become a Seller'
+              : undefined
+          }
+          className="btn-primary flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold shadow-sm"
         >
           <span className="flex h-5 w-5 items-center justify-center rounded-full border border-white/40 bg-white/15">
             <Plus className="h-3.5 w-3.5" />
           </span>
-          {!isCollapsed && <span>Sell</span>}
+          {!isCollapsed && (
+            <span>
+              {isApprovedSellerUser(user) ? 'Seller Dashboard' : 'Become a Seller'}
+            </span>
+          )}
         </Link>
 
         <button
           type="button"
           onClick={handleLogout}
           title={isCollapsed ? 'Sign Out' : undefined}
-          className="flex w-full items-center justify-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-500 transition hover:bg-red-50 hover:text-red-600"
+          className="flex w-full items-center justify-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--color-text-muted)] transition hover:bg-[var(--color-danger-bg)] hover:text-[var(--color-danger-text)]"
         >
           <LogOut className="h-3.5 w-3.5 shrink-0" />
           {!isCollapsed && <span>Sign Out</span>}
@@ -255,14 +275,29 @@ function CustomerShell() {
   const firstName = user?.name ? user.name.trim().split(/\s+/)[0] : 'Customer';
 
   return (
-    <div className="customer-theme flex min-h-screen overflow-x-clip">
+    <div className="customer-theme relative flex min-h-screen overflow-x-clip">
+      {/* Site-Wide Ambient Pink Silk Backdrop matching Public Website */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[var(--color-bg)] bg-cover bg-center will-change-transform [transform:translateZ(0)] [contain:strict]"
+        style={{ backgroundImage: "url('/images/hero-bg-poster.jpg')" }}
+      >
+        <div
+          className="absolute inset-0 opacity-85"
+          style={{
+            background:
+              'linear-gradient(125deg, color-mix(in srgb, var(--color-hero-from) 76%, transparent) 0%, color-mix(in srgb, var(--color-hero-via) 60%, transparent) 52%, color-mix(in srgb, var(--color-hero-to) 74%, transparent) 100%)',
+          }}
+        />
+      </div>
+
       {/* Desktop Collapsible Sidebar */}
       <aside
-        className={`hidden flex-col border-r border-slate-200/80 bg-white transition-all duration-200 lg:flex ${
+        className={`relative z-20 hidden flex-col border-r border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-sidebar)_94%,transparent)] backdrop-blur-md transition-all duration-200 lg:flex ${
           collapsed ? 'w-20' : 'w-64'
         }`}
       >
-        <div className="flex items-center justify-between px-4 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border)]/70 px-4 py-4">
           <Link to="/" className="min-w-0">
             <SwayyslLogo variant="customer" compact={collapsed} />
           </Link>
@@ -270,7 +305,7 @@ function CustomerShell() {
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:bg-slate-50 hover:text-slate-700"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] transition hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
           >
             {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
           </button>
@@ -282,15 +317,15 @@ function CustomerShell() {
       {/* Mobile Drawer Navigation */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-slate-900/50" onClick={() => setMobileOpen(false)} />
-          <aside className="relative z-10 flex w-72 flex-col bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-4">
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-2xs" onClick={() => setMobileOpen(false)} />
+          <aside className="relative z-10 flex w-72 flex-col border-r border-[var(--color-border)] bg-[var(--color-sidebar)] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-4">
               <SwayyslLogo variant="customer" />
               <button
                 type="button"
                 onClick={() => setMobileOpen(false)}
                 aria-label="Close navigation menu"
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-text)]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -301,50 +336,52 @@ function CustomerShell() {
       )}
 
       {/* Main Workspace Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur-sm will-change-transform [transform:translateZ(0)] sm:px-6">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_90%,transparent)] px-4 py-3 backdrop-blur-md will-change-transform [transform:translateZ(0)] sm:px-6">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileOpen(true)}
                 aria-label="Open customer hub menu"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-primary)] lg:hidden"
               >
                 <Menu className="h-5 w-5" />
               </button>
 
-              {/* Global Search Bar matching reference header */}
+              {/* Global Search Bar matching Website Navbar */}
               <form onSubmit={handleHeaderSearch} className="relative flex-1 max-w-xl">
-                <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-[var(--color-text-subtle)]" />
                 <input
                   type="text"
                   value={globalQuery}
                   onChange={(e) => setGlobalQuery(e.target.value)}
                   placeholder="Search for products, brands and more..."
                   aria-label="Global marketplace search"
-                  className="w-full rounded-xl border border-slate-200/90 bg-slate-50/90 py-2 pr-4 pl-10 text-xs text-slate-800 placeholder:text-slate-400 transition focus:border-[#109b63] focus:bg-white focus:ring-2 focus:ring-emerald-500/15 focus:outline-none sm:text-[13px]"
+                  className="market-input w-full rounded-full py-2 pr-4 pl-10 text-xs sm:text-[13px]"
                 />
               </form>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2.5 sm:gap-3.5">
+            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
               <Link
                 to="/"
-                className="customer-btn-secondary hidden items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold sm:inline-flex"
+                className="btn-soft hidden items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold sm:inline-flex"
               >
-                <ExternalLink className="h-3.5 w-3.5 text-[#109b63]" />
+                <ExternalLink className="h-3.5 w-3.5 text-[var(--color-primary)]" />
                 <span>Marketplace</span>
               </Link>
+
+              <ThemeToggleButton />
 
               <Link
                 to="/buyer/notifications"
                 aria-label="Notifications shortcut"
-                className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-slate-600 hover:bg-slate-50"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] transition hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
               >
                 <Bell className="h-4 w-4" />
                 {unreadNotifications > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#f97316] px-1 text-[10px] font-bold text-white shadow-xs">
+                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--color-primary)] px-1 text-[10px] font-bold text-[var(--color-primary-text)] shadow-xs">
                     {unreadNotifications}
                   </span>
                 )}
@@ -356,66 +393,66 @@ function CustomerShell() {
                   type="button"
                   onClick={() => setProfileMenuOpen((v) => !v)}
                   aria-expanded={profileMenuOpen}
-                  className="inline-flex items-center gap-2.5 rounded-xl py-1 pr-1.5 pl-1 text-left transition hover:bg-slate-50"
+                  className="inline-flex items-center gap-2.5 rounded-full border border-transparent py-1 pr-2 pl-1 text-left transition hover:border-[var(--color-border)] hover:bg-[var(--color-surface-soft)]/50"
                 >
                   {user?.profileImage ? (
                     <img
                       src={resolveMediaUrl(user.profileImage)}
                       alt={user.name}
-                      className="h-9 w-9 rounded-full border border-slate-200 object-cover"
+                      className="h-9 w-9 rounded-full border border-[var(--color-border)] object-cover"
                     />
                   ) : (
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-700">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--color-surface-soft)] text-xs font-bold text-[var(--color-primary)]">
                       {firstName.charAt(0).toUpperCase()}
                     </span>
                   )}
                   <div className="hidden leading-tight sm:block">
                     <div className="flex items-center gap-1">
-                      <span className="max-w-[100px] truncate text-xs font-bold text-slate-900">
+                      <span className="max-w-[100px] truncate text-xs font-bold text-[var(--color-text)]">
                         {firstName}
                       </span>
                       {user?.isVerified && (
-                        <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#109b63]" />
+                        <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[var(--color-primary)]" />
                       )}
                     </div>
-                    <p className="text-[10px] font-medium text-slate-500">
+                    <p className="text-[10px] font-medium text-[var(--color-text-muted)]">
                       {user?.isVerified ? 'Verified User' : 'Member'}
                     </p>
                   </div>
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  <ChevronDown className="h-3.5 w-3.5 text-[var(--color-text-subtle)]" />
                 </button>
 
                 {profileMenuOpen && (
-                  <div className="customer-card absolute right-0 z-50 mt-2 w-56 p-1.5 text-xs">
-                    <div className="mb-1 border-b border-slate-100 px-3 py-2">
-                      <p className="truncate font-bold text-slate-900">{user?.name}</p>
-                      <p className="truncate text-[11px] text-slate-500">{user?.email}</p>
+                  <div className="market-card absolute right-0 z-50 mt-2 w-56 p-1.5 text-xs">
+                    <div className="mb-1 border-b border-[var(--color-border)] px-3 py-2">
+                      <p className="truncate font-bold text-[var(--color-text)]">{user?.name}</p>
+                      <p className="truncate text-[11px] text-[var(--color-text-muted)]">{user?.email}</p>
                     </div>
                     <Link
                       to="/buyer/settings"
                       onClick={() => setProfileMenuOpen(false)}
-                      className="flex items-center gap-2 rounded-lg px-3 py-2 font-medium text-slate-700 hover:bg-slate-100"
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]"
                     >
-                      <UserIcon className="h-3.5 w-3.5" /> Account Settings
+                      <UserIcon className="h-3.5 w-3.5 text-[var(--color-primary)]" /> Account Settings
                     </Link>
                     <Link
                       to="/buyer/addresses"
                       onClick={() => setProfileMenuOpen(false)}
-                      className="flex items-center gap-2 rounded-lg px-3 py-2 font-medium text-slate-700 hover:bg-slate-100"
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]"
                     >
-                      <MapPin className="h-3.5 w-3.5" /> Saved Addresses
+                      <MapPin className="h-3.5 w-3.5 text-[var(--color-primary)]" /> Saved Addresses
                     </Link>
-                    <Link
-                      to="/seller"
-                      onClick={() => setProfileMenuOpen(false)}
-                      className="flex items-center gap-2 rounded-lg px-3 py-2 font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      <Store className="h-3.5 w-3.5" /> Seller Studio
-                    </Link>
+                    <div className="my-1 border-y border-[var(--color-border)] py-1.5">
+                      <RoleSwitcher
+                        variant="dropdown"
+                        currentPanel="buyer"
+                        onAfterNavigate={() => setProfileMenuOpen(false)}
+                      />
+                    </div>
                     <button
                       type="button"
                       onClick={handleLogout}
-                      className="mt-1 flex w-full items-center gap-2 rounded-lg border-t border-slate-100 px-3 py-2 font-medium text-red-600 hover:bg-red-50"
+                      className="mt-1 flex w-full items-center gap-2 rounded-xl border-t border-[var(--color-border)] px-3 py-2 font-medium text-[var(--color-danger-text)] hover:bg-[var(--color-danger-bg)]"
                     >
                       <LogOut className="h-3.5 w-3.5" /> Sign Out
                     </button>

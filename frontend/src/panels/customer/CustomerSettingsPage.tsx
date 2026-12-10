@@ -18,6 +18,7 @@ import { useAuth } from '../../context/AuthContext';
 import { usePageMeta } from '../../utils/usePageMeta';
 import { compressImageFile } from '../../utils/imageCompressor';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
+import { RoleSwitcher } from '../../components/common/RoleSwitcher';
 import {
   EmptyStateCard,
   StatusBadge,
@@ -239,6 +240,8 @@ export function CustomerSettingsPage() {
           <Lock className="h-3.5 w-3.5 text-slate-500" /> Reset Password
         </Link>
       </div>
+
+      <RoleSwitcher variant="card" currentPanel="buyer" />
 
       {/* Personal Profile */}
       <form onSubmit={handleSaveProfile} className="customer-card space-y-4 p-5">

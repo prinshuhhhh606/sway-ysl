@@ -6,8 +6,16 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
 
 const router = Router();
+// @desc    Require authenticated user for all notification endpoints
+// @layer   Router Middleware
+// @access  Private (Authenticated User)
+// Ye middleware notification endpoints par logged-in user verify karta hai.
 router.use(authenticate);
 
+// @desc    Fetch paginated in-app notifications and unread badge count for current user
+// @route   GET /api/notifications
+// @access  Private (Authenticated User)
+// Ye route notification module ke 'getNotifications' operation se related hai — user ke alerts filter/paginate karke unread count ke saath deta hai.
 router.get(
   '/',
   asyncHandler(async (req, res) => {
@@ -53,6 +61,10 @@ router.get(
   })
 );
 
+// @desc    Mark all unread notifications as read for current user
+// @route   PATCH /api/notifications/read-all
+// @access  Private (Authenticated User)
+// Ye route notification module ke 'markAllRead' operation se related hai — user ki saari unread notifications ek saath read mark karta hai.
 router.patch(
   '/read-all',
   asyncHandler(async (req, res) => {
@@ -64,6 +76,10 @@ router.patch(
   })
 );
 
+// @desc    Mark a single notification as read
+// @route   PATCH /api/notifications/:id/read
+// @access  Private (Notification Owner)
+// Ye route notification module ke 'markSingleRead' operation se related hai — ek specific notification ko ownership check ke saath read mark karta hai.
 router.patch(
   '/:id/read',
   asyncHandler(async (req, res) => {
@@ -77,6 +93,10 @@ router.patch(
   })
 );
 
+// @desc    Delete a single notification belonging to current user
+// @route   DELETE /api/notifications/:id
+// @access  Private (Notification Owner)
+// Ye route notification module ke 'deleteNotification' operation se related hai — single notification record DB se remove karta hai.
 router.delete(
   '/:id',
   asyncHandler(async (req, res) => {
@@ -89,6 +109,10 @@ router.delete(
   })
 );
 
+// @desc    Clear all already-read notifications for current user
+// @route   DELETE /api/notifications
+// @access  Private (Authenticated User)
+// Ye route notification module ke 'clearReadNotifications' operation se related hai — user ke read ho chuke alerts bulk delete karta hai.
 router.delete(
   '/',
   asyncHandler(async (req, res) => {

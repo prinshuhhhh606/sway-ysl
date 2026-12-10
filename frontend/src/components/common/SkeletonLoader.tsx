@@ -4,7 +4,7 @@ interface SkeletonBlockProps {
 }
 
 export function SkeletonBlock({ className = '', theme = 'market' }: SkeletonBlockProps) {
-  const cls = theme === 'market' ? 'skeleton-market' : 'skeleton-seller';
+  const cls = theme === 'seller' ? 'skeleton-seller' : 'skeleton-market';
   return <div aria-hidden="true" className={`rounded-xl ${cls} ${className}`} />;
 }
 

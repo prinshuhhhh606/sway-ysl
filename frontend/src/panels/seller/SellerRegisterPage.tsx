@@ -15,7 +15,9 @@ import {
 } from 'lucide-react';
 import { sellerApi } from '../../api/seller.api';
 import { useAuth } from '../../context/AuthContext';
+import { isApprovedSellerUser } from '../../types/auth.types';
 import { SwayyslLogo } from '../../components/common/SwayyslLogo';
+import { RoleSwitcher } from '../../components/common/RoleSwitcher';
 import { compressImageFile } from '../../utils/imageCompressor';
 
 const sellerRegisterSchema = z
@@ -26,6 +28,11 @@ const sellerRegisterSchema = z
       .string()
       .trim()
       .regex(/^[0-9+\-\s]{10,15}$/, 'Enter a valid 10-digit mobile number'),
+    storeName: z.string().trim().max(120).optional(),
+    businessType: z
+      .enum(['INDIVIDUAL', 'PROPRIETORSHIP', 'PARTNERSHIP', 'LLP', 'PRIVATE_LIMITED'])
+      .optional(),
+    businessAddressLine: z.string().trim().max(240).optional(),
     city: z.string().trim().min(2, 'City is required'),
     state: z.string().trim().min(2, 'State is required'),
     pincode: z.string().trim().regex(/^[0-9]{6}$/, 'Enter a valid 6-digit PIN code'),
@@ -75,6 +82,10 @@ export function SellerRegisterPage() {
   // Unified existing-user onboarding state
   const [onboardPhone, setOnboardPhone] = useState(() => user?.phone || '');
   const [onboardBusiness, setOnboardBusiness] = useState('');
+  const [onboardBusinessType, setOnboardBusinessType] = useState<
+    'INDIVIDUAL' | 'PROPRIETORSHIP' | 'PARTNERSHIP' | 'LLP' | 'PRIVATE_LIMITED'
+  >('INDIVIDUAL');
+  const [onboardAddress, setOnboardAddress] = useState('');
   const [onboardCity, setOnboardCity] = useState(() => user?.location?.city || 'Indore');
   const [onboardState, setOnboardState] = useState(() => user?.location?.state || 'Madhya Pradesh');
   const [onboardPin, setOnboardPin] = useState(() => user?.location?.pincode || '');
@@ -126,7 +137,26 @@ export function SellerRegisterPage() {
     setServerError('');
     try {
       const res = await sellerApi.registerSeller({
-        ...values,
+        name: values.name,
+        email: values.email,
+        phone: values.phone,
+        password: values.password,
+        confirmPassword: values.confirmPassword,
+        city: values.city,
+        state: values.state,
+        pincode: values.pincode,
+        storeName: values.storeName?.trim() || undefined,
+        businessName: values.storeName?.trim() || undefined,
+        businessType: values.businessType || 'INDIVIDUAL',
+        businessAddress: values.businessAddressLine
+          ? {
+              line1: values.businessAddressLine.trim(),
+              city: values.city,
+              state: values.state,
+              pincode: values.pincode,
+              country: 'India',
+            }
+          : undefined,
         acceptTerms: true,
       });
       const { user, accessToken, devEmailOtp } = res.data.data;
@@ -199,19 +229,37 @@ export function SellerRegisterPage() {
         city: onboardCity.trim(),
         state: onboardState.trim(),
         pincode: onboardPin.trim(),
+        storeName: onboardBusiness.trim(),
         businessName: onboardBusiness.trim(),
+        businessType: onboardBusinessType,
+        businessAddress: onboardAddress.trim()
+          ? {
+              line1: onboardAddress.trim(),
+              city: onboardCity.trim(),
+              state: onboardState.trim(),
+              pincode: onboardPin.trim(),
+              country: 'India',
+            }
+          : undefined,
         acceptTerms: true,
       });
+      if (res.data.data.accessToken && res.data.data.user) {
+        setSession(res.data.data.user, res.data.data.accessToken);
+      } else {
+        await refreshUser().catch(() => null);
+      }
       if (avatarFile) {
         await sellerApi.uploadAvatar(avatarFile).catch(() => null);
+        await refreshUser().catch(() => null);
       }
-      await refreshUser().catch(() => null);
       if (res.data.data.emailVerificationRequired) {
         setOtpStepEmail(user.email);
         setDevOtpHint(res.data.data.devEmailOtp || '');
         setCooldown(60);
       } else {
-        navigate('/seller', { replace: true });
+        navigate(isApprovedSellerUser(res.data.data.user) ? '/seller' : '/become-seller', {
+          replace: true,
+        });
       }
     } catch (err: unknown) {
       const msg =
@@ -250,6 +298,10 @@ export function SellerRegisterPage() {
                 </div>
               </div>
 
+              <div className="mt-4">
+                <RoleSwitcher variant="card" currentPanel="public" />
+              </div>
+
               {serverError && (
                 <div className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
                   {serverError}
@@ -270,15 +322,83 @@ export function SellerRegisterPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-semibold text-gray-800">Business / Store Name (Optional)</label>
+                    <label className="block text-sm font-semibold text-gray-800">Store / Business Name</label>
                     <input
                       type="text"
                       value={onboardBusiness}
                       onChange={(e) => setOnboardBusiness(e.target.value)}
-                      placeholder="e.g. TechFinds Studio"
+                      placeholder="e.g. Prince Fashion Store"
                       className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
                     />
                   </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-800">Business Type</label>
+                    <select
+                      value={onboardBusinessType}
+                      onChange={(e) =>
+                        setOnboardBusinessType(
+                          e.target.value as
+                            | 'INDIVIDUAL'
+                            | 'PROPRIETORSHIP'
+                            | 'PARTNERSHIP'
+                            | 'LLP'
+                            | 'PRIVATE_LIMITED'
+                        )
+                      }
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="INDIVIDUAL">Individual Seller</option>
+                      <option value="PROPRIETORSHIP">Sole Proprietorship</option>
+                      <option value="PARTNERSHIP">Partnership</option>
+                      <option value="LLP">LLP</option>
+                      <option value="PRIVATE_LIMITED">Private Limited</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-800">Business Address</label>
+                    <input
+                      type="text"
+                      value={onboardAddress}
+                      onChange={(e) => setOnboardAddress(e.target.value)}
+                      placeholder="Shop / Street / Landmark"
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-800">Store Name</label>
+                    <input
+                      type="text"
+                      {...register('storeName')}
+                      placeholder="e.g. Prince Fashion Store"
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-800">Business Type</label>
+                    <select
+                      {...register('businessType')}
+                      defaultValue="INDIVIDUAL"
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="INDIVIDUAL">Individual Seller</option>
+                      <option value="PROPRIETORSHIP">Sole Proprietorship</option>
+                      <option value="PARTNERSHIP">Partnership</option>
+                      <option value="LLP">LLP</option>
+                      <option value="PRIVATE_LIMITED">Private Limited</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-sm font-semibold text-gray-800">Business Address (Optional)</label>
+                    <input
+                      type="text"
+                      {...register('businessAddressLine')}
+                      placeholder="Street, Building or Market Area"
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-sm font-semibold text-gray-800">City</label>
                     <input
@@ -348,6 +468,10 @@ export function SellerRegisterPage() {
                 </div>
               </div>
 
+              <div className="mt-4">
+                <RoleSwitcher variant="card" currentPanel="public" />
+              </div>
+
               {serverError && (
                 <div className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
                   {serverError}
@@ -411,6 +535,41 @@ export function SellerRegisterPage() {
                       className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
                     />
                     {errors.phone && <p className="mt-1 text-xs text-red-600">{errors.phone.message}</p>}
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-800">Store Name</label>
+                    <input
+                      type="text"
+                      {...register('storeName')}
+                      placeholder="e.g. Prince Fashion Store"
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-800">Business Type</label>
+                    <select
+                      {...register('businessType')}
+                      defaultValue="INDIVIDUAL"
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="INDIVIDUAL">Individual Seller</option>
+                      <option value="PROPRIETORSHIP">Sole Proprietorship</option>
+                      <option value="PARTNERSHIP">Partnership</option>
+                      <option value="LLP">LLP</option>
+                      <option value="PRIVATE_LIMITED">Private Limited</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-sm font-semibold text-gray-800">Business Address (Optional)</label>
+                    <input
+                      type="text"
+                      {...register('businessAddressLine')}
+                      placeholder="Street, Building or Market Area"
+                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    />
                   </div>
 
                   <div>

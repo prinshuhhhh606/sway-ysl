@@ -5,49 +5,21 @@ import {
   Bell,
   ChevronLeft,
   Crown,
-  FileCheck2,
-  FileText,
-  Flag,
-  FolderTree,
-  LayoutDashboard,
   LogOut,
   Menu,
-  MessageSquare,
-  Rocket,
-  Scale,
-  Settings,
   ShieldCheck,
   ShoppingBag,
-  Store,
-  Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ThemeToggleButton } from '../components/common/ThemeToggle';
 import { adminEnterpriseApi } from '../api/adminEnterprise.api';
-
-interface AdminNavItem {
-  section: string;
-  label: string;
-  icon: typeof LayoutDashboard;
-  perm?: string;
-}
-
-const ADMIN_NAV_ITEMS: AdminNavItem[] = [
-  { section: 'overview', label: 'Overview & Analytics', icon: LayoutDashboard },
-  { section: 'customers', label: 'Customers Directory', icon: Users, perm: 'MANAGE_USERS' },
-  { section: 'sellers', label: 'Sellers & KYC Verification', icon: Store, perm: 'VERIFY_SELLERS' },
-  { section: 'moderation', label: 'Products & Moderation', icon: FileCheck2, perm: 'MODERATE_LISTINGS' },
-  { section: 'catalog', label: 'Categories & Rules', icon: FolderTree, perm: 'MANAGE_CATEGORIES' },
-  { section: 'finance', label: 'Orders, Payments & Refunds', icon: Wallet, perm: 'MANAGE_ORDERS_REFUNDS' },
-  { section: 'disputes', label: 'Disputes & Resolutions', icon: Scale, perm: 'MANAGE_DISPUTES' },
-  { section: 'monitoring', label: 'Reports, Chats & Reviews', icon: Flag, perm: 'MANAGE_REPORTS' },
-  { section: 'plans', label: 'Promotions, Coupons & Ads', icon: Rocket, perm: 'MANAGE_FEATURED_ADS' },
-  { section: 'tickets', label: 'Support Desk', icon: MessageSquare, perm: 'MANAGE_SUPPORT' },
-  { section: 'cms', label: 'CMS & Content Pages', icon: FileText, perm: 'MANAGE_CMS' },
-  { section: 'settings', label: 'System Settings', icon: Settings, perm: 'MANAGE_USERS' },
-];
+import { hasUserRole } from '../types/auth.types';
+import {
+  ADMIN_NAV_ITEMS,
+  hasAdminPermission,
+  type AdminRoleContext,
+} from '../utils/adminPermissions';
 
 export function AdminLayout() {
   const { user, logout } = useAuth();
@@ -55,25 +27,51 @@ export function AdminLayout() {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [roleMeta, setRoleMeta] = useState<{ roleTitle: string; permissions: string[]; isReadOnly: boolean }>({
-    roleTitle: user?.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin',
-    permissions: ['ALL'],
+  const isSuperAdmin = hasUserRole(user, 'SUPER_ADMIN');
+  const [roleMeta, setRoleMeta] = useState<AdminRoleContext>({
+    roleTitle: isSuperAdmin ? 'Super Admin' : 'Admin',
+    permissions: isSuperAdmin ? ['ALL'] : [],
     isReadOnly: false,
+    permissionsLoaded: isSuperAdmin,
   });
 
   useEffect(() => {
+    let active = true;
     adminEnterpriseApi
       .getPermissions()
-      .then((res) => setRoleMeta(res.data.data))
-      .catch(() => {});
+      .then((res) => {
+        if (!active) return;
+        setRoleMeta({
+          ...res.data.data,
+          permissionsLoaded: true,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setRoleMeta((prev) => ({ ...prev, permissionsLoaded: true }));
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const currentSection = new URLSearchParams(location.search).get('section') || 'overview';
   const visibleItems = ADMIN_NAV_ITEMS.filter((item) => {
-    if (!item.perm || roleMeta.permissions.includes('ALL') || roleMeta.permissions.length === 0) return true;
-    if (roleMeta.permissions.includes('READ_ONLY')) return true;
-    return roleMeta.permissions.includes(item.perm);
+    if (!roleMeta.permissionsLoaded) return item.requiredPerms.length === 0;
+    return hasAdminPermission(roleMeta.permissions, ...item.requiredPerms);
   });
+  const canViewMonitoring =
+    roleMeta.permissionsLoaded &&
+    hasAdminPermission(roleMeta.permissions, 'MANAGE_REPORTS', 'MANAGE_SUPPORT', 'READ_ONLY');
+  const canViewFinance =
+    roleMeta.permissionsLoaded &&
+    hasAdminPermission(
+      roleMeta.permissions,
+      'MANAGE_ORDERS_REFUNDS',
+      'MANAGE_FINANCE',
+      'VIEW_ANALYTICS',
+      'READ_ONLY'
+    );
 
   const handleLogout = async () => {
     await logout();
@@ -103,7 +101,7 @@ export function AdminLayout() {
         );
       })}
 
-      {user?.role === 'SUPER_ADMIN' && (
+      {hasUserRole(user, 'SUPER_ADMIN') && (
         <Link
           to="/super-admin"
           onClick={closeMobile}
@@ -210,12 +208,16 @@ export function AdminLayout() {
             <Link to="/admin?section=overview" className="btn-soft hidden items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold sm:inline-flex">
               <BarChart3 className="h-3.5 w-3.5" /> Analytics
             </Link>
-            <Link to="/admin?section=monitoring" className="btn-soft hidden items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold sm:inline-flex">
-              <Bell className="h-3.5 w-3.5" /> Trust Queue
-            </Link>
-            <Link to="/admin?section=finance" className="btn-soft hidden items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold sm:inline-flex">
-              <ShoppingBag className="h-3.5 w-3.5" /> Orders
-            </Link>
+            {canViewMonitoring && (
+              <Link to="/admin?section=monitoring" className="btn-soft hidden items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold sm:inline-flex">
+                <Bell className="h-3.5 w-3.5" /> Trust Queue
+              </Link>
+            )}
+            {canViewFinance && (
+              <Link to="/admin?section=finance" className="btn-soft hidden items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold sm:inline-flex">
+                <ShoppingBag className="h-3.5 w-3.5" /> Orders
+              </Link>
+            )}
             <ThemeToggleButton />
             <Link to="/" className="font-bold text-[var(--color-primary)] hover:underline">
               Public Site
@@ -223,7 +225,7 @@ export function AdminLayout() {
           </div>
         </header>
         <main className="flex-1 p-4 sm:p-6">
-          <Outlet />
+          <Outlet context={roleMeta} />
         </main>
       </div>
     </div>

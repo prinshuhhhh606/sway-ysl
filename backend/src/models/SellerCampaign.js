@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Marketing & Share Attribution Campaign Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerCampaign model ke 'social share & QR campaign tracking' operation se related hai — WhatsApp/QR campaigns ke clicks, scans aur conversions track karta hai.
 const sellerCampaignSchema = new mongoose.Schema(
   {
     sellerId: {

@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Support Ticket Reply Message Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SupportMessage model ke 'ticket conversation replies' operation se related hai — seller, admin aur super-admin ke support ticket thread messages aur attachments store karta hai.
 const supportMessageSchema = new mongoose.Schema(
   {
     ticketId: {

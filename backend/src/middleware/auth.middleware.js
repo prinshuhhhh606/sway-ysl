@@ -2,6 +2,10 @@ import { ApiError } from '../utils/ApiError.js';
 import { verifyAccessToken } from '../services/token.service.js';
 import { User } from '../models/User.js';
 
+// @desc    Verify mandatory JWT Bearer or accessToken cookie and attach active User & effective roles to req
+// @layer   Middleware
+// @access  Private (Authenticated User)
+// Ye middleware function auth module ke 'authenticate' operation se related hai — token decode karke active User ko req.user par attach karta hai.
 export async function authenticate(req, _res, next) {
   try {
     const authHeader = req.headers.authorization;
@@ -26,12 +30,31 @@ export async function authenticate(req, _res, next) {
     }
 
     req.user = user;
+    req.userRoles = user.getEffectiveRoles();
     return next();
   } catch (error) {
     return next(new ApiError(401, 'Invalid or expired access token'));
   }
 }
 
+// @desc    Ensure authenticated user account is present and active (not suspended/deactivated)
+// @layer   Middleware
+// @access  Private (Authenticated Active User)
+// Ye middleware function auth module ke 'requireActiveAccount' operation se related hai — suspended users ko protected endpoints se 403 ke saath rokta hai.
+export function requireActiveAccount(req, _res, next) {
+  if (!req.user) {
+    return next(new ApiError(401, 'Authentication required'));
+  }
+  if (!req.user.isActive) {
+    return next(new ApiError(403, 'Your account has been suspended'));
+  }
+  return next();
+}
+
+// @desc    Opportunistically parse valid JWT token for public routes without failing guest requests
+// @layer   Middleware
+// @access  Public (Optional Auth)
+// Ye middleware function auth module ke 'optionalAuthenticate' operation se related hai — token valid ho toh req.user set karta hai warna guest ko aage badhne deta hai.
 export async function optionalAuthenticate(req, _res, next) {
   try {
     const authHeader = req.headers.authorization;
@@ -45,6 +68,7 @@ export async function optionalAuthenticate(req, _res, next) {
     const user = await User.findById(decoded.sub);
     if (user && user.isActive) {
       req.user = user;
+      req.userRoles = user.getEffectiveRoles();
     }
   } catch {
     // Public guest request proceeds without user context

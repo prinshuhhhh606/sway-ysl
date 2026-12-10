@@ -3,6 +3,10 @@ import { Seller } from '../models/Seller.js';
 import { SellerNotificationPreference } from '../models/SellerNotificationPreference.js';
 import { emitToUser } from '../socket/index.js';
 
+// @desc    Derive notification category bucket (OFFERS, MESSAGES, LISTINGS, ORDERS, PAYMENTS, SECURITY, SYSTEM)
+// @layer   Service Helper
+// @access  Internal
+// Ye helper NOTIFICATION_TYPES ke basis par user notification preferences ki category resolve karta hai.
 function resolveNotificationCategory(type) {
   if (
     [
@@ -58,6 +62,10 @@ function resolveNotificationCategory(type) {
   return 'SYSTEM';
 }
 
+// @desc    Check per-category toggle inside SellerNotificationPreference document
+// @layer   Service Helper
+// @access  Internal
+// Ye helper check karta hai ki user ne is notification category ke alerts enable rakhe hain ya mute kiye hain.
 function isCategoryEnabled(prefDoc, category) {
   if (!prefDoc?.categories) return true;
   const map = {
@@ -72,6 +80,10 @@ function isCategoryEnabled(prefDoc, category) {
   return map[category] !== false;
 }
 
+// @desc    Persist in-app notification respecting user preferences and push live via Socket.IO
+// @layer   Service
+// @access  Internal
+// Ye function notification service ke 'createNotification' operation se related hai — user preferences check karke Notification save karta hai aur real-time socket emit karta hai.
 export async function createNotification({
   userId,
   type,

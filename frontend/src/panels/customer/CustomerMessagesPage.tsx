@@ -29,6 +29,7 @@ import { usePageMeta } from '../../utils/usePageMeta';
 import { compressImageFile } from '../../utils/imageCompressor';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
+import { DealConversationPanel } from '../../components/common/DealConversationPanel';
 import {
   ConfirmModal,
   EmptyStateCard,
@@ -44,6 +45,15 @@ function formatMessageTime(iso?: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+}
+
+function mergeUniqueMessages(current: MessageItem[], incoming: MessageItem[]): MessageItem[] {
+  const seen = new Set<string>();
+  return [...current, ...incoming].filter((message) => {
+    if (seen.has(message._id)) return false;
+    seen.add(message._id);
+    return true;
+  });
 }
 
 export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-chats' }) {
@@ -132,7 +142,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
           search: msgSearch.trim() || undefined,
         });
         setActiveConv(res.data.data.conversation);
-        setMessages(res.data.data.messages || []);
+        setMessages(mergeUniqueMessages([], res.data.data.messages || []));
         setOffers(res.data.data.offers || []);
         socket?.emit('conversation:join', convId);
         refreshBadges();
@@ -173,7 +183,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   useEffect(() => {
     const unsubMsg = onIncomingMessage((msg) => {
       if (msg.conversationId === activeConvId) {
-        setMessages((prev) => (prev.some((m) => m._id === msg._id) ? prev : [...prev, msg]));
+        setMessages((prev) => mergeUniqueMessages(prev, [msg]));
         if (msg.receiverId === user?.id) {
           sellerApi.markMessageRead(msg._id).catch(() => {});
         }
@@ -253,7 +263,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         conversationId: activeConvId,
         text: text.trim(),
       });
-      setMessages((prev) => [...prev, res.data.data.message]);
+      setMessages((prev) => mergeUniqueMessages(prev, [res.data.data.message]));
       setText('');
       socket?.emit('conversation:typing', { conversationId: activeConvId, isTyping: false });
       loadConversations();
@@ -274,7 +284,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         imageUrl: up.data.data.url,
         text: text.trim(),
       });
-      setMessages((prev) => [...prev, sent.data.data.message]);
+      setMessages((prev) => mergeUniqueMessages(prev, [sent.data.data.message]));
       setText('');
       loadConversations();
     } catch (err) {
@@ -291,7 +301,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         documentUrl: up.data.data.url,
         attachmentName: up.data.data.originalName || file.name,
       });
-      setMessages((prev) => [...prev, sent.data.data.message]);
+      setMessages((prev) => mergeUniqueMessages(prev, [sent.data.data.message]));
       loadConversations();
     } catch (err) {
       pushToast(extractApiError(err, 'Failed to upload document.'), 'error');
@@ -322,7 +332,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
             conversationId: activeConvId,
             voiceUrl: up.data.data.url,
           });
-          setMessages((prev) => [...prev, sent.data.data.message]);
+          setMessages((prev) => mergeUniqueMessages(prev, [sent.data.data.message]));
           loadConversations();
         } catch (err) {
           pushToast(extractApiError(err, 'Failed to send voice note.'), 'error');
@@ -554,7 +564,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
                     type="button"
                     onClick={() => handleSelectConv(conv._id)}
                     className={`flex w-full items-start gap-3 p-3.5 text-left transition ${
-                      selected ? 'bg-emerald-50/75' : 'hover:bg-slate-50'
+                      selected ? 'bg-[var(--color-surface-soft)]/80' : 'hover:bg-[var(--color-surface-soft)]/40'
                     }`}
                   >
                     <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-slate-100">
@@ -591,7 +601,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
                           {conv.lastMessageText || 'Conversation opened'}
                         </p>
                         {conv.unreadCount > 0 && (
-                          <span className="shrink-0 rounded-full bg-[#109b63] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          <span className="shrink-0 rounded-full bg-[var(--color-primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-primary-text)]">
                             {conv.unreadCount}
                           </span>
                         )}
@@ -689,6 +699,14 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
                   </div>
                 </div>
 
+                {activeConv.listing?._id && (
+                  <DealConversationPanel
+                    conversation={activeConv}
+                    currentUser={user}
+                    offers={offers}
+                  />
+                )}
+
                 {/* Search inside thread + active offers strip */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2 text-xs">
                   <div className="relative flex-1 max-w-xs">
@@ -729,8 +747,8 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
                           <div
                             className={`group max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs shadow-xs ${
                               mine
-                                ? 'bg-[#109b63] text-white'
-                                : 'border border-slate-200 bg-white text-slate-800'
+                                ? 'bg-[var(--color-primary)] text-[var(--color-primary-text)]'
+                                : 'border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]'
                             }`}
                           >
                             {msg.pinned && (

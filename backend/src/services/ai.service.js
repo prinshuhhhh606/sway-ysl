@@ -6,6 +6,10 @@ import { AuditLog } from '../models/AuditLog.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
 import { ApiError } from '../utils/ApiError.js';
 
+// @desc    Enforce per-seller daily AI quota using PlatformConfig + AuditLog AI_USAGE counter
+// @layer   Service Helper
+// @access  Internal
+// Ye function ai service ke 'checkAndTrackAiUsage' operation se related hai — daily AI quota limit check karke naya AI_USAGE audit log record karta hai.
 async function checkAndTrackAiUsage(sellerTenantId, actorUserId, feature) {
   const config = await PlatformConfig.findOne({ key: 'GLOBAL' }).select('aiDailyLimitPerSeller');
   const dailyLimit = config?.aiDailyLimitPerSeller || env.aiDailyLimit || 50;
@@ -38,6 +42,10 @@ async function checkAndTrackAiUsage(sellerTenantId, actorUserId, feature) {
   return { usedToday: usedToday + 1, dailyLimit, remaining: dailyLimit - (usedToday + 1) };
 }
 
+// @desc    Dispatch structured JSON prompt to configured Gemini 2.0 Flash or OpenAI GPT-4o-mini API
+// @layer   Service Helper
+// @access  Internal
+// Ye helper configured Gemini ya OpenAI JSON endpoint call karke structured AI suggestion parse karta hai.
 async function callConfiguredLlm({ systemPrompt, userPrompt }) {
   if (env.geminiApiKey) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
@@ -96,6 +104,10 @@ async function callConfiguredLlm({ systemPrompt, userPrompt }) {
   return null;
 }
 
+// @desc    Return AI provider configuration status and seller's remaining daily AI quota
+// @layer   Service
+// @access  Private (Approved Seller / USE_AI Staff)
+// Ye function ai service ke 'getAiServiceStatus' operation se related hai — AI readiness aur aaj ki remaining request quota return karta hai.
 export async function getAiServiceStatus(sellerTenantId) {
   const providers = getProviderConfigStatus();
   const config = await PlatformConfig.findOne({ key: 'GLOBAL' }).select('aiDailyLimitPerSeller');
@@ -116,6 +128,10 @@ export async function getAiServiceStatus(sellerTenantId) {
   };
 }
 
+// @desc    Generate honest En/Hi product listing copy (title, description, tags) strictly from seller notes
+// @layer   Service
+// @access  Private (Approved Seller / USE_AI Staff)
+// Ye function ai service ke 'generateListingDraftWithAi' operation se related hai — seller ke notes se listing copy banata hai bina fake specs jode.
 export async function generateListingDraftWithAi(sellerTenantId, actorUserId, payload) {
   const usage = await checkAndTrackAiUsage(sellerTenantId, actorUserId, 'listing_create');
   const {
@@ -149,6 +165,10 @@ export async function generateListingDraftWithAi(sellerTenantId, actorUserId, pa
   };
 }
 
+// @desc    Recommend advisory resale price range from SWAYYSL comparable listings + optional AI narrative
+// @layer   Service
+// @access  Private (Approved Seller / USE_AI Staff)
+// Ye function ai service ke 'advisePriceWithAi' operation se related hai — same category/brand ke comparable prices aur AI advisory range nikalta hai.
 export async function advisePriceWithAi(sellerTenantId, actorUserId, payload) {
   const usage = await checkAndTrackAiUsage(sellerTenantId, actorUserId, 'price_advice');
   const { category, brand = '', condition = 'Good', ageOfProduct = '', askingPrice } = payload;
@@ -220,6 +240,10 @@ export async function advisePriceWithAi(sellerTenantId, actorUserId, payload) {
   };
 }
 
+// @desc    Detect duplicate catalog photos and return photo quality checklist / AI suggestions
+// @layer   Service
+// @access  Private (Approved Seller / USE_AI Staff)
+// Ye function ai service ke 'analyzeListingImageWithAi' operation se related hai — duplicate images check karke photo improvement suggestions deta hai.
 export async function analyzeListingImageWithAi(sellerTenantId, actorUserId, payload) {
   const usage = await checkAndTrackAiUsage(sellerTenantId, actorUserId, 'image_analyze');
   const { listingId, imageUrl = '' } = payload;
@@ -282,6 +306,10 @@ export async function analyzeListingImageWithAi(sellerTenantId, actorUserId, pay
   };
 }
 
+// @desc    Identify low-performing seller listings and generate actionable conversion & boost advice
+// @layer   Service
+// @access  Private (Approved Seller / USE_AI Staff)
+// Ye function ai service ke 'adviseSellerPerformance' operation se related hai — kam views/enquiries wale listings par सुधार tips aur AI coaching deta hai.
 export async function adviseSellerPerformance(sellerTenantId, actorUserId) {
   const usage = await checkAndTrackAiUsage(sellerTenantId, actorUserId, 'performance_advice');
   const listings = await Listing.find({
@@ -334,6 +362,10 @@ export async function adviseSellerPerformance(sellerTenantId, actorUserId) {
   };
 }
 
+// @desc    Draft 3 context-aware chat quick replies from recent buyer-seller conversation messages
+// @layer   Service
+// @access  Private (Approved Seller / USE_AI Staff)
+// Ye function ai service ke 'suggestChatReplyWithAi' operation se related hai — conversation history padhkar seller ke liye 3 polite replies aur negotiation tip suggest karta hai.
 export async function suggestChatReplyWithAi(sellerTenantId, actorUserId, payload) {
   const usage = await checkAndTrackAiUsage(sellerTenantId, actorUserId, 'chat_reply');
   const { conversationId, tone = 'professional', language = 'en' } = payload;

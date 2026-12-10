@@ -7,6 +7,7 @@ import { Crown, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { SwayyslLogo } from '../../components/common/SwayyslLogo';
 import { usePageMeta } from '../../utils/usePageMeta';
+import { getUserRoles, hasAnyUserRole, hasUserRole } from '../../types/auth.types';
 
 const adminLoginSchema = z.object({
   email: z.string().trim().email('Enter a valid admin email address'),
@@ -43,34 +44,34 @@ export function AdminLoginPage({ panelMode = 'admin' }: { panelMode?: 'admin' | 
     isAuthenticated &&
     currentUser &&
     (isSuper
-      ? currentUser.role === 'SUPER_ADMIN'
-      : currentUser.role === 'ADMIN' || currentUser.role === 'SUPER_ADMIN');
+      ? hasUserRole(currentUser, 'SUPER_ADMIN')
+      : hasAnyUserRole(currentUser, ['ADMIN', 'SUPER_ADMIN']));
 
   const onSubmit = async (values: AdminLoginValues) => {
     setServerError('');
     try {
       const signedInUser = await login(values);
       if (isSuper) {
-        if (signedInUser.role === 'SUPER_ADMIN') {
+        if (hasUserRole(signedInUser, 'SUPER_ADMIN')) {
           navigate('/super-admin', { replace: true });
           return;
         }
         await logout();
         setServerError(
-          signedInUser.role === 'ADMIN'
+          hasUserRole(signedInUser, 'ADMIN')
             ? 'This account has ADMIN access only. Use Admin Panel Login (/admin/login) or sign in as Super Admin.'
             : 'This account does not have Super Admin privileges.'
         );
         return;
       }
 
-      if (signedInUser.role === 'ADMIN' || signedInUser.role === 'SUPER_ADMIN') {
+      if (hasAnyUserRole(signedInUser, ['ADMIN', 'SUPER_ADMIN'])) {
         navigate('/admin', { replace: true });
         return;
       }
 
       await logout();
-      setServerError('This account is a regular USER and does not have Admin Panel access.');
+      setServerError('This account does not have Admin Panel access.');
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -144,7 +145,7 @@ export function AdminLoginPage({ panelMode = 'admin' }: { panelMode?: 'admin' | 
           {canEnterTargetPanel && (
             <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
               <span>
-                Signed in as <strong>{currentUser.email}</strong> ({currentUser.role})
+                Signed in as <strong>{currentUser.email}</strong> ({getUserRoles(currentUser).join(', ')})
               </span>
               <Link
                 to={isSuper ? '/super-admin' : '/admin'}

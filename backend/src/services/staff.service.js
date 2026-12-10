@@ -18,6 +18,10 @@ import { hashToken } from './token.service.js';
 import { createNotification } from './notification.service.js';
 import { buildExportSpreadsheet } from '../utils/spreadsheet.js';
 
+// @desc    Fetch seller store's active/pending team members, pending invitations & role permission matrix
+// @layer   Service
+// @access  Private (Approved Seller / Staff Manager)
+// Ye function staff service ke 'listStaffAndInvites' operation se related hai — store staff list, pending invites aur permission map laata hai.
 export async function listStaffAndInvites(sellerTenantId) {
   const [staff, invitations] = await Promise.all([
     SellerStaff.find({ ownerUserId: sellerTenantId, status: { $ne: 'REMOVED' } })
@@ -36,6 +40,10 @@ export async function listStaffAndInvites(sellerTenantId) {
   };
 }
 
+// @desc    Generate 72-hour staff invitation token and notify existing registered invitee in-app
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_STAFF)
+// Ye function staff service ke 'inviteStaffMember' operation se related hai — hashed invite token ke saath naya team invite create karke user ko alert bhejta hai.
 export async function inviteStaffMember(sellerTenantId, inviterUserId, payload) {
   const email = payload.email.trim().toLowerCase();
   const role = payload.role || STAFF_ROLES.SUPPORT_AGENT;
@@ -100,6 +108,10 @@ export async function inviteStaffMember(sellerTenantId, inviterUserId, payload) 
   };
 }
 
+// @desc    Verify email ownership & 72h token expiry to activate a user's SellerStaff membership
+// @layer   Service
+// @access  Private (Authenticated Invitee)
+// Ye function staff service ke 'acceptStaffInvite' operation se related hai — invite token aur email verify karke staff member ko store tenant se link karta hai.
 export async function acceptStaffInvite(acceptingUser, token) {
   if (!token || !token.trim()) {
     throw new ApiError(400, 'Invitation token is required');
@@ -157,6 +169,10 @@ export async function acceptStaffInvite(acceptingUser, token) {
   return { staff };
 }
 
+// @desc    Update staff member role, scoped permissions array, assigned branch, or active status
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_STAFF)
+// Ye function staff service ke 'updateStaffPermissions' operation se related hai — team member ka role, permissions aur store branch assignment update karta hai.
 export async function updateStaffPermissions(sellerTenantId, staffId, payload) {
   const staff = await SellerStaff.findOne({
     _id: staffId,
@@ -184,6 +200,10 @@ export async function updateStaffPermissions(sellerTenantId, staffId, payload) {
   return staff;
 }
 
+// @desc    Soft-remove a staff member and revoke tenant workspace access immediately
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_STAFF)
+// Ye function staff service ke 'removeStaffMember' operation se related hai — staff status REMOVED mark karke store access revoke karta hai.
 export async function removeStaffMember(sellerTenantId, staffId) {
   const staff = await SellerStaff.findOne({
     _id: staffId,
@@ -195,6 +215,10 @@ export async function removeStaffMember(sellerTenantId, staffId) {
   return { removed: true };
 }
 
+// @desc    Aggregate multi-branch inventory counts, stock quantities, and low-stock alerts
+// @layer   Service
+// @access  Private (Approved Seller / Authorized Staff)
+// Ye function staff service ke 'getBusinessInventoryAndBranches' operation se related hai — har store branch ke inventory totals aur low-stock warnings calculate karta hai.
 export async function getBusinessInventoryAndBranches(sellerTenantId) {
   const [seller, store, listings] = await Promise.all([
     Seller.findOne({ userId: sellerTenantId }).select(
@@ -252,6 +276,10 @@ export async function getBusinessInventoryAndBranches(sellerTenantId) {
   };
 }
 
+// @desc    Generate GST-aware sales, accounting, or branch inventory CSV/XLSX reports
+// @layer   Service
+// @access  Private (Approved Seller / VIEW_ANALYTICS or MANAGE_FINANCE Staff)
+// Ye function staff service ke 'exportBusinessReport' operation se related hai — seller store ki inventory ya GST sales ledger report Excel/CSV mein export karta hai.
 export async function exportBusinessReport(sellerTenantId, { type = 'sales', format = 'csv' }) {
   const cleanFormat = format === 'xlsx' ? 'xlsx' : 'csv';
 

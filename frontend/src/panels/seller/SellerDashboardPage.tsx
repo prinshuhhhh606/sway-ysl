@@ -12,16 +12,23 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   ArrowRight,
+  Ban,
+  Building2,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Eye,
   Heart,
   IndianRupee,
+  Lock,
   MessageSquare,
   Package,
   PlusCircle,
+  RefreshCw,
   Rocket,
+  ShieldCheck,
   ShoppingBag,
   Tag,
 } from 'lucide-react';
@@ -34,14 +41,92 @@ export function SellerDashboardPage() {
   const [data, setData] = useState<SellerDashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [resubmitting, setResubmitting] = useState(false);
+  const [editStoreName, setEditStoreName] = useState('');
+  const [editBusinessPhone, setEditBusinessPhone] = useState('');
+  const [editBusinessAddress, setEditBusinessAddress] = useState('');
 
-  useEffect(() => {
+  const loadDashboard = () => {
+    setLoading(true);
     sellerApi
       .getDashboard()
-      .then((res) => setData(res.data.data))
+      .then((res) => {
+        const d = res.data.data;
+        setData(d);
+        setEditStoreName(d.seller?.storeName || d.seller?.businessName || d.seller?.name || '');
+        setEditBusinessPhone(d.seller?.businessPhone || d.seller?.phone || '');
+        setEditBusinessAddress(d.seller?.businessAddress?.line1 || d.seller?.address || '');
+      })
       .catch(() => setError('Could not load Seller Dashboard data.'))
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadDashboard();
   }, []);
+
+  const handleSaveBusinessInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setResubmitting(true);
+    try {
+      await sellerApi.updateProfile({
+        storeName: editStoreName.trim(),
+        businessName: editStoreName.trim(),
+        businessPhone: editBusinessPhone.trim(),
+        address: editBusinessAddress.trim(),
+        businessAddress: {
+          line1: editBusinessAddress.trim(),
+          city: data?.seller?.city || '',
+          state: data?.seller?.state || '',
+          pincode: data?.seller?.pincode || '',
+          country: 'India',
+        },
+      });
+      setNotice('Business profile details updated.');
+      loadDashboard();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not update business details.'
+      );
+    } finally {
+      setResubmitting(false);
+    }
+  };
+
+  const handleResubmitApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setResubmitting(true);
+    try {
+      await sellerApi.resubmitApplication({
+        storeName: editStoreName.trim(),
+        businessName: editStoreName.trim(),
+        businessPhone: editBusinessPhone.trim(),
+        address: editBusinessAddress.trim(),
+        businessAddress: {
+          line1: editBusinessAddress.trim(),
+          city: data?.seller?.city || '',
+          state: data?.seller?.state || '',
+          pincode: data?.seller?.pincode || '',
+          country: 'India',
+        },
+      });
+      setNotice('Your updated seller application has been resubmitted for admin review.');
+      loadDashboard();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not resubmit application.'
+      );
+    } finally {
+      setResubmitting(false);
+    }
+  };
 
   const summary = data?.summary;
   const summaryCards = [
@@ -69,6 +154,232 @@ export function SellerDashboardPage() {
 
   if (loading) {
     return <DashboardSkeleton theme="seller" />;
+  }
+
+  const seller = data?.seller;
+  const approvalStatus = seller?.approvalStatus || 'PENDING';
+  const isApprovedAndActive = Boolean(approvalStatus === 'APPROVED' && seller?.isActive !== false);
+
+  if (seller && !isApprovedAndActive) {
+    const isRejected = approvalStatus === 'REJECTED';
+    const isSuspended = approvalStatus === 'SUSPENDED' || seller.suspensionStatus === 'SUSPENDED';
+
+    return (
+      <div className="space-y-6">
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+            {notice}
+          </div>
+        )}
+
+        <div
+          className={`seller-card border-2 p-6 sm:p-8 ${
+            isSuspended
+              ? 'border-red-200 bg-red-50/40'
+              : isRejected
+                ? 'border-rose-200 bg-rose-50/40'
+                : 'border-amber-200 bg-gradient-to-br from-amber-50/70 via-white to-orange-50/50'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                  isSuspended
+                    ? 'bg-red-100 text-red-700'
+                    : isRejected
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {isSuspended ? (
+                  <Ban className="h-3.5 w-3.5" />
+                ) : isRejected ? (
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5" />
+                )}
+                Status: {approvalStatus.replace(/_/g, ' ')}
+              </span>
+
+              <h2 className="text-2xl font-extrabold text-gray-900">
+                {isSuspended
+                  ? 'Your seller account is currently suspended'
+                  : isRejected
+                    ? 'Your seller application was rejected'
+                    : 'Your seller account is awaiting admin approval'}
+              </h2>
+              <p className="max-w-2xl text-sm text-slate-600">
+                {isSuspended
+                  ? seller.suspensionReason ||
+                    'Restricted selling operations have been disabled by marketplace moderation. Please review your policy status or submit an appeal.'
+                  : isRejected
+                    ? seller.rejectionReason ||
+                      'Our admin team rejected your application after reviewing your business or KYC details.'
+                    : 'Our marketplace team is reviewing your business profile and KYC verification. While under review, your Buyer account features continue working normally.'}
+              </p>
+            </div>
+
+            <Link
+              to="/seller/profile"
+              className="seller-btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              {isSuspended ? 'Review & Appeal' : 'KYC & Security Center'}
+            </Link>
+          </div>
+
+          <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <Building2 className="h-3.5 w-3.5 text-orange-600" /> Store &amp; Business Type
+              </div>
+              <p className="mt-1.5 text-sm font-bold text-gray-900">
+                {seller.storeName || seller.businessName || seller.name}
+              </p>
+              <p className="text-xs text-slate-500">{seller.businessType || 'INDIVIDUAL'}</p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <CalendarClock className="h-3.5 w-3.5 text-orange-600" /> Application Submitted
+              </div>
+              <p className="mt-1.5 text-sm font-bold text-gray-900">
+                {seller.submittedAt || seller.createdAt
+                  ? new Date(seller.submittedAt || seller.createdAt || '').toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    })
+                  : 'Today'}
+              </p>
+              <p className="text-xs text-slate-500">
+                {isRejected && seller.rejectedAt
+                  ? `Reviewed ${new Date(seller.rejectedAt).toLocaleDateString('en-IN')}`
+                  : 'Queued for admin review'}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <ShieldCheck className="h-3.5 w-3.5 text-orange-600" /> Verification Status
+              </div>
+              <p className="mt-1.5 text-sm font-bold text-gray-900">
+                {seller.verificationStatus || seller.kycStatus || 'UNVERIFIED'}
+              </p>
+              <p className="text-xs text-slate-500">
+                Email {seller.emailVerified ? 'Verified' : 'Pending'}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <Lock className="h-3.5 w-3.5 text-slate-500" /> Selling Access
+              </div>
+              <p className="mt-1.5 text-sm font-bold text-rose-600">Locked until approved</p>
+              <p className="text-xs text-slate-500">Publishing, orders &amp; payouts restricted</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Locked Feature Overview */}
+        <div className="grid gap-4 sm:grid-cols-3">
+          {[
+            { title: 'Product Publishing & Inventory', desc: 'Create listings, bulk import CSV, and manage stock after admin approval.' },
+            { title: 'Order Receiving & Fulfilment', desc: 'Accept buyer orders, update tracking, and generate invoices once active.' },
+            { title: 'Earnings & Payout Requests', desc: 'Track settled revenue and request UPI/Bank payouts when verified.' },
+          ].map((item) => (
+            <div key={item.title} className="seller-card border-dashed bg-slate-50/70 p-5 opacity-85">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-bold text-gray-800">{item.title}</span>
+                <Lock className="h-4 w-4 text-slate-400" />
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500">{item.desc}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Permitted Business Profile Edit / Resubmission Form (Disabled for suspended) */}
+        {!isSuspended && (!isRejected || seller.resubmissionAllowed !== false) && (
+          <form
+            onSubmit={isRejected ? handleResubmitApplication : handleSaveBusinessInfo}
+            className="seller-card space-y-4 p-6"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">
+                  {isRejected
+                    ? 'Update Details & Resubmit Application'
+                    : 'Permitted Business Information'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  You can update store contact/address details while admin reviews your profile.
+                </p>
+              </div>
+              {isRejected && (
+                <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">
+                  Resubmission Permitted
+                </span>
+              )}
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700">Store Name</label>
+                <input
+                  type="text"
+                  required
+                  value={editStoreName}
+                  onChange={(e) => setEditStoreName(e.target.value)}
+                  className="seller-input mt-1 w-full rounded-xl px-3.5 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700">Business Phone</label>
+                <input
+                  type="text"
+                  value={editBusinessPhone}
+                  onChange={(e) => setEditBusinessPhone(e.target.value)}
+                  className="seller-input mt-1 w-full rounded-xl px-3.5 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700">Business Address</label>
+                <input
+                  type="text"
+                  value={editBusinessAddress}
+                  onChange={(e) => setEditBusinessAddress(e.target.value)}
+                  className="seller-input mt-1 w-full rounded-xl px-3.5 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={resubmitting}
+                className="seller-btn-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold disabled:opacity-60"
+              >
+                {isRejected && <RefreshCw className="h-3.5 w-3.5" />}
+                {resubmitting
+                  ? 'Saving...'
+                  : isRejected
+                    ? 'Resubmit Seller Application'
+                    : 'Save Business Information'}
+              </button>
+              <Link to="/buyer" className="seller-btn-secondary rounded-xl px-4 py-2.5 text-xs font-semibold">
+                Continue Shopping in Buyer Hub
+              </Link>
+            </div>
+          </form>
+        )}
+      </div>
+    );
   }
 
   return (

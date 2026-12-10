@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Global Marketplace Settings & Moderation Config Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema PlatformConfig model ke 'global platform configuration' operation se related hai — commission rate, prohibited keywords, upload limits aur branding config store karta hai.
 const platformConfigSchema = new mongoose.Schema(
   {
     key: { type: String, required: true, unique: true, default: 'GLOBAL' },

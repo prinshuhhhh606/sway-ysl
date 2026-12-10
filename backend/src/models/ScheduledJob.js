@@ -1,15 +1,24 @@
 import mongoose from 'mongoose';
 
+// @desc    Background Scheduled Job Types Enum
+// @layer   Model / Constants
+// @access  Internal (Job Queue)
+// Ye constants ScheduledJob model ke 'job type catalog' operation se related hai — scheduled publish, offer/listing expiry aur notification dispatch jobs define karta hai.
 export const JOB_TYPES = Object.freeze({
   PUBLISH_LISTING: 'PUBLISH_LISTING',
   EXPIRE_LISTING: 'EXPIRE_LISTING',
   EXPIRY_REMINDER: 'EXPIRY_REMINDER',
   EXPIRE_OFFER: 'EXPIRE_OFFER',
   EXPIRE_RESERVATION: 'EXPIRE_RESERVATION',
+  EXPIRE_UNPAID_ORDER: 'EXPIRE_UNPAID_ORDER',
   PROMOTION_EXPIRY_REMINDER: 'PROMOTION_EXPIRY_REMINDER',
   NOTIFICATION_DISPATCH: 'NOTIFICATION_DISPATCH',
 });
 
+// @desc    Database-Backed Scheduled Background Job Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema ScheduledJob model ke 'delayed/recurring job persistence' operation se related hai — job runAt time, distributed worker lock aur retry attempts track karta hai.
 const scheduledJobSchema = new mongoose.Schema(
   {
     jobType: {

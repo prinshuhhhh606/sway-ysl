@@ -2,6 +2,7 @@ import { Category } from '../models/Category.js';
 import { PromotionPlan, PROMOTION_PLAN_KEYS } from '../models/PromotionPlan.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
 import { CmsContent } from '../models/CmsContent.js';
+import { User, USER_ROLES } from '../models/User.js';
 import { clearFastCache } from '../utils/fastCache.js';
 
 export const DEFAULT_CMS_PAGES = [
@@ -307,8 +308,32 @@ export const DEFAULT_PROMOTION_PLANS = [
 
 let seededOnce = false;
 
+// @desc    Idempotently seed default categories, promotion plans, global config, CMS pages, and bootstrap Super Admin
+// @layer   Seed Helper
+// @access  Internal
+// Ye function seedDefaults module ke 'ensureDefaultCatalog' operation se related hai — startup par missing default categories, plans, CMS pages aur Super Admin ensure karta hai.
 export async function ensureDefaultCatalog(force = false) {
   if (seededOnce && !force) return;
+
+  if (!force) {
+    const [catCount, planCount, cfgCount, cmsCount] = await Promise.all([
+      Category.estimatedDocumentCount(),
+      PromotionPlan.estimatedDocumentCount(),
+      PlatformConfig.estimatedDocumentCount(),
+      CmsContent.estimatedDocumentCount(),
+    ]);
+    if (
+      catCount >= DEFAULT_CATEGORIES.length &&
+      planCount >= DEFAULT_PROMOTION_PLANS.length &&
+      cfgCount >= 1 &&
+      cmsCount >= DEFAULT_CMS_PAGES.length
+    ) {
+      await ensureBootstrapSuperAdmin();
+      seededOnce = true;
+      return;
+    }
+  }
+
   await Promise.all([
     ...DEFAULT_CATEGORIES.map((cat) =>
       Category.updateOne({ slug: cat.slug }, { $setOnInsert: cat }, { upsert: true })
@@ -329,9 +354,46 @@ export async function ensureDefaultCatalog(force = false) {
       )
     ),
   ]);
+  await ensureBootstrapSuperAdmin();
   seededOnce = true;
 }
 
+// @desc    Create or elevate the configured bootstrap SUPER_ADMIN account when env credentials exist
+// @layer   Seed Helper
+// @access  Internal
+// Ye function seedDefaults module ke 'ensureBootstrapSuperAdmin' operation se related hai — BOOTSTRAP_SUPER_ADMIN_* env vars se initial Super Admin ensure karta hai.
+export async function ensureBootstrapSuperAdmin() {
+  const email = String(process.env.BOOTSTRAP_SUPER_ADMIN_EMAIL || '')
+    .trim()
+    .toLowerCase();
+  const password = String(process.env.BOOTSTRAP_SUPER_ADMIN_PASSWORD || '').trim();
+  if (!email || !password) return null;
+
+  const existing = await User.findOne({ email });
+  if (existing) {
+    if (!existing.hasRole(USER_ROLES.SUPER_ADMIN)) {
+      existing.roles = [...new Set([...existing.getEffectiveRoles(), USER_ROLES.SUPER_ADMIN])];
+      existing.isActive = true;
+      existing.isVerified = true;
+      await existing.save({ validateBeforeSave: false });
+    }
+    return existing;
+  }
+
+  return User.create({
+    name: process.env.BOOTSTRAP_SUPER_ADMIN_NAME || 'SWAYYSL Super Admin',
+    email,
+    password,
+    roles: [USER_ROLES.SUPER_ADMIN],
+    isVerified: true,
+    isActive: true,
+  });
+}
+
+// @desc    Reset in-process catalog seed memoization and clear fast public cache (used in tests)
+// @layer   Seed Helper
+// @access  Internal
+// Ye helper seededOnce flag reset aur RAM fast-cache flush karta hai.
 export function resetSeedCache() {
   seededOnce = false;
   clearFastCache();

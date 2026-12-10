@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Per-Listing Daily Analytics Telemetry Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema ListingAnalytics model ke 'listing engagement metrics' operation se related hai — har listing ke views, clicks, saves aur chat initiations track karta hai.
 const listingAnalyticsSchema = new mongoose.Schema(
   {
     listingId: {

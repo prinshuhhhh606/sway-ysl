@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Team Staff Role Names Enum
+// @layer   Model / Constants
+// @access  Internal (Team RBAC)
+// Ye constants SellerStaff model ke 'staff role catalog' operation se related hai — storefront team ke OWNER, MANAGER, LISTING_MANAGER, SUPPORT_AGENT aur ANALYST roles define karta hai.
 export const STAFF_ROLES = Object.freeze({
   OWNER: 'OWNER',
   MANAGER: 'MANAGER',
@@ -8,6 +12,10 @@ export const STAFF_ROLES = Object.freeze({
   ANALYST: 'ANALYST',
 });
 
+// @desc    Seller Team Granular Permission Keys Enum
+// @layer   Model / Constants
+// @access  Internal (Team RBAC)
+// Ye constants SellerStaff model ke 'staff permission keys' operation se related hai — listings, offers, chat, orders, finance, analytics aur AI permissions define karta hai.
 export const STAFF_PERMISSIONS = Object.freeze({
   MANAGE_LISTINGS: 'MANAGE_LISTINGS',
   MANAGE_OFFERS: 'MANAGE_OFFERS',
@@ -23,6 +31,10 @@ export const STAFF_PERMISSIONS = Object.freeze({
   USE_AI: 'USE_AI',
 });
 
+// @desc    Default Permission Matrix Per Seller Staff Role
+// @layer   Model / Constants
+// @access  Internal (Team RBAC Matrix)
+// Ye constant SellerStaff model ke 'role-to-permissions mapping' operation se related hai — har staff role ke liye default allowed permissions list assign karta hai.
 export const DEFAULT_ROLE_PERMISSIONS = Object.freeze({
   [STAFF_ROLES.OWNER]: Object.values(STAFF_PERMISSIONS),
   [STAFF_ROLES.MANAGER]: [
@@ -52,6 +64,10 @@ export const DEFAULT_ROLE_PERMISSIONS = Object.freeze({
   [STAFF_ROLES.ANALYST]: [STAFF_PERMISSIONS.VIEW_ANALYTICS],
 });
 
+// @desc    Seller Storefront Team Member Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerStaff model ke 'multi-staff storefront access' operation se related hai — seller owner ke team members, assigned branch aur active permissions store karta hai.
 const sellerStaffSchema = new mongoose.Schema(
   {
     ownerUserId: {

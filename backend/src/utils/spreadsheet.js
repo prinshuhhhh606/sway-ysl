@@ -1,5 +1,21 @@
-import ExcelJS from 'exceljs';
+let cachedExcelJs = null;
 
+// @desc    Lazily import ExcelJS library on demand so server cold start stays fast
+// @layer   Spreadsheet Helper
+// @access  Internal
+// Ye helper ExcelJS dependency ko lazy-load aur memoize karta hai taaki cold startup slow na ho.
+async function getExcelJs() {
+  if (!cachedExcelJs) {
+    const mod = await import('exceljs');
+    cachedExcelJs = mod.default || mod;
+  }
+  return cachedExcelJs;
+}
+
+// @desc    Parse RFC-4180 CSV text (supporting quoted commas/newlines and UTF-8 BOM) into header/row objects
+// @layer   Spreadsheet Helper
+// @access  Internal
+// Ye helper CSV string ko headers aur row key-value objects mein parse karta hai.
 function parseCsvText(csvText = '') {
   const cleanText = csvText.replace(/^\uFEFF/, '');
   const rows = [];
@@ -55,9 +71,14 @@ function parseCsvText(csvText = '') {
   return { headers, rows: objects };
 }
 
+// @desc    Parse uploaded .csv or .xlsx Buffer into uniform array of row objects
+// @layer   Spreadsheet Utility
+// @access  Internal
+// Ye function spreadsheet module ke 'parseUploadedSpreadsheet' operation se related hai — uploaded bulk CSV/XLSX buffer ko normalized JSON rows mein convert karta hai.
 export async function parseUploadedSpreadsheet(buffer, filename = 'import.csv') {
   const lower = filename.toLowerCase();
   if (lower.endsWith('.xlsx')) {
+    const ExcelJS = await getExcelJs();
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer);
     const worksheet = workbook.worksheets[0];
@@ -95,6 +116,10 @@ export async function parseUploadedSpreadsheet(buffer, filename = 'import.csv') 
   return parseCsvText(buffer.toString('utf8'));
 }
 
+// @desc    Safely quote CSV cell values containing commas, quotes, or newlines
+// @layer   Spreadsheet Helper
+// @access  Internal
+// Ye helper CSV export cells ke special characters escape karta hai.
 function escapeCsvValue(val) {
   const str = val === undefined || val === null ? '' : String(val);
   if (/[",\n\r]/.test(str)) {
@@ -103,6 +128,10 @@ function escapeCsvValue(val) {
   return str;
 }
 
+// @desc    Generate styled Excel (.xlsx) or UTF-8 BOM CSV (.csv) export Buffer from column definitions & rows
+// @layer   Spreadsheet Utility
+// @access  Internal
+// Ye function spreadsheet module ke 'buildExportSpreadsheet' operation se related hai — listings, analytics ya leads data ko styled XLSX ya CSV buffer mein export karta hai.
 export async function buildExportSpreadsheet({
   sheetName = 'Report',
   columns = [],
@@ -110,6 +139,7 @@ export async function buildExportSpreadsheet({
   format = 'csv',
 }) {
   if (format === 'xlsx') {
+    const ExcelJS = await getExcelJs();
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'SWAYYSL Seller Studio';
     workbook.created = new Date();

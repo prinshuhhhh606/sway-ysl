@@ -44,27 +44,27 @@ export function CustomerToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg transition-all ${
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-medium shadow-lg backdrop-blur-md transition-all ${
               t.tone === 'error'
-                ? 'border-red-200 bg-white text-red-700'
+                ? 'border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)]'
                 : t.tone === 'info'
-                  ? 'border-slate-200 bg-white text-slate-800'
-                  : 'border-emerald-200 bg-white text-emerald-800'
+                  ? 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]'
+                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]'
             }`}
           >
             {t.tone === 'error' ? (
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-danger-text)]" />
             ) : t.tone === 'info' ? (
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-primary)]" />
             ) : (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-primary)]" />
             )}
             <span className="flex-1 leading-relaxed">{t.message}</span>
             <button
               type="button"
               onClick={() => dismiss(t.id)}
               aria-label="Dismiss notification"
-              className="text-slate-400 hover:text-slate-700"
+              className="text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -133,17 +133,17 @@ export function ConfirmModal({
       <div className="customer-card w-full max-w-md space-y-4 p-6">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 id="confirm-dialog-title" className="text-base font-bold text-slate-900">
+            <h3 id="confirm-dialog-title" className="font-serif-display text-base font-bold text-[var(--color-text)]">
               {title}
             </h3>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">{description}</p>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-muted)]">{description}</p>
           </div>
           <button
             type="button"
             disabled={loading}
             onClick={onCancel}
             aria-label="Close dialog"
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-lg p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-text)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -194,16 +194,16 @@ export function EmptyStateCard({
   onAction,
 }: EmptyStateCardProps) {
   return (
-    <div className="customer-card flex flex-col items-center justify-center px-6 py-12 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+    <div className="customer-card flex flex-col items-center justify-center px-6 py-10 text-center">
+      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--color-surface-soft)] text-[var(--color-primary)]">
         <Icon className="h-6 w-6" />
       </div>
-      <h3 className="mt-4 text-sm font-bold text-slate-900">{title}</h3>
-      <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-500">{subtitle}</p>
+      <h3 className="font-serif-display mt-3.5 text-sm font-bold text-[var(--color-text)]">{title}</h3>
+      <p className="mt-1 max-w-md text-xs leading-relaxed text-[var(--color-text-muted)]">{subtitle}</p>
       {actionLabel && actionTo && (
         <Link
           to={actionTo}
-          className="customer-btn-primary mt-5 inline-flex items-center rounded-xl px-4 py-2 text-xs font-semibold"
+          className="customer-btn-primary mt-4 inline-flex items-center rounded-full px-4 py-2 text-xs font-semibold"
         >
           {actionLabel}
         </Link>
@@ -212,7 +212,7 @@ export function EmptyStateCard({
         <button
           type="button"
           onClick={onAction}
-          className="customer-btn-primary mt-5 inline-flex items-center rounded-xl px-4 py-2 text-xs font-semibold"
+          className="customer-btn-primary mt-4 inline-flex items-center rounded-full px-4 py-2 text-xs font-semibold"
         >
           {actionLabel}
         </button>
@@ -229,16 +229,16 @@ export function ErrorRetryBanner({
   onRetry?: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-3 text-xs text-[var(--color-danger-text)]">
       <span className="flex items-center gap-2 font-medium">
-        <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+        <AlertCircle className="h-4 w-4 shrink-0" />
         {message}
       </span>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-3 py-1 font-semibold text-red-700 hover:bg-red-100"
+          className="inline-flex items-center gap-1 rounded-full border border-[var(--color-danger-border)] bg-[var(--color-surface)] px-3 py-1 font-semibold hover:opacity-90"
         >
           <RefreshCw className="h-3 w-3" /> Retry
         </button>
@@ -249,11 +249,11 @@ export function ErrorRetryBanner({
 
 export function StatusBadge({ label, tone = 'neutral' }: { label: string; tone?: 'neutral' | 'success' | 'warning' | 'danger' | 'rose' }) {
   const tones = {
-    neutral: 'border-slate-200 bg-slate-100 text-slate-700',
-    success: 'border-emerald-200 bg-emerald-50 text-emerald-700',
-    warning: 'border-amber-200 bg-amber-50 text-amber-800',
-    danger: 'border-red-200 bg-red-50 text-red-700',
-    rose: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    neutral: 'border-[var(--color-border)] bg-[var(--color-surface-soft)]/70 text-[var(--color-text-muted)]',
+    success: 'border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-text)]',
+    warning: 'border-amber-300/60 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+    danger: 'border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)]',
+    rose: 'border-[var(--color-border)] bg-[var(--color-surface-soft)] text-[var(--color-primary)]',
   };
   return (
     <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${tones[tone]}`}>

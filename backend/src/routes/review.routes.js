@@ -4,8 +4,8 @@ import { SellerReview } from '../models/SellerReview.js';
 import { Seller } from '../models/Seller.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
 import { Offer, OFFER_STATUSES } from '../models/Offer.js';
-import { authenticate } from '../middleware/auth.middleware.js';
-import { authorizeRoles } from '../middleware/role.middleware.js';
+import { authenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
+import { authorizeRoles, requireApprovedSeller } from '../middleware/role.middleware.js';
 import { resolveSellerTenant } from '../middleware/sellerTenant.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -15,6 +15,10 @@ import { USER_ROLES } from '../models/User.js';
 
 const router = Router();
 
+// @desc    Validation schema for buyer submitting a verified seller review
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema review submission ke liye sellerId, rating (1-5), title aur comment validate karta hai.
 const createReviewSchema = z.object({
   body: z.object({
     sellerId: z.string().trim().min(1),
@@ -26,18 +30,30 @@ const createReviewSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for seller posting an official reply to a buyer review
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema seller ke review response message ki length validate karta hai.
 const respondReviewSchema = z.object({
   body: z.object({
     response: z.string().trim().min(2, 'Response cannot be empty').max(1000),
   }),
 });
 
+// @desc    Validation schema for flagging an abusive or fake review for moderation
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema review report complaint ka mandatory reason validate karta hai.
 const reportReviewSchema = z.object({
   body: z.object({
     reason: z.string().trim().min(4, 'Provide a report reason').max(400),
   }),
 });
 
+// @desc    Validation schema for buyer editing their previously submitted review
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema buyer review edit ke optional rating, title aur comment fields validate karta hai.
 const updateReviewSchema = z.object({
   body: z.object({
     rating: z.coerce.number().int().min(1).max(5).optional(),
@@ -46,6 +62,10 @@ const updateReviewSchema = z.object({
   }),
 });
 
+// @desc    Recalculate and persist average seller rating & review count after review mutations
+// @layer   Helper Function
+// @access  Internal
+// Ye function review module ke 'recomputeSellerRating' operation se related hai — non-hidden reviews se seller ki average rating recalculate karke Seller profile par update karta hai.
 async function recomputeSellerRating(sellerId) {
   const allVisible = await SellerReview.find({
     sellerId,
@@ -63,6 +83,10 @@ async function recomputeSellerRating(sellerId) {
   return { ratingAverage: avg, ratingCount: count };
 }
 
+// @desc    Build paginated seller reviews list with star rating distribution and verified counts
+// @layer   Helper Function
+// @access  Internal
+// Ye function review module ke 'buildReviewSummary' operation se related hai — visible reviews ke saath star histogram (1-5) aur verified transaction count compute karta hai.
 async function buildReviewSummary(sellerId) {
   const reviews = await SellerReview.find({
     sellerId,
@@ -96,9 +120,14 @@ async function buildReviewSummary(sellerId) {
   };
 }
 
+// @desc    Fetch buyer's submitted reviews along with eligible purchases/offers awaiting review
+// @route   GET /api/reviews/my
+// @access  Private (Buyer)
+// Ye route review module ke 'getMyReviews' operation se related hai — buyer ke diye gaye reviews aur pending verified orders/offers list karta hai.
 router.get(
   '/my',
   authenticate,
+  authorizeRoles(USER_ROLES.BUYER),
   asyncHandler(async (req, res) => {
     const [reviews, eligibleOrders, acceptedOffers] = await Promise.all([
       SellerReview.find({ buyerId: req.user._id })
@@ -173,17 +202,26 @@ router.get(
   })
 );
 
+// @desc    Fetch reviews and rating summary for logged-in approved seller studio
+// @route   GET /api/reviews/seller
+// @access  Private (Approved Seller)
+// Ye route review module ke 'getSellerStudioReviews' operation se related hai — seller dashboard mein rating breakdown aur feedback dikhata hai.
 router.get(
   '/seller',
   authenticate,
-  authorizeRoles(USER_ROLES.USER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  requireActiveAccount,
   resolveSellerTenant,
+  requireApprovedSeller,
   asyncHandler(async (req, res) => {
     const data = await buildReviewSummary(req.sellerTenantId);
     res.status(200).json(new ApiResponse(200, data, 'Seller studio reviews fetched'));
   })
 );
 
+// @desc    Fetch public verified buyer reviews and rating histogram for any seller
+// @route   GET /api/reviews/seller/:sellerId
+// @access  Public
+// Ye route review module ke 'getPublicSellerReviews' operation se related hai — product/storefront page par seller ki visible ratings aur feedback deta hai.
 router.get(
   '/seller/:sellerId',
   asyncHandler(async (req, res) => {
@@ -192,9 +230,14 @@ router.get(
   })
 );
 
+// @desc    Submit a verified transaction review for a seller after paid/delivered order or accepted offer
+// @route   POST /api/reviews
+// @access  Private (Buyer)
+// Ye route review module ke 'createReview' operation se related hai — verified order/offer check karke buyer review save karta hai aur seller rating update karta hai.
 router.post(
   '/',
   authenticate,
+  authorizeRoles(USER_ROLES.BUYER),
   validate(createReviewSchema),
   asyncHandler(async (req, res) => {
     const { sellerId, listingId, orderId, rating, title, comment } = req.body;
@@ -266,9 +309,14 @@ router.post(
   })
 );
 
+// @desc    Edit a buyer's own previously submitted seller review and recompute rating
+// @route   PATCH /api/reviews/:id
+// @access  Private (Review Author Buyer)
+// Ye route review module ke 'updateReview' operation se related hai — buyer ko apna review rating/text update karne deta hai aur seller avg recalculate karta hai.
 router.patch(
   '/:id',
   authenticate,
+  authorizeRoles(USER_ROLES.BUYER),
   validate(updateReviewSchema),
   asyncHandler(async (req, res) => {
     const review = await SellerReview.findOne({ _id: req.params.id, buyerId: req.user._id });
@@ -286,9 +334,14 @@ router.patch(
   })
 );
 
+// @desc    Delete a buyer's own review and recalculate seller rating metrics
+// @route   DELETE /api/reviews/:id
+// @access  Private (Review Author Buyer)
+// Ye route review module ke 'deleteReview' operation se related hai — buyer ka review delete karke seller average rating refresh karta hai.
 router.delete(
   '/:id',
   authenticate,
+  authorizeRoles(USER_ROLES.BUYER),
   asyncHandler(async (req, res) => {
     const review = await SellerReview.findOneAndDelete({
       _id: req.params.id,
@@ -303,10 +356,16 @@ router.delete(
   })
 );
 
+// @desc    Post an official seller reply to a buyer review
+// @route   POST /api/reviews/:id/respond
+// @access  Private (Approved Seller)
+// Ye route review module ke 'respondToReview' operation se related hai — seller ko apni listing/profile review par public response add karne deta hai.
 router.post(
   '/:id/respond',
   authenticate,
+  requireActiveAccount,
   resolveSellerTenant,
+  requireApprovedSeller,
   validate(respondReviewSchema),
   asyncHandler(async (req, res) => {
     const review = await SellerReview.findOne({
@@ -322,6 +381,10 @@ router.post(
   })
 );
 
+// @desc    Flag an abusive, spam, or misleading review for admin moderation
+// @route   POST /api/reviews/:id/report
+// @access  Private (Authenticated User)
+// Ye route review module ke 'reportReview' operation se related hai — review par complaint flag lagakar admin moderation queue mein bhejta hai.
 router.post(
   '/:id/report',
   authenticate,

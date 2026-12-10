@@ -1,21 +1,31 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Eye, FileText, Lock, Scale, Search, Settings, Users, X } from 'lucide-react';
 import { adminEnterpriseApi } from '../../api/adminEnterprise.api';
+import { hasAdminPermission } from '../../utils/adminPermissions';
 import type { CmsPageItem, PlatformReportItem } from '../../api/marketplace.api';
 import type { User } from '../../types/auth.types';
 import type { SupportTicketItem } from '../../types/seller.types';
 
-export function AdminCustomersPanel({ onNotify }: { onNotify: (msg: string, err?: boolean) => void }) {
+export function AdminCustomersPanel({
+  onNotify,
+  permissions = [],
+}: {
+  onNotify: (msg: string, err?: boolean) => void;
+  permissions?: string[];
+}) {
   const [customers, setCustomers] = useState<Array<User & { listingsCount: number; purchasesCount: number }>>([]);
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('ALL');
   const [detailModal, setDetailModal] = useState<Record<string, unknown> | null>(null);
   const [detailTab, setDetailTab] = useState('overview');
 
+  const canViewCustomers = hasAdminPermission(permissions, 'MANAGE_USERS', 'READ_ONLY');
+
   const load = useCallback(async () => {
+    if (!canViewCustomers) return;
     const res = await adminEnterpriseApi.getCustomers({ q, status }).catch(() => null);
     if (res?.data?.data?.customers) setCustomers(res.data.data.customers);
-  }, [q, status]);
+  }, [q, status, canViewCustomers]);
 
   useEffect(() => {
     load();
@@ -140,24 +150,31 @@ export function AdminDisputesAndReportsPanel({
   tickets,
   onReload,
   onNotify,
+  permissions = [],
 }: {
   tickets: SupportTicketItem[];
   onReload: () => Promise<void>;
   onNotify: (msg: string, err?: boolean) => void;
+  permissions?: string[];
 }) {
   const [reports, setReports] = useState<PlatformReportItem[]>([]);
   const [flaggedChats, setFlaggedChats] = useState<Array<Record<string, unknown>>>([]);
   const [chatModal, setChatModal] = useState<{ conversation: Record<string, unknown>; messages: Array<{ _id: string; text: string; suspiciousReason?: string; createdAt: string }> } | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
 
+  const canViewReports = hasAdminPermission(permissions, 'MANAGE_REPORTS', 'READ_ONLY');
+  const canInspectFlaggedChats = hasAdminPermission(permissions, 'MANAGE_REPORTS', 'MANAGE_SUPPORT');
+
   const loadSafety = useCallback(async () => {
     const [repR, chatR] = await Promise.all([
-      adminEnterpriseApi.getReports().catch(() => null),
-      adminEnterpriseApi.getFlaggedConversations().catch(() => null),
+      canViewReports ? adminEnterpriseApi.getReports().catch(() => null) : Promise.resolve(null),
+      canInspectFlaggedChats
+        ? adminEnterpriseApi.getFlaggedConversations().catch(() => null)
+        : Promise.resolve(null),
     ]);
     if (repR?.data?.data?.reports) setReports(repR.data.data.reports);
     if (chatR?.data?.data?.conversations) setFlaggedChats(chatR.data.data.conversations);
-  }, []);
+  }, [canViewReports, canInspectFlaggedChats]);
 
   useEffect(() => {
     loadSafety();
@@ -303,14 +320,22 @@ export function AdminDisputesAndReportsPanel({
   );
 }
 
-export function AdminCmsAndSettingsPanel({ onNotify }: { onNotify: (msg: string, err?: boolean) => void }) {
+export function AdminCmsAndSettingsPanel({
+  onNotify,
+  permissions = [],
+}: {
+  onNotify: (msg: string, err?: boolean) => void;
+  permissions?: string[];
+}) {
   const [pages, setPages] = useState<CmsPageItem[]>([]);
   const [selected, setSelected] = useState<CmsPageItem | null>(null);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
 
+  const canViewCms = hasAdminPermission(permissions, 'MANAGE_CMS', 'READ_ONLY');
+
   useEffect(() => {
     Promise.all([
-      adminEnterpriseApi.getCmsPages().catch(() => null),
+      canViewCms ? adminEnterpriseApi.getCmsPages().catch(() => null) : Promise.resolve(null),
       adminEnterpriseApi.getSystemSettings().catch(() => null),
     ]).then(([cmsR, setR]) => {
       if (cmsR?.data?.data?.pages) {
@@ -319,7 +344,7 @@ export function AdminCmsAndSettingsPanel({ onNotify }: { onNotify: (msg: string,
       }
       if (setR?.data?.data?.config) setSettings(setR.data.data.config);
     });
-  }, []);
+  }, [canViewCms]);
 
   const saveCms = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -346,31 +371,33 @@ export function AdminCmsAndSettingsPanel({ onNotify }: { onNotify: (msg: string,
 
   return (
     <div className="space-y-6">
-      <div className="market-card space-y-4 p-6">
-        <h2 className="font-serif-display flex items-center gap-2 text-lg font-bold">
-          <FileText className="h-5 w-5 text-[var(--color-primary)]" /> CMS Pages &amp; Guides Editor
-        </h2>
-        <div className="flex flex-wrap gap-1.5 text-xs">
-          {pages.map((p) => (
-            <button
-              key={p.slug}
-              type="button"
-              onClick={() => setSelected(p)}
-              className={`rounded-full px-3 py-1 font-semibold ${selected?.slug === p.slug ? 'btn-primary' : 'btn-soft'}`}
-            >
-              {p.title}
-            </button>
-          ))}
+      {canViewCms && (
+        <div className="market-card space-y-4 p-6">
+          <h2 className="font-serif-display flex items-center gap-2 text-lg font-bold">
+            <FileText className="h-5 w-5 text-[var(--color-primary)]" /> CMS Pages &amp; Guides Editor
+          </h2>
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {pages.map((p) => (
+              <button
+                key={p.slug}
+                type="button"
+                onClick={() => setSelected(p)}
+                className={`rounded-full px-3 py-1 font-semibold ${selected?.slug === p.slug ? 'btn-primary' : 'btn-soft'}`}
+              >
+                {p.title}
+              </button>
+            ))}
+          </div>
+          {selected && (
+            <form onSubmit={saveCms} className="space-y-3 text-xs">
+              <input type="text" value={selected.title} onChange={(e) => setSelected({ ...selected, title: e.target.value })} className="market-input w-full rounded-xl px-3 py-2 font-bold" />
+              <input type="text" value={selected.summary} onChange={(e) => setSelected({ ...selected, summary: e.target.value })} placeholder="Summary" className="market-input w-full rounded-xl px-3 py-2" />
+              <textarea rows={5} value={selected.content} onChange={(e) => setSelected({ ...selected, content: e.target.value })} className="market-input w-full rounded-xl p-3" />
+              <button type="submit" className="btn-primary rounded-full px-5 py-2 font-bold">Save CMS Content</button>
+            </form>
+          )}
         </div>
-        {selected && (
-          <form onSubmit={saveCms} className="space-y-3 text-xs">
-            <input type="text" value={selected.title} onChange={(e) => setSelected({ ...selected, title: e.target.value })} className="market-input w-full rounded-xl px-3 py-2 font-bold" />
-            <input type="text" value={selected.summary} onChange={(e) => setSelected({ ...selected, summary: e.target.value })} placeholder="Summary" className="market-input w-full rounded-xl px-3 py-2" />
-            <textarea rows={5} value={selected.content} onChange={(e) => setSelected({ ...selected, content: e.target.value })} className="market-input w-full rounded-xl p-3" />
-            <button type="submit" className="btn-primary rounded-full px-5 py-2 font-bold">Save CMS Content</button>
-          </form>
-        )}
-      </div>
+      )}
 
       <form onSubmit={saveSettings} className="market-card space-y-4 p-6 text-xs">
         <h2 className="font-serif-display flex items-center gap-2 text-lg font-bold">

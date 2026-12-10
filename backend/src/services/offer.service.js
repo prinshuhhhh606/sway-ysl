@@ -2,6 +2,7 @@ import { Offer, OFFER_STATUSES } from '../models/Offer.js';
 import { Reservation, RESERVATION_STATUSES } from '../models/Reservation.js';
 import { Listing, LISTING_STATUSES, INVENTORY_STATUSES } from '../models/Listing.js';
 import { SellerStore } from '../models/SellerStore.js';
+import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
 import { Conversation } from '../models/Conversation.js';
 import { Message } from '../models/Message.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
@@ -13,6 +14,33 @@ import { emitToConversation, emitToUser } from '../socket/index.js';
 import { upsertBuyerLead, recordLeadSellerResponse } from './lead.service.js';
 import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
 
+// @desc    Verify target seller account holds an active APPROVED seller profile before acting on offers
+// @layer   Service Helper
+// @access  Internal
+// Ye helper ensure karta hai ki sirf approved aur active seller hi customer offers accept/counter/reject kar sake.
+async function assertApprovedSellerProfile(sellerUserId) {
+  const seller = await Seller.findOne({ userId: sellerUserId }).select(
+    'approvalStatus suspensionStatus isActive rejectionReason suspensionReason'
+  );
+  if (
+    !seller ||
+    seller.isActive === false ||
+    seller.suspensionStatus === 'SUSPENDED' ||
+    seller.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
+  ) {
+    throw new ApiError(
+      403,
+      seller?.suspensionReason ||
+        seller?.rejectionReason ||
+        'Only approved and active sellers can respond to offers'
+    );
+  }
+}
+
+// @desc    Create or reuse buyer-seller chat thread and emit real-time offer card message via Socket.IO
+// @layer   Service Helper
+// @access  Internal
+// Ye helper conversation dhoondhkar offer card chat message post karta hai aur real-time offer:updated sockets emit karta hai.
 async function syncChatOfferCard({
   listing,
   buyerId,
@@ -76,6 +104,10 @@ async function syncChatOfferCard({
   return { conv, msg };
 }
 
+// @desc    Ensure listing is ACTIVE and has enough unreserved stock before accepting offer or reserving
+// @layer   Service Helper
+// @access  Internal
+// Ye helper SOLD/INACTIVE ya already reserved listing par offer acceptance ya double reservation rokta hai.
 function assertAvailableForOfferOrReserve(listing, qty = 1) {
   if (listing.status === LISTING_STATUSES.SOLD || listing.inventoryStatus === INVENTORY_STATUSES.SOLD) {
     throw new ApiError(409, 'This listing has already been sold');
@@ -89,6 +121,10 @@ function assertAvailableForOfferOrReserve(listing, qty = 1) {
   }
 }
 
+// @desc    Submit a buyer price offer, schedule auto-expiry job, sync chat offer card, and capture CRM lead
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function offer service ke 'createBuyerOffer' operation se related hai — duplicate pending offer rokkar 1st round offer aur expiration timer create karta hai.
 export async function createBuyerOffer(buyerUser, payload) {
   const { listingId, offeredPrice, quantity = 1, note = '', expiresInHours = 48 } = payload;
 
@@ -124,6 +160,8 @@ export async function createBuyerOffer(buyerUser, payload) {
     buyerId: buyerUser._id,
     originalListingPrice: listing.price,
     offeredPrice: Number(offeredPrice),
+    lastActionByRole: 'BUYER',
+    negotiationRound: 1,
     quantity,
     note,
     status: OFFER_STATUSES.PENDING,
@@ -184,6 +222,10 @@ export async function createBuyerOffer(buyerUser, payload) {
   return offer;
 }
 
+// @desc    Paginate offers received by a seller tenant filterable by status or listingId
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_OFFERS Staff)
+// Ye function offer service ke 'listSellerOffers' operation se related hai — seller ko aayi saari price offers aur buyer details list karta hai.
 export async function listSellerOffers(sellerTenantId, query = {}) {
   const { status, listingId, page = 1, limit = 30 } = query;
   const filter = { sellerId: sellerTenantId };
@@ -213,6 +255,10 @@ export async function listSellerOffers(sellerTenantId, query = {}) {
   };
 }
 
+// @desc    List all submitted offers & seller counter-offers belonging to a buyer
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function offer service ke 'listBuyerOffers' operation se related hai — customer ke saare bheje offers history ke saath return karta hai.
 export async function listBuyerOffers(buyerId) {
   return Offer.find({ buyerId })
     .sort({ createdAt: -1 })
@@ -220,6 +266,10 @@ export async function listBuyerOffers(buyerId) {
     .populate('sellerId', 'name profileImage');
 }
 
+// @desc    Fetch full offer negotiation history strictly for buyer or seller participant
+// @layer   Service
+// @access  Private (Buyer / Seller Participant)
+// Ye function offer service ke 'getOfferById' operation se related hai — participant verify karke single offer ki negotiation rounds deta hai.
 export async function getOfferById(offerId, actorUserId, sellerTenantId = null) {
   const offer = await Offer.findById(offerId)
     .populate('listingId', 'title price images status inventoryStatus')
@@ -238,6 +288,10 @@ export async function getOfferById(offerId, actorUserId, sellerTenantId = null) 
   return offer;
 }
 
+// @desc    Accept offer/counter-offer price and reserve stock (never automatically marks listing SOLD)
+// @layer   Service
+// @access  Private (Counterparty Buyer / Approved Seller)
+// Ye function offer service ke 'acceptOffer' operation se related hai — agreed price lock karke temporary inventory reservation banata hai bina order auto-complete kiye.
 export async function acceptOffer(offerId, actorUser, sellerTenantId = null, payload = {}) {
   const offer = await Offer.findById(offerId);
   if (!offer) throw new ApiError(404, 'Offer not found');
@@ -250,8 +304,17 @@ export async function acceptOffer(offerId, actorUser, sellerTenantId = null, pay
   if (offer.status === OFFER_STATUSES.PENDING && !isSellerSide) {
     throw new ApiError(403, 'Only the seller can accept a pending offer');
   }
-  if (offer.status === OFFER_STATUSES.COUNTERED && !isBuyerSide) {
-    throw new ApiError(403, 'Only the buyer can accept a counter-offer');
+  if (offer.status === OFFER_STATUSES.COUNTERED) {
+    const lastRole = offer.lastActionByRole || 'SELLER';
+    if (lastRole === 'SELLER' && !isBuyerSide) {
+      throw new ApiError(403, 'Only the buyer can accept a seller counter-offer');
+    }
+    if (lastRole === 'BUYER' && !isSellerSide) {
+      throw new ApiError(403, 'Only the seller can accept a buyer counter-offer');
+    }
+  }
+  if (isSellerSide) {
+    await assertApprovedSellerProfile(offer.sellerId);
   }
   if (![OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED].includes(offer.status)) {
     throw new ApiError(400, `Cannot accept an offer in ${offer.status} state`);
@@ -337,6 +400,10 @@ export async function acceptOffer(offerId, actorUser, sellerTenantId = null, pay
   return { offer, reservation };
 }
 
+// @desc    Decline a pending or countered offer with optional reason and notify counterparty
+// @layer   Service
+// @access  Private (Buyer / Approved Seller)
+// Ye function offer service ke 'rejectOffer' operation se related hai — offer REJECTED mark karke chat card aur counterparty notification bhejta hai.
 export async function rejectOffer(offerId, actorUser, sellerTenantId = null, reason = '') {
   const offer = await Offer.findById(offerId);
   if (!offer) throw new ApiError(404, 'Offer not found');
@@ -348,6 +415,9 @@ export async function rejectOffer(offerId, actorUser, sellerTenantId = null, rea
 
   if (!isSellerSide && !isBuyerSide) {
     throw new ApiError(403, 'Not authorized to reject this offer');
+  }
+  if (isSellerSide && offer.status === OFFER_STATUSES.PENDING) {
+    await assertApprovedSellerProfile(offer.sellerId);
   }
   if (![OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED].includes(offer.status)) {
     throw new ApiError(400, `Cannot reject an offer in ${offer.status} state`);
@@ -400,6 +470,10 @@ export async function rejectOffer(offerId, actorUser, sellerTenantId = null, rea
   return offer;
 }
 
+// @desc    Conduct alternating buyer-seller counter-offer turn with round tracking & renewed expiry
+// @layer   Service
+// @access  Private (Counterparty Buyer / Approved Seller)
+// Ye function offer service ke 'counterOffer' operation se related hai — alternating lastActionByRole check karke previousOfferId link, round increment aur counter-offer price save karta hai.
 export async function counterOffer(offerId, actorUser, sellerTenantId, payload) {
   const offer = await Offer.findById(offerId);
   if (!offer) throw new ApiError(404, 'Offer not found');
@@ -407,8 +481,25 @@ export async function counterOffer(offerId, actorUser, sellerTenantId, payload) 
   const isSellerSide =
     offer.sellerId.toString() === actorUser._id.toString() ||
     (sellerTenantId && offer.sellerId.toString() === sellerTenantId.toString());
-  if (!isSellerSide) {
-    throw new ApiError(403, 'Only the seller can submit a counter-offer');
+  const isBuyerSide = offer.buyerId.toString() === actorUser._id.toString();
+
+  if (!isSellerSide && !isBuyerSide) {
+    throw new ApiError(403, 'Only negotiation participants can submit a counter-offer');
+  }
+  if (offer.status === OFFER_STATUSES.PENDING && !isSellerSide) {
+    throw new ApiError(403, 'Only the seller can counter a pending buyer offer');
+  }
+  if (offer.status === OFFER_STATUSES.COUNTERED) {
+    const lastRole = offer.lastActionByRole || 'SELLER';
+    if (lastRole === 'SELLER' && !isBuyerSide) {
+      throw new ApiError(403, 'Waiting for buyer response to your counter-offer');
+    }
+    if (lastRole === 'BUYER' && !isSellerSide) {
+      throw new ApiError(403, 'Waiting for seller response to your counter-offer');
+    }
+  }
+  if (isSellerSide) {
+    await assertApprovedSellerProfile(offer.sellerId);
   }
   if (![OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED].includes(offer.status)) {
     throw new ApiError(400, `Cannot counter an offer in ${offer.status} state`);
@@ -422,16 +513,27 @@ export async function counterOffer(offerId, actorUser, sellerTenantId, payload) 
     Date.now() + Math.min(168, Math.max(1, Number(payload.expiresInHours) || 48)) * 3600 * 1000
   );
 
-  offer.counterPrice = Number(payload.counterPrice);
-  offer.sellerNote = payload.note || '';
+  const actorRole = isSellerSide ? 'SELLER' : 'BUYER';
+  const counterAmt = Number(payload.counterPrice);
+  const recipientId = isSellerSide ? offer.buyerId : offer.sellerId;
+
+  offer.previousOfferId = offer._id;
+  offer.counterPrice = counterAmt;
+  offer.lastActionByRole = actorRole;
+  offer.negotiationRound = (offer.negotiationRound || 1) + 1;
+  if (isSellerSide) {
+    offer.sellerNote = payload.note || '';
+  } else if (payload.note) {
+    offer.note = payload.note;
+  }
   offer.status = OFFER_STATUSES.COUNTERED;
   offer.respondedAt = new Date();
   offer.expiresAt = nextExpiry;
   offer.history.push({
     action: 'COUNTER_OFFERED',
     actorId: actorUser._id,
-    actorRole: 'SELLER',
-    price: Number(payload.counterPrice),
+    actorRole,
+    price: counterAmt,
     note: payload.note || '',
   });
   await offer.save();
@@ -448,29 +550,36 @@ export async function counterOffer(offerId, actorUser, sellerTenantId, payload) 
     buyerId: offer.buyerId,
     sellerId: offer.sellerId,
     senderId: actorUser._id,
-    receiverId: offer.buyerId,
+    receiverId: recipientId,
     offer,
-    text: `Seller counter-offer: ₹${offer.counterPrice.toLocaleString('en-IN')}${payload.note ? ` — "${payload.note}"` : ''}`,
+    text: `${isSellerSide ? 'Seller' : 'Buyer'} counter-offer: ₹${counterAmt.toLocaleString('en-IN')}${payload.note ? ` — "${payload.note}"` : ''}`,
   });
 
-  await recordLeadSellerResponse({
-    sellerId: offer.sellerId,
-    buyerId: offer.buyerId,
-    listingId: offer.listingId,
-  });
+  if (isSellerSide) {
+    await recordLeadSellerResponse({
+      sellerId: offer.sellerId,
+      buyerId: offer.buyerId,
+      listingId: offer.listingId,
+    });
+  }
 
   await createNotification({
-    userId: offer.buyerId,
+    userId: recipientId,
     type: NOTIFICATION_TYPES.OFFER_COUNTERED,
-    title: 'Seller sent a counter-offer',
-    body: `Seller countered "${listing.title}" at ₹${offer.counterPrice.toLocaleString('en-IN')}.`,
-    link: '/buyer',
+    category: 'OFFERS',
+    title: isSellerSide ? 'Seller sent a counter-offer' : 'Buyer sent a counter-offer',
+    body: `${isSellerSide ? 'Seller' : 'Buyer'} countered "${listing.title}" at ₹${counterAmt.toLocaleString('en-IN')}.`,
+    link: isSellerSide ? '/buyer/offers' : '/seller/offers',
     metadata: { offerId: offer._id, listingId: listing._id },
   });
 
   return offer;
 }
 
+// @desc    Allow buyer to withdraw a pending/countered offer before acceptance
+// @layer   Service
+// @access  Private (Offer Owner Buyer)
+// Ye function offer service ke 'withdrawOffer' operation se related hai — buyer ka open offer WITHDRAWN mark karke expiry timer cancel karta hai.
 export async function withdrawOffer(offerId, buyerUserId) {
   const offer = await Offer.findById(offerId);
   if (!offer) throw new ApiError(404, 'Offer not found');
@@ -494,6 +603,10 @@ export async function withdrawOffer(offerId, buyerUserId) {
   return offer;
 }
 
+// @desc    Manually create a timed seller inventory hold on a listing and schedule auto-release job
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function offer service ke 'reserveListingManually' operation se related hai — product stock kuch ghanto ke liye buyer ke naam reserve karta hai.
 export async function reserveListingManually(sellerTenantId, listingId, payload = {}) {
   const listing = await Listing.findOne({ _id: listingId, sellerId: sellerTenantId });
   if (!listing) throw new ApiError(404, 'Listing not found');
@@ -530,6 +643,10 @@ export async function reserveListingManually(sellerTenantId, listingId, payload 
   return { reservation, listing };
 }
 
+// @desc    Release an active manual or offer reservation early and restore listing availability
+// @layer   Service
+// @access  Private (Approved Seller Owner)
+// Ye function offer service ke 'releaseReservation' operation se related hai — reservation release karke listing inventoryStatus phir se AVAILABLE karta hai.
 export async function releaseReservation(sellerTenantId, reservationId) {
   const reservation = await Reservation.findOne({
     _id: reservationId,
@@ -557,6 +674,10 @@ export async function releaseReservation(sellerTenantId, reservationId) {
   return { reservation, listing };
 }
 
+// @desc    List inventory reservations held under the seller tenant
+// @layer   Service
+// @access  Private (Approved Seller)
+// Ye function offer service ke 'listSellerReservations' operation se related hai — seller ke active aur past inventory holds laata hai.
 export async function listSellerReservations(sellerTenantId) {
   return Reservation.find({ sellerId: sellerTenantId })
     .sort({ createdAt: -1 })

@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Reusable Seller Listing Template Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema ListingTemplate model ke 'reusable listing drafts' operation se related hai — sellers ke baar-baar use hone wale listing templates store karta hai.
 const listingTemplateSchema = new mongoose.Schema(
   {
     sellerId: {

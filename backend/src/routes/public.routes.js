@@ -13,6 +13,10 @@ import { fastPublicCache } from '../utils/fastCache.js';
 
 const router = Router();
 
+// @desc    Fetch public platform configuration, branding, and feature flags (cached 30s)
+// @route   GET /api/public/settings
+// @access  Public
+// Ye route public module ke 'getSettings' operation se related hai — frontend branding, maintenance mode aur onboarding toggles deta hai.
 router.get(
   '/settings',
   fastPublicCache({ namespace: 'public:', ttlMs: 30000, cacheControl: 'public, max-age=30, stale-while-revalidate=60' }),
@@ -27,6 +31,10 @@ router.get(
   })
 );
 
+// @desc    Fetch list of all published CMS informational pages
+// @route   GET /api/public/cms
+// @access  Public
+// Ye route public module ke 'getCmsList' operation se related hai — published static/help CMS pages ki summary list return karta hai.
 router.get(
   '/cms',
   fastPublicCache({ namespace: 'public:', ttlMs: 30000, cacheControl: 'public, max-age=30, stale-while-revalidate=60' }),
@@ -42,6 +50,10 @@ router.get(
   })
 );
 
+// @desc    Fetch single published CMS page by slug (About, Privacy, Terms, Safety)
+// @route   GET /api/public/cms/:slug
+// @access  Public
+// Ye route public module ke 'getCmsBySlug' operation se related hai — slug ke basis par published CMS page content fetch karta hai.
 router.get(
   '/cms/:slug',
   fastPublicCache({ namespace: 'public:', ttlMs: 30000, cacheControl: 'public, max-age=30, stale-while-revalidate=60' }),
@@ -56,6 +68,10 @@ router.get(
   })
 );
 
+// @desc    Generate dynamic XML sitemap of active listings and public seller stores for SEO
+// @route   GET /api/public/sitemap.xml
+// @access  Public
+// Ye route public module ke 'getSitemap' operation se related hai — search engine indexing ke liye dynamic XML sitemap generate karta hai.
 router.get(
   '/sitemap.xml',
   asyncHandler(async (_req, res) => {
@@ -84,6 +100,10 @@ router.get(
   })
 );
 
+// @desc    Subscribe email address to marketplace updates and newsletter
+// @route   POST /api/public/subscribe
+// @access  Public
+// Ye route public module ke 'subscribeNewsletter' operation se related hai — email validate karke newsletter subscriber list mein save karta hai.
 router.post(
   '/subscribe',
   asyncHandler(async (req, res) => {

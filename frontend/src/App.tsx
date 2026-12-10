@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { CompareProvider } from './context/CompareContext';
+import { WishlistProvider } from './context/WishlistContext';
 import { ProtectedRoute } from './components/common/ProtectedRoute';
 import { PageRouteSkeleton } from './components/common/SkeletonLoader';
 import { PublicLayout } from './layouts/PublicLayout';
@@ -24,6 +25,9 @@ const ForgotPasswordPage = lazy(() => import('./panels/public/ForgotPasswordPage
 const ResetPasswordPage = lazy(() => import('./panels/public/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
 const ProfilePage = lazy(() => import('./panels/public/ProfilePage').then((m) => ({ default: m.ProfilePage })));
 const VoiceAssistantPage = lazy(() => import('./panels/public/VoiceAssistantPage').then((m) => ({ default: m.VoiceAssistantPage })));
+const SellHubPage = lazy(() => import('./panels/public/SellShowcasePages').then((m) => ({ default: m.SellHubPage })));
+const SellPlansPage = lazy(() => import('./panels/public/SellShowcasePages').then((m) => ({ default: m.SellPlansPage })));
+const SellHelpPage = lazy(() => import('./panels/public/SellShowcasePages').then((m) => ({ default: m.SellHelpPage })));
 
 const CustomerDashboardPage = lazy(() => import('./panels/customer/CustomerDashboardPage').then((m) => ({ default: m.CustomerDashboardPage })));
 const CustomerWishlistPage = lazy(() => import('./panels/customer/CustomerWishlistPage').then((m) => ({ default: m.CustomerWishlistPage })));
@@ -31,6 +35,7 @@ const CustomerSavedSearchesPage = lazy(() => import('./panels/customer/CustomerS
 const CustomerPriceAlertsPage = lazy(() => import('./panels/customer/CustomerPriceAlertsPage').then((m) => ({ default: m.CustomerPriceAlertsPage })));
 const CustomerRecentlyViewedPage = lazy(() => import('./panels/customer/CustomerRecentlyViewedPage').then((m) => ({ default: m.CustomerRecentlyViewedPage })));
 const CustomerMessagesPage = lazy(() => import('./panels/customer/CustomerMessagesPage').then((m) => ({ default: m.CustomerMessagesPage })));
+const DealsPage = lazy(() => import('./panels/common/DealsPage').then((m) => ({ default: m.DealsPage })));
 const CustomerOrdersPage = lazy(() => import('./panels/customer/CustomerOrdersPage').then((m) => ({ default: m.CustomerOrdersPage })));
 const CustomerOffersPage = lazy(() => import('./panels/customer/CustomerOffersPage').then((m) => ({ default: m.CustomerOffersPage })));
 const CustomerNotificationsPage = lazy(() => import('./panels/customer/CustomerNotificationsPage').then((m) => ({ default: m.CustomerNotificationsPage })));
@@ -41,6 +46,7 @@ const CustomerSettingsPage = lazy(() => import('./panels/customer/CustomerSettin
 
 const SellerLoginPage = lazy(() => import('./panels/seller/SellerLoginPage').then((m) => ({ default: m.SellerLoginPage })));
 const SellerRegisterPage = lazy(() => import('./panels/seller/SellerRegisterPage').then((m) => ({ default: m.SellerRegisterPage })));
+const BecomeSellerPage = lazy(() => import('./panels/seller/BecomeSellerPage').then((m) => ({ default: m.BecomeSellerPage })));
 const SellerForgotPasswordPage = lazy(() => import('./panels/seller/SellerForgotPasswordPage').then((m) => ({ default: m.SellerForgotPasswordPage })));
 const SellerResetPasswordPage = lazy(() => import('./panels/seller/SellerResetPasswordPage').then((m) => ({ default: m.SellerResetPasswordPage })));
 const AcceptStaffInvitePage = lazy(() => import('./panels/seller/AcceptStaffInvitePage').then((m) => ({ default: m.AcceptStaffInvitePage })));
@@ -65,6 +71,7 @@ const SellerSettingsPage = lazy(() => import('./panels/seller/SellerSettingsPage
 const SellerSupportPage = lazy(() => import('./panels/seller/SellerSupportPage').then((m) => ({ default: m.SellerSupportPage })));
 
 const AdminDashboardPage = lazy(() => import('./panels/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
+const AdminSellerDetailsPage = lazy(() => import('./panels/admin/AdminSellerDetailsPage').then((m) => ({ default: m.AdminSellerDetailsPage })));
 const AdminLoginPage = lazy(() => import('./panels/admin/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })));
 const SuperAdminDashboardPage = lazy(() => import('./panels/super-admin/SuperAdminDashboardPage').then((m) => ({ default: m.SuperAdminDashboardPage })));
 
@@ -86,8 +93,9 @@ export function App() {
       <AuthProvider>
         <CompareProvider>
           <BrowserRouter>
-            <ScrollToTop />
-            <Suspense fallback={<PageLoader />}>
+            <WishlistProvider>
+              <ScrollToTop />
+              <Suspense fallback={<PageLoader />}>
               <Routes>
                 <Route element={<PublicLayout />}>
                   <Route path="/" element={<HomePage />} />
@@ -102,48 +110,58 @@ export function App() {
                   <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                   <Route path="/reset-password" element={<ResetPasswordPage />} />
                   <Route path="/voice-assistant" element={<VoiceAssistantPage />} />
+                  <Route path="/sell" element={<SellHubPage />} />
+                  <Route path="/sell/plans" element={<SellPlansPage />} />
+                  <Route path="/sell/help" element={<SellHelpPage />} />
 
-                  <Route element={<ProtectedRoute allowedRoles={['USER', 'ADMIN', 'SUPER_ADMIN']} />}>
+                  <Route element={<ProtectedRoute allowedRoles={['BUYER', 'SELLER', 'ADMIN', 'SUPER_ADMIN']} />}>
                     <Route path="/profile" element={<ProfilePage />} />
                   </Route>
                 </Route>
 
                 {/* Protected Premium Customer Hub Routes */}
-                <Route element={<ProtectedRoute allowedRoles={['USER', 'ADMIN', 'SUPER_ADMIN']} />}>
-                  <Route path="/buyer" element={<CustomerLayout />}>
-                    <Route index element={<CustomerDashboardPage />} />
-                    <Route path="wishlist" element={<CustomerWishlistPage />} />
-                    <Route path="saved-searches" element={<CustomerSavedSearchesPage />} />
-                    <Route path="price-alerts" element={<CustomerPriceAlertsPage />} />
-                    <Route path="recently-viewed" element={<CustomerRecentlyViewedPage />} />
-                    <Route path="messages" element={<CustomerMessagesPage mode="all" />} />
-                    <Route path="seller-chats" element={<CustomerMessagesPage mode="seller-chats" />} />
-                    <Route path="orders" element={<CustomerOrdersPage view="orders" />} />
-                    <Route path="invoices" element={<CustomerOrdersPage view="invoices" />} />
-                    <Route path="offers" element={<CustomerOffersPage />} />
-                    <Route path="notifications" element={<CustomerNotificationsPage />} />
-                    <Route path="disputes" element={<CustomerDisputesPage />} />
-                    <Route path="reviews" element={<CustomerReviewsPage />} />
-                    <Route path="addresses" element={<CustomerAddressesPage />} />
-                    <Route path="settings" element={<CustomerSettingsPage />} />
+                  <Route element={<ProtectedRoute allowedRoles={['BUYER']} />}>
+                    <Route path="/buyer" element={<CustomerLayout />}>
+                      <Route index element={<CustomerDashboardPage />} />
+                      <Route path="wishlist" element={<CustomerWishlistPage />} />
+                      <Route path="saved-searches" element={<CustomerSavedSearchesPage />} />
+                      <Route path="price-alerts" element={<CustomerPriceAlertsPage />} />
+                      <Route path="recently-viewed" element={<CustomerRecentlyViewedPage />} />
+                      <Route path="messages" element={<CustomerMessagesPage mode="all" />} />
+                      <Route path="seller-chats" element={<CustomerMessagesPage mode="seller-chats" />} />
+                      <Route path="orders" element={<CustomerOrdersPage view="orders" />} />
+                      <Route path="invoices" element={<CustomerOrdersPage view="invoices" />} />
+                      <Route path="offers" element={<CustomerOffersPage />} />
+                      <Route path="deals" element={<DealsPage mode="buyer" />} />
+                      <Route path="notifications" element={<CustomerNotificationsPage />} />
+                      <Route path="disputes" element={<CustomerDisputesPage />} />
+                      <Route path="reviews" element={<CustomerReviewsPage />} />
+                      <Route path="addresses" element={<CustomerAddressesPage />} />
+                      <Route path="settings" element={<CustomerSettingsPage />} />
+                      <Route path="become-seller" element={<BecomeSellerPage />} />
+                    </Route>
                   </Route>
-                </Route>
 
-                {/* Dedicated Seller Auth Routes */}
-                <Route path="/seller/login" element={<SellerLoginPage />} />
-                <Route path="/seller/register" element={<SellerRegisterPage />} />
-                <Route path="/seller/forgot-password" element={<SellerForgotPasswordPage />} />
-                <Route path="/seller/reset-password" element={<SellerResetPasswordPage />} />
-                <Route path="/seller/accept-invite" element={<AcceptStaffInvitePage />} />
+                  <Route element={<ProtectedRoute allowedRoles={['BUYER', 'SELLER', 'ADMIN', 'SUPER_ADMIN']} />}>
+                    <Route path="/become-seller" element={<BecomeSellerPage />} />
+                  </Route>
 
-                {/* Protected Seller Panel Routes */}
-                <Route element={<ProtectedRoute allowedRoles={['USER', 'ADMIN', 'SUPER_ADMIN']} />}>
+                  {/* Dedicated Seller Auth Routes */}
+                  <Route path="/seller/login" element={<SellerLoginPage />} />
+                  <Route path="/seller/register" element={<SellerRegisterPage />} />
+                  <Route path="/seller/forgot-password" element={<SellerForgotPasswordPage />} />
+                  <Route path="/seller/reset-password" element={<SellerResetPasswordPage />} />
+                  <Route path="/seller/accept-invite" element={<AcceptStaffInvitePage />} />
+
+                  {/* Protected Seller Panel Routes (Requires SELLER role AND APPROVED sellerStatus) */}
+                  <Route element={<ProtectedRoute allowedRoles={['SELLER']} requireApprovedSeller />}>
                   <Route path="/seller" element={<SellerLayout />}>
                     <Route index element={<SellerDashboardPage />} />
                     <Route path="post-ad" element={<PostAdPage />} />
                     <Route path="edit-ad/:id" element={<PostAdPage />} />
                     <Route path="listings" element={<MyListingsPage />} />
                     <Route path="offers" element={<SellerOffersPage />} />
+                    <Route path="deals" element={<DealsPage mode="seller" />} />
                     <Route path="leads" element={<SellerLeadsPage />} />
                     <Route path="messages" element={<SellerMessagesPage />} />
                     <Route path="orders" element={<SellerOrdersPage />} />
@@ -168,6 +186,7 @@ export function App() {
                 <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'SUPER_ADMIN']} />}>
                   <Route element={<AdminLayout />}>
                     <Route path="/admin" element={<AdminDashboardPage />} />
+                    <Route path="/admin/sellers/:id" element={<AdminSellerDetailsPage />} />
                   </Route>
                 </Route>
 
@@ -179,7 +198,8 @@ export function App() {
 
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
-            </Suspense>
+              </Suspense>
+            </WishlistProvider>
           </BrowserRouter>
         </CompareProvider>
       </AuthProvider>

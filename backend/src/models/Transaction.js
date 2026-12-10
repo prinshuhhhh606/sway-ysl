@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Financial Ledger Transaction Types Enum
+// @layer   Model / Constants
+// @access  Internal (Payments & Ledger)
+// Ye constants Transaction model ke 'ledger transaction types enum' operation se related hai — order payment, platform fee, seller payout, refund aur promotion spend types define karta hai.
 export const TRANSACTION_TYPES = Object.freeze({
   ORDER_PAYMENT: 'ORDER_PAYMENT',
   PLATFORM_FEE: 'PLATFORM_FEE',
@@ -8,6 +12,10 @@ export const TRANSACTION_TYPES = Object.freeze({
   PROMOTION_PAYMENT: 'PROMOTION_PAYMENT',
 });
 
+// @desc    Transaction Settlement Statuses Enum
+// @layer   Model / Constants
+// @access  Internal (Payments & Ledger)
+// Ye constants Transaction model ke 'settlement status enum' operation se related hai — transaction ke PENDING, COMPLETED, FAILED aur REFUNDED states define karta hai.
 export const TRANSACTION_STATUSES = Object.freeze({
   PENDING: 'PENDING',
   COMPLETED: 'COMPLETED',
@@ -15,6 +23,10 @@ export const TRANSACTION_STATUSES = Object.freeze({
   REFUNDED: 'REFUNDED',
 });
 
+// @desc    Seller Financial Transaction Ledger Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Transaction model ke 'financial ledger persistence' operation se related hai — grossAmount, platformFee, netAmount, Razorpay payment IDs aur payout destination store karta hai.
 const transactionSchema = new mongoose.Schema(
   {
     sellerId: {

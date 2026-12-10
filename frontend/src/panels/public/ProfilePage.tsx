@@ -4,9 +4,11 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Download, MapPin, Palette, Trash2, Upload, UserCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getUserRoles } from '../../types/auth.types';
 import { authApi } from '../../api/auth.api';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { ThemeSelector } from '../../components/common/ThemeToggle';
+import { RoleSwitcher } from '../../components/common/RoleSwitcher';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { usePageMeta } from '../../utils/usePageMeta';
 
@@ -147,7 +149,8 @@ export function ProfilePage() {
                 My Profile &amp; Account Controls
               </h1>
               <p className="text-xs text-[var(--color-text-muted)]">
-                {user?.email} · Role: <strong className="text-[var(--color-primary)]">{user?.role}</strong>
+                {user?.email} · Roles:{' '}
+                <strong className="text-[var(--color-primary)]">{getUserRoles(user).join(' · ')}</strong>
               </p>
             </div>
           </div>
@@ -168,6 +171,10 @@ export function ProfilePage() {
             {errorMessage}
           </div>
         )}
+
+        <div className="mt-5">
+          <RoleSwitcher variant="card" currentPanel="public" />
+        </div>
 
         <form onSubmit={handleSubmit(onSubmit)} className="mt-6 grid gap-4 sm:grid-cols-2">
           <div>

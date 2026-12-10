@@ -17,10 +17,13 @@ process.env.JWT_REFRESH_SECRET = 'test_refresh_secret_key_for_prod_readiness_ver
 const { default: app } = await import('../src/app.js');
 const { initSocket } = await import('../src/socket/index.js');
 const { env } = await import('../src/config/env.js');
+const { clearRefreshCookie, setRefreshCookie } = await import('../src/utils/cookies.js');
 const { resetSeedCache } = await import('../src/config/seedDefaults.js');
 const { User, USER_ROLES } = await import('../src/models/User.js');
 const { Seller } = await import('../src/models/Seller.js');
 const { Listing } = await import('../src/models/Listing.js');
+const { Deal } = await import('../src/models/Deal.js');
+const { Conversation } = await import('../src/models/Conversation.js');
 const { Offer } = await import('../src/models/Offer.js');
 const { Order } = await import('../src/models/Order.js');
 const { Transaction } = await import('../src/models/Transaction.js');
@@ -38,6 +41,7 @@ let tempDbPath = null;
 let httpServer = null;
 let serverUrl = '';
 
+// Yeh test helper 'start local mongod' test environment setup aur execution se related hai
 function startLocalMongod(dbPath, port) {
   return new Promise((resolve, reject) => {
     const proc = spawn(SYSTEM_MONGOD, [
@@ -63,6 +67,7 @@ function startLocalMongod(dbPath, port) {
   });
 }
 
+// Yeh test lifecycle hook (before) database aur server test setup/cleanup se related hai
 before(async () => {
   let uri = process.env.TEST_MONGO_URI;
   if (!uri && fs.existsSync(SYSTEM_MONGOD)) {
@@ -87,6 +92,7 @@ before(async () => {
   });
 });
 
+// Yeh test lifecycle hook (after) database aur server test setup/cleanup se related hai
 after(async () => {
   await new Promise((resolve) => {
     if (httpServer) httpServer.close(() => resolve());
@@ -113,6 +119,7 @@ after(async () => {
   }
 });
 
+// Yeh test lifecycle hook (beforeEach) database aur server test setup/cleanup se related hai
 beforeEach(async () => {
   resetSeedCache();
   await Promise.all(
@@ -120,6 +127,7 @@ beforeEach(async () => {
   );
 });
 
+// Yeh test helper 'register customer user' test environment setup aur execution se related hai
 async function registerCustomerUser({ name, email, phone, password = 'Password123' }) {
   const res = await request(app).post('/api/auth/register').send({
     name,
@@ -135,6 +143,7 @@ async function registerCustomerUser({ name, email, phone, password = 'Password12
   };
 }
 
+// Yeh test helper 'create seller and buyer' test environment setup aur execution se related hai
 async function createSellerAndBuyer() {
   const sellerAuth = await registerCustomerUser({
     name: 'Aarav Seller',
@@ -164,7 +173,7 @@ async function createSellerAndBuyer() {
     name: 'Root Super Admin',
     email: 'root@swayysl.in',
     password: 'Password123',
-    role: USER_ROLES.SUPER_ADMIN,
+    roles: [USER_ROLES.SUPER_ADMIN],
     isVerified: true,
   });
   const saLogin = await request(app).post('/api/auth/login').send({
@@ -173,14 +182,232 @@ async function createSellerAndBuyer() {
   });
   assert.equal(saLogin.status, 200);
 
+  // Super Admin approves seller account so downstream listing/order/payout E2E flows run cleanly
+  const approveSeller = await request(app)
+    .patch(`/api/admin/sellers/${sellerAuth.user.id}/verify`)
+    .set('Authorization', `Bearer ${saLogin.body.data.accessToken}`)
+    .send({ kycDecision: 'APPROVED', isVerifiedSeller: true });
+  assert.equal(approveSeller.status, 200);
+
   return {
-    seller: { ...sellerAuth, token: onboard.body.data.accessToken || sellerAuth.token },
+    seller: { ...sellerAuth, user: onboard.body.data.user, token: onboard.body.data.accessToken || sellerAuth.token },
     buyer: buyerAuth,
     superAdmin: { user: saLogin.body.data.user, token: saLogin.body.data.accessToken },
   };
 }
 
+// Yeh test helper 'create deal conversation' test environment setup aur execution se related hai
+async function createDealConversation({ seller, buyer, title, price }) {
+  const listing = await Listing.create({
+    sellerId: seller.user.id,
+    title,
+    category: 'Electronics',
+    description: 'A listing created for direct deal workflow testing.',
+    price,
+    inventoryQuantity: 1,
+    location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+    status: 'ACTIVE',
+  });
+  const messageResponse = await request(app)
+    .post('/api/messages')
+    .set('Authorization', `Bearer ${buyer.token}`)
+    .send({ listingId: listing._id.toString(), text: 'OK done' });
+  assert.equal(messageResponse.status, 201);
+  const conversation = await Conversation.findOne({
+    listingId: listing._id,
+    buyerId: buyer.user.id,
+    sellerId: seller.user.id,
+  });
+  assert.ok(conversation);
+  return { listing, conversation };
+}
+
+// Yeh test suite 'Production Readiness — Security, Onboarding, Payments, Webhooks, RBAC, Jobs, Sockets ' module behaviors verify karne se related hai
 describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBAC, Jobs, Sockets & Voice', () => {
+  // Yeh test case 'requires explicit participant acceptance, enforces one agreed price, and only complet' functionality test karne se related hai
+  it('requires explicit participant acceptance, enforces one agreed price, and only completes inventory after both parties confirm', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+    const { listing, conversation } = await createDealConversation({
+      seller,
+      buyer,
+      title: 'Direct Deal Headphones',
+      price: 600,
+    });
+    assert.equal(await Deal.countDocuments({ conversationId: conversation._id }), 0);
+
+    const requestBody = {
+      listingId: listing._id.toString(),
+      conversationId: conversation._id.toString(),
+      finalAgreedPrice: 450,
+    };
+    const created = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send(requestBody);
+    assert.equal(created.status, 201);
+    assert.equal(created.body.data.deal.status, 'PENDING_CONFIRMATION');
+
+    const duplicate = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send(requestBody);
+    assert.equal(duplicate.status, 201);
+    assert.equal(duplicate.body.data.deal._id, created.body.data.deal._id);
+    assert.equal(await Deal.countDocuments({ conversationId: conversation._id }), 1);
+
+    const initiatorCannotAccept = await request(app)
+      .patch(`/api/deals/${created.body.data.deal._id}/accept`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ agreedPrice: 450 });
+    assert.equal(initiatorCannotAccept.status, 403);
+
+    const sellerCannotChangePrice = await request(app)
+      .patch(`/api/deals/${created.body.data.deal._id}/accept`)
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ agreedPrice: 451 });
+    assert.equal(sellerCannotChangePrice.status, 409);
+
+    const outsider = await registerCustomerUser({
+      name: 'Unrelated User',
+      email: 'unrelated.user@test.in',
+      phone: '9826033333',
+    });
+    const unauthorizedRead = await request(app)
+      .get(`/api/deals/${created.body.data.deal._id}`)
+      .set('Authorization', `Bearer ${outsider.token}`);
+    assert.equal(unauthorizedRead.status, 403);
+
+    const accepted = await request(app)
+      .patch(`/api/deals/${created.body.data.deal._id}/accept`)
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ agreedPrice: 450 });
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.body.data.deal.status, 'CONFIRMED');
+    let unchangedListing = await Listing.findById(listing._id);
+    assert.equal(unchangedListing.status, 'ACTIVE');
+    assert.equal(unchangedListing.inventoryQuantity, 1);
+    assert.equal(unchangedListing.reservedQuantity, 1);
+    assert.equal(await Order.countDocuments({ listingId: listing._id }), 0);
+
+    const buyerDeals = await request(app)
+      .get(`/api/deals/conversation/${conversation._id}`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(buyerDeals.status, 200);
+    assert.equal(buyerDeals.body.data.deals[0].status, 'CONFIRMED');
+
+    const buyerCompletion = await request(app)
+      .patch(`/api/deals/${created.body.data.deal._id}/confirm`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({});
+    assert.equal(buyerCompletion.status, 200);
+    unchangedListing = await Listing.findById(listing._id);
+    assert.equal(unchangedListing.status, 'ACTIVE');
+    assert.equal(unchangedListing.inventoryQuantity, 1);
+
+    const sellerCompletion = await request(app)
+      .patch(`/api/deals/${created.body.data.deal._id}/confirm`)
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({});
+    assert.equal(sellerCompletion.status, 200);
+    assert.equal(sellerCompletion.body.data.deal.status, 'COMPLETED');
+    const completedListing = await Listing.findById(listing._id);
+    assert.equal(completedListing.status, 'SOLD');
+    assert.equal(completedListing.inventoryQuantity, 0);
+  });
+
+  // Yeh test case 'supports seller-initiated requests, rejection, initiator cancellation, and expiration' functionality test karne se related hai
+  it('supports seller-initiated requests, rejection, initiator cancellation, and expiration', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+    const { listing, conversation } = await createDealConversation({
+      seller,
+      buyer,
+      title: 'Deal Lifecycle Speaker',
+      price: 800,
+    });
+
+    const buyerRequest = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        listingId: listing._id.toString(),
+        conversationId: conversation._id.toString(),
+        finalAgreedPrice: 700,
+      });
+    assert.equal(buyerRequest.status, 201);
+    const cancelled = await request(app)
+      .patch(`/api/deals/${buyerRequest.body.data.deal._id}/cancel`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({});
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.body.data.deal.status, 'CANCELLED');
+
+    const sellerRequest = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({
+        listingId: listing._id.toString(),
+        conversationId: conversation._id.toString(),
+        finalAgreedPrice: 710,
+      });
+    assert.equal(sellerRequest.status, 201);
+    const buyerAccepted = await request(app)
+      .patch(`/api/deals/${sellerRequest.body.data.deal._id}/accept`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ agreedPrice: 710 });
+    assert.equal(buyerAccepted.status, 200);
+    assert.equal(buyerAccepted.body.data.deal.status, 'CONFIRMED');
+
+    const rejectionContext = await createDealConversation({
+      seller,
+      buyer,
+      title: 'Rejected Deal Camera',
+      price: 950,
+    });
+    const rejectedRequest = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        listingId: rejectionContext.listing._id.toString(),
+        conversationId: rejectionContext.conversation._id.toString(),
+        finalAgreedPrice: 900,
+      });
+    assert.equal(rejectedRequest.status, 201);
+    const rejected = await request(app)
+      .patch(`/api/deals/${rejectedRequest.body.data.deal._id}/reject`)
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ reason: 'Price is not acceptable' });
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.body.data.deal.status, 'REJECTED');
+
+    const expiredContext = await createDealConversation({
+      seller,
+      buyer,
+      title: 'Expired Deal Tablet',
+      price: 1200,
+    });
+    const expiringRequest = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        listingId: expiredContext.listing._id.toString(),
+        conversationId: expiredContext.conversation._id.toString(),
+        finalAgreedPrice: 1100,
+      });
+    assert.equal(expiringRequest.status, 201);
+    await Deal.updateOne(
+      { _id: expiringRequest.body.data.deal._id },
+      { $set: { expiresAt: new Date(Date.now() - 1000) } }
+    );
+    const expiredAccept = await request(app)
+      .patch(`/api/deals/${expiringRequest.body.data.deal._id}/accept`)
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ agreedPrice: 1100 });
+    assert.equal(expiredAccept.status, 410);
+    const expiredDeal = await Deal.findById(expiringRequest.body.data.deal._id);
+    assert.equal(expiredDeal.status, 'CANCELLED');
+  });
+
+  // Yeh test case 'onboards unified USER via /api/seller/onboard without duplicating User records and bl' functionality test karne se related hai
   it('onboards unified USER via /api/seller/onboard without duplicating User records and blocks phone collision', async () => {
     const { seller, buyer } = await createSellerAndBuyer();
 
@@ -210,6 +437,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     assert.equal(collision.status, 409);
   });
 
+  // Yeh test case 'prevents order price tampering, keeps new prepaid orders PENDING, enforces atomic cou' functionality test karne se related hai
   it('prevents order price tampering, keeps new prepaid orders PENDING, enforces atomic coupon limits, and refunds on buyer cancel when PAID', async () => {
     const { seller, buyer } = await createSellerAndBuyer();
 
@@ -296,6 +524,78 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     assert.equal(listingRestored.inventoryQuantity, 2);
   });
 
+  // Yeh test case 'requires complete delivery and payment details for online checkout before reserving i' functionality test karne se related hai
+  it('requires complete delivery and payment details for online checkout before reserving inventory', async () => {
+    const { seller, buyer } = await createSellerAndBuyer();
+    const listing = await Listing.create({
+      sellerId: seller.user.id,
+      title: 'Sony WH-1000XM5 Headphones',
+      category: 'Electronics',
+      description: 'Original packaging with warranty card available in Indore.',
+      price: 18000,
+      inventoryQuantity: 1,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: 'ACTIVE',
+    });
+
+    const incompleteCheckout = await request(app)
+      .post(`/api/orders/listing/${listing._id}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        onlineCheckoutFlow: true,
+        paymentMethod: 'RAZORPAY',
+        paymentPreference: 'UPI',
+      });
+    assert.equal(incompleteCheckout.status, 400);
+    assert.equal(await Order.countDocuments({ listingId: listing._id }), 0);
+
+    const invalidPinCheckout = await request(app)
+      .post(`/api/orders/listing/${listing._id}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        onlineCheckoutFlow: true,
+        paymentMethod: 'RAZORPAY',
+        paymentPreference: 'UPI',
+        fullName: 'Aarav Buyer',
+        line1: '12 Vijay Nagar, Scheme 54',
+        city: 'Indore',
+        state: 'Madhya Pradesh',
+        pincode: '4520',
+        phone: '9876543210',
+      });
+    assert.equal(invalidPinCheckout.status, 400);
+    assert.equal((await Listing.findById(listing._id)).inventoryQuantity, 1);
+
+    const checkout = await request(app)
+      .post(`/api/orders/listing/${listing._id}`)
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        onlineCheckoutFlow: true,
+        paymentMethod: 'RAZORPAY',
+        paymentPreference: 'UPI',
+        fullName: 'Aarav Buyer',
+        line1: '12 Vijay Nagar, Scheme 54',
+        city: 'Indore',
+        state: 'Madhya Pradesh',
+        pincode: '452001',
+        phone: '+91 98765-43210',
+      });
+
+    assert.equal(checkout.status, 201);
+    assert.equal(checkout.body.data.order.status, 'PENDING_PAYMENT');
+    assert.equal(checkout.body.data.order.paymentStatus, 'PENDING');
+    assert.deepEqual(checkout.body.data.order.shippingAddress, {
+      fullName: 'Aarav Buyer',
+      line1: '12 Vijay Nagar, Scheme 54',
+      city: 'Indore',
+      state: 'Madhya Pradesh',
+      pincode: '452001',
+      maskedPhone: 'XXXXXXXXXX3210',
+    });
+    assert.equal((await Listing.findById(listing._id)).inventoryQuantity, 0);
+  });
+
+  // Yeh test case 'verifies order Razorpay HMAC signatures and idempotent raw-body webhook events' functionality test karne se related hai
   it('verifies order Razorpay HMAC signatures and idempotent raw-body webhook events', async () => {
     const { seller, buyer } = await createSellerAndBuyer();
     const listing = await Listing.create({
@@ -427,6 +727,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     }
   });
 
+  // Yeh test case 'requires Admin finance approval for seller payouts, enforces granular Admin RBAC, and' functionality test karne se related hai
   it('requires Admin finance approval for seller payouts, enforces granular Admin RBAC, and keeps AuditLogs immutable', async () => {
     const { seller, buyer, superAdmin } = await createSellerAndBuyer();
 
@@ -552,6 +853,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     );
   });
 
+  // Yeh test case 'hides suspended sellers and expired listings from public discovery and enforces bidir' functionality test karne se related hai
   it('hides suspended sellers and expired listings from public discovery and enforces bidirectional chat blocks', async () => {
     const { seller, buyer, superAdmin } = await createSellerAndBuyer();
 
@@ -608,6 +910,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     assert.equal(afterSuspendDetail.status, 404);
   });
 
+  // Yeh test case 'enforces authorized Socket.IO sellerTenant:join rooms and disconnects active sockets ' functionality test karne se related hai
   it('enforces authorized Socket.IO sellerTenant:join rooms and disconnects active sockets upon logout', async () => {
     const { seller, buyer } = await createSellerAndBuyer();
 
@@ -655,6 +958,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     }
   });
 
+  // Yeh test case 'recovers stale locked ScheduledJobs, runs DAILY saved-search digests without duplicat' functionality test karne se related hai
   it('recovers stale locked ScheduledJobs, runs DAILY saved-search digests without duplicates, and parses multilingual voice search queries', async () => {
     const { seller, buyer } = await createSellerAndBuyer();
 
@@ -736,6 +1040,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     assert.ok(voiceRes.body.data.results.some((r) => r._id === listing._id.toString()));
   });
 
+  // Yeh test case 'serves unified /api/catalog and ultra-fast RAM X-Cache HIT with immediate mutation in' functionality test karne se related hai
   it('serves unified /api/catalog and ultra-fast RAM X-Cache HIT with immediate mutation invalidation', async () => {
     const { seller, superAdmin } = await createSellerAndBuyer();
 
@@ -780,6 +1085,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     assert.ok(statsRes.body.cache.hits >= 1);
   });
 
+  // Yeh test case 'enforces PriceAlert isolation, triggers price drop alerts, manages default addresses,' functionality test karne se related hai
   it('enforces PriceAlert isolation, triggers price drop alerts, manages default addresses, and recalculates review ratings on edit/delete', async () => {
     const { seller, buyer } = await createSellerAndBuyer();
     const otherUser = await registerCustomerUser({
@@ -952,5 +1258,69 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     assert.equal(buyerDash.body.data.summary.priceAlertsCount, 1);
     assert.ok(buyerDash.body.data.summary.unreadNotificationsCount >= 1);
     assert.equal(buyerDash.body.data.summary.offersCount, 1);
+  });
+
+  // Yeh test case 'supports Render/Vercel CORS, proxy trust, health probes, and cross-site cookie parity' functionality test karne se related hai
+  it('supports Render/Vercel CORS, proxy trust, health probes, and cross-site cookie parity', async () => {
+    assert.equal(app.get('trust proxy'), 1);
+
+    const rootRes = await request(app).get('/');
+    assert.equal(rootRes.status, 200);
+    assert.equal(rootRes.body.success, true);
+
+    const healthzRes = await request(app).get('/healthz');
+    assert.equal(healthzRes.status, 200);
+    assert.equal(healthzRes.body.status, 'ok');
+
+    const apiHealthRes = await request(app).get('/api/health');
+    assert.equal(apiHealthRes.status, 200);
+    assert.equal(apiHealthRes.body.status, 'ok');
+
+    const prevFrontendUrls = process.env.FRONTEND_URLS;
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.FRONTEND_URLS = 'https://sway-ysl.vercel.app';
+      const allowedRes = await request(app)
+        .get('/api/health')
+        .set('Origin', 'https://sway-ysl.vercel.app');
+      assert.equal(allowedRes.status, 200);
+      assert.equal(allowedRes.headers['access-control-allow-origin'], 'https://sway-ysl.vercel.app');
+      assert.equal(allowedRes.headers['access-control-allow-credentials'], 'true');
+
+      const previewRes = await request(app)
+        .get('/api/health')
+        .set('Origin', 'https://sway-ysl-git-main.vercel.app');
+      assert.equal(previewRes.status, 200);
+      assert.equal(
+        previewRes.headers['access-control-allow-origin'],
+        'https://sway-ysl-git-main.vercel.app'
+      );
+
+      const blockedRes = await request(app)
+        .get('/api/health')
+        .set('Origin', 'https://evil-site.example.com');
+      assert.equal(blockedRes.status, 403);
+
+      process.env.NODE_ENV = 'production';
+      const setCalls = [];
+      const clearCalls = [];
+      const mockRes = {
+        // Yeh property function 'cookie' (productionReadiness module) execute karne se related hai
+        cookie: (name, val, opts) => setCalls.push({ name, val, opts }),
+        // Yeh property function 'clear cookie' (productionReadiness module) execute karne se related hai
+        clearCookie: (name, opts) => clearCalls.push({ name, opts }),
+      };
+      setRefreshCookie(mockRes, 'tok_prod', { rememberMe: false });
+      clearRefreshCookie(mockRes);
+      assert.equal(setCalls[0].opts.sameSite, 'none');
+      assert.equal(setCalls[0].opts.secure, true);
+      assert.equal(clearCalls[0].opts.sameSite, 'none');
+      assert.equal(clearCalls[0].opts.secure, true);
+      assert.equal(clearCalls[0].opts.path, '/api/auth');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevFrontendUrls === undefined) delete process.env.FRONTEND_URLS;
+      else process.env.FRONTEND_URLS = prevFrontendUrls;
+    }
   });
 });

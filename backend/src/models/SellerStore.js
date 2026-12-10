@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Storefront Branch Location Sub-Schema
+// @layer   Model / Sub-Schema
+// @access  Database Layer (MongoDB)
+// Ye sub-schema SellerStore model ke 'multi-branch address entry' operation se related hai — seller store ke multiple branches ka city, address aur primary flag store karta hai.
 const storeBranchSchema = new mongoose.Schema(
   {
     branchName: { type: String, required: true, trim: true, maxlength: 80 },
@@ -13,6 +17,10 @@ const storeBranchSchema = new mongoose.Schema(
   { _id: true }
 );
 
+// @desc    Seller Public Micro-Storefront Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerStore model ke 'public storefront branding & settings' operation se related hai — custom store username, logo, banner, branches, social links aur contact privacy store karta hai.
 const sellerStoreSchema = new mongoose.Schema(
   {
     userId: {

@@ -1,13 +1,22 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { PageRouteSkeleton } from './SkeletonLoader';
-import type { UserRole } from '../../types/auth.types';
+import {
+  hasAnyUserRole,
+  hasUserRole,
+  isApprovedSellerUser,
+  type UserRole,
+} from '../../types/auth.types';
 
 interface ProtectedRouteProps {
   allowedRoles?: UserRole[];
+  requireApprovedSeller?: boolean;
 }
 
-export function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
+export function ProtectedRoute({
+  allowedRoles,
+  requireApprovedSeller = false,
+}: ProtectedRouteProps) {
   const { user, isLoading, isAuthenticated } = useAuth();
   const location = useLocation();
 
@@ -28,9 +37,35 @@ export function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
     return <Navigate to={loginPath} state={{ from: location }} replace />;
   }
 
-  if (allowedRoles && !allowedRoles.includes(user.role)) {
-    if (!allowedRoles.includes('USER')) {
-      const isSuperRoute = location.pathname.startsWith('/super-admin') || !allowedRoles.includes('ADMIN');
+  if (requireApprovedSeller && !isApprovedSellerUser(user)) {
+    return (
+      <Navigate
+        to="/become-seller"
+        state={{
+          from: location,
+          notice:
+            user.sellerStatus === 'PENDING_VERIFICATION'
+              ? 'Access denied: Your seller application is under review. Seller Dashboard unlocks after admin approval.'
+              : user.sellerStatus === 'REJECTED'
+                ? 'Access denied: Your seller application was rejected. Review the reason or resubmit below.'
+                : user.sellerStatus === 'SUSPENDED' || user.sellerStatus === 'BLOCKED'
+                  ? 'Access denied: Your seller account is temporarily suspended.'
+                  : 'Apply via Become a Seller and wait for admin approval to access Seller Dashboard.',
+        }}
+        replace
+      />
+    );
+  }
+
+  if (allowedRoles && !hasAnyUserRole(user, allowedRoles)) {
+    const isAdminOnlyRoute =
+      location.pathname.startsWith('/super-admin') ||
+      location.pathname.startsWith('/admin') ||
+      (!allowedRoles.includes('BUYER') && !allowedRoles.includes('SELLER'));
+
+    if (isAdminOnlyRoute) {
+      const isSuperRoute =
+        location.pathname.startsWith('/super-admin') || !allowedRoles.includes('ADMIN');
       const targetLabel = isSuperRoute ? 'Super Admin Panel' : 'Admin Panel';
       return (
         <Navigate
@@ -43,8 +78,25 @@ export function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
         />
       );
     }
-    if (user.role === 'SUPER_ADMIN') return <Navigate to="/super-admin" replace />;
-    if (user.role === 'ADMIN') return <Navigate to="/admin" replace />;
+
+    if (location.pathname.startsWith('/seller') && !hasUserRole(user, 'SELLER')) {
+      return (
+        <Navigate
+          to="/become-seller"
+          state={{
+            from: location,
+            notice: 'Apply via Become a Seller to access Seller Studio.',
+          }}
+          replace
+        />
+      );
+    }
+
+    if (hasUserRole(user, 'SUPER_ADMIN')) return <Navigate to="/super-admin" replace />;
+    if (hasUserRole(user, 'ADMIN')) return <Navigate to="/admin" replace />;
+    if (isApprovedSellerUser(user) && !hasUserRole(user, 'BUYER')) {
+      return <Navigate to="/seller" replace />;
+    }
     return <Navigate to="/buyer" replace />;
   }
 

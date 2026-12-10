@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import { STAFF_PERMISSIONS, STAFF_ROLES } from './SellerStaff.js';
 
+// @desc    Seller Team Staff Invitation Token Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerInvitation model ke 'storefront staff invite workflow' operation se related hai — seller owner dwara team member ko bheje gaye role invite token aur expiry store karta hai.
 const sellerInvitationSchema = new mongoose.Schema(
   {
     ownerUserId: {

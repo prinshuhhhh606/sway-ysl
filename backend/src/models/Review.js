@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Buyer-to-Seller Marketplace Review Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Review model ke 'buyer rating & feedback storage' operation se related hai — verified order/listing par buyer ki 1-5 star rating aur comment store karta hai.
 const reviewSchema = new mongoose.Schema(
   {
     sellerId: {

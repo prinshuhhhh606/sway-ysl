@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { Server } from 'socket.io';
-import { env } from '../config/env.js';
+import { corsOptions } from '../config/cors.js';
 import { logger } from '../config/logger.js';
 import { verifyAccessToken } from '../services/token.service.js';
 import { User } from '../models/User.js';
@@ -12,16 +12,28 @@ import { Message } from '../models/Message.js';
 let ioInstance = null;
 const onlineUsers = new Map();
 
+// @desc    Check whether a given user currently has at least one active Socket.IO connection
+// @layer   Socket Utility
+// @access  Internal
+// Ye function socket module ke 'isUserOnline' operation se related hai — onlineUsers map check karke user online hai ya nahi batata hai.
 export function isUserOnline(userId) {
   if (!userId) return false;
   const count = onlineUsers.get(userId.toString()) || 0;
   return count > 0;
 }
 
+// @desc    Return array of all currently online user ID strings
+// @layer   Socket Utility
+// @access  Internal
+// Ye function socket module ke 'getOnlineUserIds' operation se related hai — sabhi connected online users ki IDs list deta hai.
 export function getOnlineUserIds() {
   return Array.from(onlineUsers.keys());
 }
 
+// @desc    Verify whether the authenticated socket user belongs to the target chat conversation
+// @layer   Socket Security Helper
+// @access  Internal
+// Ye helper ensure karta hai ki sirf buyerId ya sellerId hi conversation room join ya typing events bhej sake.
 async function isConversationParticipant(conversationId, userId) {
   if (!conversationId || !userId || !mongoose.Types.ObjectId.isValid(conversationId)) {
     return false;
@@ -31,6 +43,10 @@ async function isConversationParticipant(conversationId, userId) {
   return conv.buyerId.toString() === userId || conv.sellerId.toString() === userId;
 }
 
+// @desc    Verify whether an actor user owns or holds active staff access for a seller tenant room
+// @layer   Socket Security Helper
+// @access  Internal
+// Ye helper check karta hai ki user seller owner ya active SellerStaff member hai tabhi tenant room join karne de.
 async function isAuthorizedSellerTenant(ownerUserId, actorUserId) {
   if (!ownerUserId || !actorUserId || !mongoose.Types.ObjectId.isValid(ownerUserId)) {
     return false;
@@ -46,14 +62,22 @@ async function isAuthorizedSellerTenant(ownerUserId, actorUserId) {
   return Boolean(staff);
 }
 
+// @desc    Initialize Socket.IO server with JWT handshake auth, role rooms, presence tracking & chat event validation
+// @layer   Socket Gateway
+// @access  Private (Authenticated Sockets)
+// Ye function socket module ke 'initSocket' operation se related hai — real-time chat, typing, read/delivery receipts aur admin alerts setup karta hai.
 export function initSocket(server) {
   ioInstance = new Server(server, {
-    cors: {
-      origin: env.frontendUrl,
-      credentials: true,
-    },
+    cors: corsOptions,
+    transports: ['polling', 'websocket'],
+    pingTimeout: 25000,
+    pingInterval: 20000,
   });
 
+  // @desc    Authenticate incoming Socket.IO handshake token and attach userId + effective roles
+  // @layer   Socket Auth Middleware
+  // @access  Private
+  // Ye Socket middleware handshake token verify karke inactive ya unauthorized users ka socket connection block karta hai.
   ioInstance.use(async (socket, next) => {
     try {
       const token =
@@ -68,6 +92,7 @@ export function initSocket(server) {
         return next(new Error('Invalid or inactive user'));
       }
       socket.userId = user._id.toString();
+      socket.userRoles = user.getEffectiveRoles();
       socket.userRole = user.role;
       return next();
     } catch {
@@ -75,15 +100,26 @@ export function initSocket(server) {
     }
   });
 
+  // @desc    Handle newly authenticated socket connection, join user/admin rooms, and broadcast online presence
+  // @layer   Socket Event Handler
+  // @access  Private
+  // Ye handler socket connect hone par personal/admin room join karwata hai aur online presence sync karta hai.
   ioInstance.on('connection', (socket) => {
     const userId = socket.userId;
     socket.join(`user:${userId}`);
-    if (['ADMIN', 'SUPER_ADMIN'].includes(socket.userRole)) {
+    if (
+      socket.userRoles?.some((r) => r === 'ADMIN' || r === 'SUPER_ADMIN') ||
+      ['ADMIN', 'SUPER_ADMIN'].includes(socket.userRole)
+    ) {
       socket.join('admin:room');
     }
 
     const prevCount = onlineUsers.get(userId) || 0;
     onlineUsers.set(userId, prevCount + 1);
+    // @desc    Record seller lastSeenAt timestamp asynchronously upon socket connect
+    // @layer   Presence Tracking
+    // @access  Internal
+    // Ye promise seller ki lastSeenAt timestamp background mein update karta hai.
     Seller.updateOne({ userId }, { $set: { lastSeenAt: new Date() } }).catch(() => {});
 
     if (prevCount === 0) {
@@ -91,6 +127,10 @@ export function initSocket(server) {
     }
     socket.emit('presence:sync', { onlineUserIds: getOnlineUserIds() });
 
+    // @desc    Join seller tenant broadcast room after validating ownership or active staff membership
+    // @layer   Socket Event Handler
+    // @access  Private (Tenant Owner / Active Staff)
+    // Ye handler unauthorized user ko kisi aur seller ke tenant updates room join karne se rokta hai.
     socket.on('sellerTenant:join', async (ownerUserId, ack) => {
       try {
         if (await isAuthorizedSellerTenant(ownerUserId, userId)) {
@@ -106,12 +146,20 @@ export function initSocket(server) {
       }
     });
 
+    // @desc    Leave seller tenant broadcast room
+    // @layer   Socket Event Handler
+    // @access  Private
+    // Ye handler client request par seller tenant room leave karta hai.
     socket.on('sellerTenant:leave', (ownerUserId) => {
       if (ownerUserId) {
         socket.leave(`tenant:${ownerUserId.toString()}`);
       }
     });
 
+    // @desc    Join chat conversation room after verifying buyer/seller participant membership
+    // @layer   Socket Event Handler
+    // @access  Private (Conversation Participant)
+    // Ye handler sirf actual buyer ya seller participant ko conversation room join karne deta hai.
     socket.on('conversation:join', async (conversationId) => {
       try {
         if (await isConversationParticipant(conversationId, userId)) {
@@ -122,12 +170,20 @@ export function initSocket(server) {
       }
     });
 
+    // @desc    Leave a chat conversation room
+    // @layer   Socket Event Handler
+    // @access  Private
+    // Ye handler conversation chat room se socket disconnect/leave karwata hai.
     socket.on('conversation:leave', (conversationId) => {
       if (conversationId) {
         socket.leave(`conv:${conversationId}`);
       }
     });
 
+    // @desc    Relay real-time typing indicator to other conversation participant after access check
+    // @layer   Socket Event Handler
+    // @access  Private (Conversation Participant)
+    // Ye handler typing status valid conversation participant verify karke counterparty ko emit karta hai.
     socket.on('typing', async ({ conversationId, isTyping }) => {
       try {
         if (!(await isConversationParticipant(conversationId, userId))) return;
@@ -141,6 +197,10 @@ export function initSocket(server) {
       }
     });
 
+    // @desc    Acknowledge message delivery receipt and notify sender + conversation room
+    // @layer   Socket Event Handler
+    // @access  Private (Message Recipient)
+    // Ye handler recipient ke socket se message deliver hote hi deliveryStatus 'DELIVERED' mark karke sender ko inform karta hai.
     socket.on('message:delivered', async ({ messageId, conversationId }) => {
       try {
         if (!messageId || !mongoose.Types.ObjectId.isValid(messageId)) return;
@@ -170,8 +230,16 @@ export function initSocket(server) {
       }
     });
 
+    // @desc    Decrement active socket count on disconnect and broadcast offline status when last tab closes
+    // @layer   Socket Event Handler
+    // @access  Private
+    // Ye handler last socket tab disconnect hone par user ko offline broadcast karta hai aur lastSeenAt update karta hai.
     socket.on('disconnect', () => {
       const lastSeenAt = new Date();
+      // @desc    Update seller lastSeenAt on disconnect
+      // @layer   Presence Tracking
+      // @access  Internal
+      // Ye promise disconnect par seller ke lastSeenAt timestamp ko background mein save karta hai.
       Seller.updateOne({ userId }, { $set: { lastSeenAt } }).catch(() => {});
       const current = onlineUsers.get(userId) || 0;
       if (current <= 1) {
@@ -186,6 +254,10 @@ export function initSocket(server) {
   return ioInstance;
 }
 
+// @desc    Forcefully terminate all live sockets of a user on suspension or logout-all
+// @layer   Socket Broadcaster
+// @access  Internal
+// Ye function socket module ke 'disconnectUserSockets' operation se related hai — user ke sabhi active tabs par session:revoked emit karke sockets disconnect karta hai.
 export function disconnectUserSockets(userId, reason = 'SESSION_REVOKED') {
   if (!ioInstance || !userId) return;
   const uid = userId.toString();
@@ -194,21 +266,37 @@ export function disconnectUserSockets(userId, reason = 'SESSION_REVOKED') {
   onlineUsers.delete(uid);
 }
 
+// @desc    Emit a real-time Socket.IO event to all tabs belonging to one user
+// @layer   Socket Broadcaster
+// @access  Internal
+// Ye function socket module ke 'emitToUser' operation se related hai — target user room mein real-time notification ya update bhejta hai.
 export function emitToUser(userId, event, payload) {
   if (!ioInstance || !userId) return;
   ioInstance.to(`user:${userId.toString()}`).emit(event, payload);
 }
 
+// @desc    Emit a real-time Socket.IO event to seller owner and authorized staff tenant room
+// @layer   Socket Broadcaster
+// @access  Internal
+// Ye function socket module ke 'emitToSellerTenant' operation se related hai — seller store ke owner aur staff team members ko live order/offer updates bhejta hai.
 export function emitToSellerTenant(tenantId, event, payload) {
   if (!ioInstance || !tenantId) return;
   ioInstance.to(`tenant:${tenantId.toString()}`).emit(event, payload);
 }
 
+// @desc    Emit a real-time event (message, deal card, read status) to a conversation room
+// @layer   Socket Broadcaster
+// @access  Internal
+// Ye function socket module ke 'emitToConversation' operation se related hai — chat room ke participants ko live message/typing events bhejta hai.
 export function emitToConversation(conversationId, event, payload) {
   if (!ioInstance || !conversationId) return;
   ioInstance.to(`conv:${conversationId.toString()}`).emit(event, payload);
 }
 
+// @desc    Broadcast live Trust & Safety, dispute, or listing events to online admins
+// @layer   Socket Broadcaster
+// @access  Internal
+// Ye function socket module ke 'emitAdminEvent' operation se related hai — admin monitoring panel par real-time reports aur disputes push karta hai.
 export function emitAdminEvent(type, payload = {}) {
   if (!ioInstance) return;
   ioInstance.to('admin:room').emit('admin:event', {
@@ -218,6 +306,24 @@ export function emitAdminEvent(type, payload = {}) {
   });
 }
 
+// @desc    Return singleton Socket.IO server instance if initialized
+// @layer   Socket Utility
+// @access  Internal
+// Ye getter initialized Socket.IO instance return karta hai.
 export function getIO() {
   return ioInstance;
+}
+
+// @desc    Close Socket.IO connections and clear in-memory presence map during shutdown
+// @layer   Socket Lifecycle
+// @access  Internal
+// Ye function socket module ke 'closeSocket' operation se related hai — server shutdown ke dauran Socket.IO connections gracefully close karta hai.
+export async function closeSocket() {
+  if (!ioInstance) return;
+  const activeIo = ioInstance;
+  ioInstance = null;
+  onlineUsers.clear();
+  await new Promise((resolve) => {
+    activeIo.close(() => resolve());
+  });
 }

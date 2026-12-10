@@ -1,6 +1,9 @@
 import axios, { type AxiosRequestConfig, type AxiosResponse } from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(
+  /\/+$/,
+  ''
+);
 
 let accessTokenMemory: string | null = null;
 const SELLER_TENANT_STORAGE_KEY = 'swayysl_seller_tenant';

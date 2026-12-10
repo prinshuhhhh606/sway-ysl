@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Platform Notification Types Enum
+// @layer   Model / Constants
+// @access  Internal (Notification Engine)
+// Ye constants Notification model ke 'notification event types catalog' operation se related hai — chats, offers, deals, orders aur security alerts ke event types define karta hai.
 export const NOTIFICATION_TYPES = Object.freeze({
   NEW_ENQUIRY: 'NEW_ENQUIRY',
   NEW_MESSAGE: 'NEW_MESSAGE',
@@ -8,6 +12,10 @@ export const NOTIFICATION_TYPES = Object.freeze({
   OFFER_REJECTED: 'OFFER_REJECTED',
   OFFER_COUNTERED: 'OFFER_COUNTERED',
   OFFER_EXPIRED: 'OFFER_EXPIRED',
+  DEAL_CREATED: 'DEAL_CREATED',
+  DEAL_CONFIRMED: 'DEAL_CONFIRMED',
+  DEAL_COMPLETED: 'DEAL_COMPLETED',
+  DEAL_CANCELLED: 'DEAL_CANCELLED',
   LISTING_APPROVED: 'LISTING_APPROVED',
   LISTING_REJECTED: 'LISTING_REJECTED',
   LISTING_EXPIRING: 'LISTING_EXPIRING',
@@ -20,7 +28,9 @@ export const NOTIFICATION_TYPES = Object.freeze({
   TICKET_UPDATED: 'TICKET_UPDATED',
   DISPUTE_UPDATED: 'DISPUTE_UPDATED',
   NEW_ORDER: 'NEW_ORDER',
+  ORDER_CONFIRMED: 'ORDER_CONFIRMED',
   PAYMENT_RECEIVED: 'PAYMENT_RECEIVED',
+  PAYMENT_FAILED: 'PAYMENT_FAILED',
   PAYOUT_UPDATED: 'PAYOUT_UPDATED',
   PROMOTION_EXPIRING: 'PROMOTION_EXPIRING',
   VERIFICATION_UPDATED: 'VERIFICATION_UPDATED',
@@ -30,6 +40,10 @@ export const NOTIFICATION_TYPES = Object.freeze({
   ACCOUNT_UPDATE: 'ACCOUNT_UPDATE',
 });
 
+// @desc    User Notification Storage Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema Notification model ke 'in-app & multi-channel notifications' operation se related hai — har user ki notifications, category, read state aur channels store karta hai.
 const notificationSchema = new mongoose.Schema(
   {
     userId: {

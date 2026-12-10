@@ -414,7 +414,18 @@ export interface SellerProfile {
   name: string;
   email: string;
   phone: string;
+  storeName?: string;
   businessName: string;
+  businessEmail?: string;
+  businessPhone?: string;
+  businessType?: 'INDIVIDUAL' | 'PROPRIETORSHIP' | 'PARTNERSHIP' | 'LLP' | 'PRIVATE_LIMITED';
+  businessAddress?: {
+    line1?: string;
+    city?: string;
+    state?: string;
+    pincode?: string;
+    country?: string;
+  };
   gstNumber?: string;
   about: string;
   profileImage: string;
@@ -425,6 +436,25 @@ export interface SellerProfile {
   emailVerified: boolean;
   phoneVerified: boolean;
   kycStatus: 'unverified' | 'pending' | 'verified' | 'rejected';
+  verificationStatus?:
+    | 'UNVERIFIED'
+    | 'PENDING'
+    | 'UNDER_REVIEW'
+    | 'DOCUMENTS_REQUIRED'
+    | 'VERIFIED'
+    | 'REJECTED';
+  approvalStatus?: 'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
+  isApproved?: boolean;
+  isActive?: boolean;
+  submittedAt?: string | null;
+  rejectionReason?: string;
+  rejectedBy?: string | null;
+  rejectedAt?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  suspendedBy?: string | null;
+  suspendedAt?: string | null;
+  resubmissionAllowed?: boolean;
   kycDocumentType?: string;
   kycDocumentLast4?: string;
   isVerifiedSeller?: boolean;
@@ -433,6 +463,8 @@ export interface SellerProfile {
   suspensionStatus?: 'ACTIVE' | 'SUSPENDED';
   suspensionReason?: string;
   memberSince: string;
+  createdAt?: string;
+  updatedAt?: string;
   ratingAverage: number;
   ratingCount: number;
   bankDetails: {
@@ -465,6 +497,60 @@ export interface SellerProfile {
   autoFaqMessage?: string;
   blockedUsers: Array<{ _id: string; name: string; profileImage?: string; location?: { city?: string } }>;
   activeSessions: SellerSession[];
+}
+
+export interface SellerApplicationItem {
+  _id: string;
+  user: string;
+  seller?: string | null;
+  fullName: string;
+  email: string;
+  mobile: string;
+  businessName?: string;
+  sellerType: 'INDIVIDUAL' | 'BUSINESS' | 'PROPRIETORSHIP' | 'PARTNERSHIP' | 'LLP' | 'PRIVATE_LIMITED';
+  address: {
+    line1?: string;
+    city?: string;
+    state?: string;
+    pincode?: string;
+    country?: string;
+  };
+  identityVerification?: {
+    documentType?: string;
+    documentLast4?: string;
+    gstNumber?: string;
+    notes?: string;
+  };
+  documents?: Array<{
+    _id?: string;
+    label?: string;
+    documentType: string;
+    documentLast4?: string;
+    mimeType?: string;
+    status?: string;
+    uploadedAt?: string;
+  }>;
+  termsAccepted: boolean;
+  verificationStatus:
+    | 'NOT_APPLIED'
+    | 'PENDING_VERIFICATION'
+    | 'APPROVED'
+    | 'REJECTED'
+    | 'SUSPENDED'
+    | 'BLOCKED';
+  rejectionReason?: string;
+  reviewedBy?: { _id: string; name: string; email?: string } | string | null;
+  reviewedAt?: string | null;
+  history?: Array<{
+    _id?: string;
+    status: string;
+    reason?: string;
+    note?: string;
+    actorId?: { _id?: string; name?: string; email?: string } | string | null;
+    createdAt: string;
+  }>;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SellerDashboardResponse {
@@ -530,6 +616,48 @@ export interface ConversationItem {
   suspiciousFlagged?: boolean;
   pinnedMessageIds?: string[];
   pinnedCount?: number;
+}
+
+export type DealStatus =
+  | 'PENDING_CONFIRMATION'
+  | 'CONFIRMED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'COMPLETED';
+
+export interface DealItem {
+  _id: string;
+  dealNumber: string;
+  listingId:
+    | string
+    | {
+        _id: string;
+        title: string;
+        price: number;
+        images: ListingImage[];
+        status: ListingStatus;
+        condition?: string;
+        location?: { city?: string };
+      };
+  buyerId: string | { _id: string; name: string; profileImage?: string };
+  sellerId: string | { _id: string; name: string; profileImage?: string };
+  initiatedBy: string;
+  initiatedByRole?: 'BUYER' | 'SELLER';
+  conversationId?: string | null;
+  finalAgreedPrice: number;
+  currency: 'INR';
+  status?: DealStatus;
+  completionStatus?: 'NEGOTIATED' | 'BUYER_CONFIRMED' | 'SELLER_CONFIRMED' | 'COMPLETED' | 'CANCELLED';
+  expiresAt?: string | null;
+  buyerConfirmedAt?: string | null;
+  sellerConfirmedAt?: string | null;
+  buyerCompletedAt?: string | null;
+  sellerCompletedAt?: string | null;
+  rejectionReason?: string;
+  cancellationReason?: string;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface MessageItem {

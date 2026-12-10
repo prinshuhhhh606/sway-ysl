@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Newsletter Subscriber Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema NewsletterSubscriber model ke 'email subscription storage' operation se related hai — footer ya promo se subscribed user emails store karta hai.
 const newsletterSubscriberSchema = new mongoose.Schema(
   {
     email: {

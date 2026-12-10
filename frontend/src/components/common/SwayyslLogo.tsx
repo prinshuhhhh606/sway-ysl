@@ -13,44 +13,19 @@ export function SwayyslLogo({ variant = 'seller', compact = false }: SwayyslLogo
     <div className="flex items-center gap-2.5 select-none">
       {isCustomer ? (
         <div className="relative flex h-10 w-10 shrink-0 items-center justify-center">
-          <svg
-            viewBox="0 0 40 40"
-            className="h-10 w-10 drop-shadow-sm"
+          <span
             aria-hidden="true"
-          >
-            <path
-              d="M14 12V10a6 6 0 0 1 12 0v2"
-              fill="none"
-              stroke="#0c6b47"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-            />
-            <rect
-              x="6"
-              y="11"
-              width="28"
-              height="25"
-              rx="6"
-              fill="url(#custBagGrad)"
-            />
-            <defs>
-              <linearGradient id="custBagGrad" x1="6" y1="11" x2="34" y2="36" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stopColor="#14b87a" />
-                <stop offset="100%" stopColor="#097d52" />
-              </linearGradient>
-            </defs>
-            <text
-              x="20"
-              y="29"
-              textAnchor="middle"
-              fill="#ffffff"
-              fontSize="16"
-              fontWeight="800"
-              fontFamily="Inter, system-ui, sans-serif"
+            className="absolute -top-0.5 h-3 w-4.5 rounded-t-full border-2 border-[var(--color-text)]/80 border-b-0"
+          />
+          <div className="relative mt-1 flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#ff4d8d] via-[#e91e63] to-[#b0104a] text-white shadow-md shadow-[#e91e63]/25">
+            <span className="font-serif-display text-base font-extrabold leading-none">S</span>
+            <span
+              aria-hidden="true"
+              className="absolute -top-1 -right-1 flex h-3 w-3 items-center justify-center rounded-full bg-white text-[7px] text-[#e91e63] shadow-xs"
             >
-              S
-            </text>
-          </svg>
+              ✦
+            </span>
+          </div>
         </div>
       ) : (
         <div
@@ -67,7 +42,7 @@ export function SwayyslLogo({ variant = 'seller', compact = false }: SwayyslLogo
           <div className="flex items-center gap-1.5">
             <span
               className={`text-lg font-extrabold tracking-tight ${
-                isSeller || isCustomer ? 'text-slate-900' : 'font-serif-display text-[var(--color-text)]'
+                isSeller ? 'text-slate-900' : 'font-serif-display text-[var(--color-text)]'
               }`}
             >
               SWAYYSL
@@ -80,14 +55,12 @@ export function SwayyslLogo({ variant = 'seller', compact = false }: SwayyslLogo
           </div>
           <p
             className={`text-[11px] font-medium ${
-              isSeller || isCustomer ? 'text-slate-500' : 'text-[var(--color-text-muted)]'
+              isSeller ? 'text-slate-500' : 'text-[var(--color-text-muted)]'
             }`}
           >
             {isSeller
               ? 'Seller Studio & Pro Hub'
-              : isCustomer
-                ? 'Buy · Sell · Connect'
-                : 'Curated Local Marketplace'}
+              : 'Curated Local Marketplace'}
           </p>
         </div>
       )}

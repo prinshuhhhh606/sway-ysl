@@ -37,6 +37,7 @@ let serverUrl = '';
 const uploadedFilesToCleanup = [];
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// Yeh test helper 'start local mongod' test environment setup aur execution se related hai
 function startLocalMongod(dbPath, port) {
   return new Promise((resolve, reject) => {
     const proc = spawn(SYSTEM_MONGOD, [
@@ -68,6 +69,7 @@ const TINY_PNG = Buffer.from(
   'hex'
 );
 
+// Yeh test lifecycle hook (before) database aur server test setup/cleanup se related hai
 before(async () => {
   let uri = process.env.TEST_MONGO_URI;
   if (!uri && fs.existsSync(SYSTEM_MONGOD)) {
@@ -92,6 +94,7 @@ before(async () => {
   });
 });
 
+// Yeh test lifecycle hook (after) database aur server test setup/cleanup se related hai
 after(async () => {
   if (httpServer) {
     await new Promise((resolve) => httpServer.close(resolve));
@@ -127,6 +130,7 @@ after(async () => {
   }
 });
 
+// Yeh test lifecycle hook (beforeEach) database aur server test setup/cleanup se related hai
 beforeEach(async () => {
   resetSeedCache();
   await Promise.all([
@@ -143,7 +147,9 @@ beforeEach(async () => {
   ]);
 });
 
+// Yeh test suite 'Seller Panel — End-to-End Workflows, Real-time Chat & Security' module behaviors verify karne se related hai
 describe('Seller Panel — End-to-End Workflows, Real-time Chat & Security', () => {
+  // Yeh test case 'registers seller, prevents duplicate email/phone, verifies OTP with cooldown, and log' functionality test karne se related hai
   it('registers seller, prevents duplicate email/phone, verifies OTP with cooldown, and logs in via phone or email', async () => {
     const regPayload = {
       name: 'Rohan Mehta',
@@ -201,6 +207,7 @@ describe('Seller Panel — End-to-End Workflows, Real-time Chat & Security', () 
     assert.ok(phoneLogin.body.data.accessToken);
   });
 
+  // Yeh test case 'completes full lifecycle: media upload -> draft -> publish -> admin moderation -> pub' functionality test karne se related hai
   it('completes full lifecycle: media upload -> draft -> publish -> admin moderation -> public listing -> enquiry -> socket chat -> order -> earnings -> sold -> analytics', async () => {
     // 1. Register Seller & Admin & Buyer
     const sellerReg = await request(app).post('/api/seller/register').send({
@@ -216,6 +223,7 @@ describe('Seller Panel — End-to-End Workflows, Real-time Chat & Security', () 
     });
     const sellerToken = sellerReg.body.data.accessToken;
     const sellerId = sellerReg.body.data.user.id;
+    assert.equal(sellerReg.body.data.seller.approvalStatus, 'PENDING');
 
     const buyerReg = await request(app).post('/api/auth/register').send({
       name: 'Ananya Buyer',
@@ -230,7 +238,7 @@ describe('Seller Panel — End-to-End Workflows, Real-time Chat & Security', () 
       name: 'Mod Admin',
       email: 'adminmod@example.com',
       password: 'Admin123',
-      role: USER_ROLES.ADMIN,
+      roles: [USER_ROLES.ADMIN],
       isVerified: true,
     });
     const adminLogin = await request(app).post('/api/auth/login').send({
@@ -238,6 +246,13 @@ describe('Seller Panel — End-to-End Workflows, Real-time Chat & Security', () 
       password: 'Admin123',
     });
     const adminToken = adminLogin.body.data.accessToken;
+
+    // Approve seller via Admin KYC workflow so publishing & order management unlock
+    const approveSellerRes = await request(app)
+      .patch(`/api/admin/sellers/${sellerId}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kycDecision: 'APPROVED', isVerifiedSeller: true });
+    assert.equal(approveSellerRes.status, 200);
 
     // 2. Check categories seeded
     const catRes = await request(app).get('/api/categories');
@@ -345,6 +360,7 @@ describe('Seller Panel — End-to-End Workflows, Real-time Chat & Security', () 
     });
 
     const receivedPromise = new Promise((resolve) => {
+      // Yeh Socket.IO handler 'message:new' real-time communication manage karne se related hai
       socket.on('message:new', (msg) => {
         if (msg.text.includes('32,000')) resolve(msg);
       });

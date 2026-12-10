@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Seller Promotional Discount Coupon Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema SellerCoupon model ke 'seller promo codes management' operation se related hai — seller store ke percent/flat discount codes, limits aur expiry store karta hai.
 const sellerCouponSchema = new mongoose.Schema(
   {
     sellerId: {

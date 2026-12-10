@@ -4,9 +4,13 @@
   "description": "SWAYYSL - Main Node.js/Express MVC Backend",
   "main": "server.js",
   "type": "module",
+  "engines": {
+    "node": ">=20.11.0"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "migrate:roles": "node src/scripts/migrateMultiRole.js",
     "test": "node --test --test-concurrency=1 tests/**/*.test.js"
   },
   "dependencies": {

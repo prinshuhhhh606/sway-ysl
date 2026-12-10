@@ -1,29 +1,57 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
+import { Deal, DEAL_STATUSES } from '../models/Deal.js';
 import { Listing, LISTING_STATUSES, INVENTORY_STATUSES } from '../models/Listing.js';
 import { Offer, OFFER_STATUSES } from '../models/Offer.js';
 import { Reservation, RESERVATION_STATUSES } from '../models/Reservation.js';
 import { SellerCoupon } from '../models/SellerCoupon.js';
-import { Seller } from '../models/Seller.js';
+import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
+import { User } from '../models/User.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
+import { JOB_TYPES } from '../models/ScheduledJob.js';
 import { ApiError } from '../utils/ApiError.js';
 import { env } from '../config/env.js';
 import { createNotification } from './notification.service.js';
+import { cancelEntityJobs, enqueueScheduledJob } from './jobQueue.service.js';
 import { upsertBuyerLead } from './lead.service.js';
 import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
-import { emitAdminEvent } from '../socket/index.js';
+import { emitAdminEvent, emitToUser } from '../socket/index.js';
 
 const ALLOWED_SELLER_TRANSITIONS = {
-  [ORDER_STATUSES.NEW]: [ORDER_STATUSES.ACCEPTED, ORDER_STATUSES.REJECTED],
-  [ORDER_STATUSES.ACCEPTED]: [ORDER_STATUSES.PROCESSING, ORDER_STATUSES.CANCELLED],
-  [ORDER_STATUSES.PROCESSING]: [ORDER_STATUSES.SHIPPED, ORDER_STATUSES.CANCELLED],
-  [ORDER_STATUSES.SHIPPED]: [ORDER_STATUSES.DELIVERED],
+  [ORDER_STATUSES.PENDING_PAYMENT]: [ORDER_STATUSES.CONFIRMED, ORDER_STATUSES.CANCELLED],
+  [ORDER_STATUSES.NEW]: [
+    ORDER_STATUSES.CONFIRMED,
+    ORDER_STATUSES.ACCEPTED,
+    ORDER_STATUSES.REJECTED,
+    ORDER_STATUSES.CANCELLED,
+  ],
+  [ORDER_STATUSES.CONFIRMED]: [
+    ORDER_STATUSES.PROCESSING,
+    ORDER_STATUSES.SHIPPED,
+    ORDER_STATUSES.CANCELLED,
+  ],
+  [ORDER_STATUSES.ACCEPTED]: [
+    ORDER_STATUSES.PROCESSING,
+    ORDER_STATUSES.SHIPPED,
+    ORDER_STATUSES.CANCELLED,
+  ],
+  [ORDER_STATUSES.PROCESSING]: [
+    ORDER_STATUSES.SHIPPED,
+    ORDER_STATUSES.OUT_FOR_DELIVERY,
+    ORDER_STATUSES.CANCELLED,
+  ],
+  [ORDER_STATUSES.SHIPPED]: [ORDER_STATUSES.OUT_FOR_DELIVERY, ORDER_STATUSES.DELIVERED],
+  [ORDER_STATUSES.OUT_FOR_DELIVERY]: [ORDER_STATUSES.DELIVERED],
   [ORDER_STATUSES.RETURN_REQUESTED]: [ORDER_STATUSES.REFUNDED],
 };
 
+// @desc    Mask recipient phone digits keeping only the last 4 visible for order privacy
+// @layer   Service Helper
+// @access  Internal
+// Ye helper order shipping details mein buyer phone number ke starting digits `X` se mask karta hai.
 function maskPhone(phone = '') {
   const clean = phone.replace(/\s+/g, '');
   if (!clean) return 'Hidden for privacy';
@@ -31,12 +59,70 @@ function maskPhone(phone = '') {
   return `${'X'.repeat(clean.length - 4)}${clean.slice(-4)}`;
 }
 
+// @desc    Fetch dynamic platform commission rate from GLOBAL PlatformConfig or fallback env default
+// @layer   Service Helper
+// @access  Internal
+// Ye helper GLOBAL settings se active commissionRate fetch karta hai online order platform fee nikalne ke liye.
 async function getCommissionRate() {
   const config = await PlatformConfig.findOne({ key: 'GLOBAL' }).select('commissionRate');
   return config?.commissionRate ?? env.defaultCommissionRate ?? 0.02;
 }
 
-export async function createOrderForListing(buyerUser, listingId, payload) {
+// @desc    Enforce strict Razorpay, UPI/Card/NetBanking preference, and 6-digit PIN delivery validation for Buy Now checkout
+// @layer   Service Validation Helper
+// @access  Internal
+// Ye helper online Buy Now checkout par Razorpay method, payment mode aur poora shipping address + 6-digit PIN validate karta hai.
+function validateOnlineCheckoutPayload(payload) {
+  if (!payload.onlineCheckoutFlow) return;
+
+  if (payload.paymentMethod !== 'RAZORPAY') {
+    throw new ApiError(400, 'Online checkout requires Razorpay');
+  }
+
+  if (!['UPI', 'DEBIT_CARD', 'CREDIT_CARD', 'NET_BANKING'].includes(payload.paymentPreference)) {
+    throw new ApiError(400, 'Select a supported online payment method');
+  }
+
+  const requiredFields = ['fullName', 'line1', 'city', 'state', 'pincode', 'phone'];
+  if (requiredFields.some((field) => !String(payload[field] || '').trim())) {
+    throw new ApiError(400, 'Complete all required delivery address fields');
+  }
+
+  if (
+    String(payload.fullName).trim().length < 2 ||
+    String(payload.line1).trim().length < 4 ||
+    String(payload.pincode).trim().length > 12 ||
+    !/^[0-9]{6}$/.test(String(payload.pincode).trim())
+  ) {
+    throw new ApiError(400, 'Enter a valid recipient name, address, and 6-digit PIN code');
+  }
+
+  const phoneDigits = String(payload.phone).replace(/\D/g, '');
+  if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+    throw new ApiError(400, 'Enter a valid mobile number');
+  }
+}
+
+// @desc    Create an online checkout Order with idempotency, coupon/inventory locking, price snapshot & compensating rollback
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function order service ke 'createOrderForListing' operation se related hai — duplicate order rokkar server-side accepted offer/listing price lock karta hai, atomic stock decrement aur compensating rollback handle karta hai.
+export async function createOrderForListing(buyerUser, listingId, payload, requestMeta = {}) {
+  const idempotencyKey = String(
+    payload.idempotencyKey || requestMeta.idempotencyKey || ''
+  ).trim();
+  if (idempotencyKey) {
+    const existingDuplicate = await Order.findOne({
+      buyerId: buyerUser._id,
+      listingId,
+      idempotencyKey,
+      status: { $ne: ORDER_STATUSES.CANCELLED },
+    });
+    if (existingDuplicate) {
+      return existingDuplicate;
+    }
+  }
+
   const listing = await Listing.findById(listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
   if (listing.status !== LISTING_STATUSES.ACTIVE) {
@@ -54,7 +140,29 @@ export async function createOrderForListing(buyerUser, listingId, payload) {
   if (listing.sellerId.toString() === buyerUser._id.toString()) {
     throw new ApiError(400, 'You cannot order your own listing');
   }
+  validateOnlineCheckoutPayload(payload);
 
+  const completedDeal = await Deal.findOne({
+    listingId: listing._id,
+    completionStatus: DEAL_STATUSES.COMPLETED,
+  });
+  if (completedDeal && (listing.inventoryQuantity ?? 1) <= 1) {
+    throw new ApiError(409, 'This item has already been sold via direct deal');
+  }
+
+  const sellerProfile = await Seller.findOne({ userId: listing.sellerId }).select(
+    'approvalStatus suspensionStatus isActive displayName businessName'
+  );
+  if (
+    !sellerProfile ||
+    sellerProfile.isActive === false ||
+    sellerProfile.suspensionStatus === 'SUSPENDED' ||
+    sellerProfile.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
+  ) {
+    throw new ApiError(400, 'This seller is not currently active or approved to receive orders');
+  }
+
+  const sellerUserDoc = await User.findById(listing.sellerId).select('name');
   const quantity = Math.max(1, Number(payload.quantity) || 1);
   const matchingReservation = await Reservation.findOne({
     listingId: listing._id,
@@ -64,18 +172,25 @@ export async function createOrderForListing(buyerUser, listingId, payload) {
 
   // Never trust client-submitted agreedPrice; resolve accepted offer price directly from DB
   let unitPrice = listing.price;
-  const acceptedOffer = matchingReservation?.offerId
+  const acceptedOffer = payload.offerId
     ? await Offer.findOne({
-        _id: matchingReservation.offerId,
+        _id: payload.offerId,
         listingId: listing._id,
         buyerId: buyerUser._id,
         status: OFFER_STATUSES.ACCEPTED,
       })
-    : await Offer.findOne({
-        listingId: listing._id,
-        buyerId: buyerUser._id,
-        status: OFFER_STATUSES.ACCEPTED,
-      }).sort({ updatedAt: -1 });
+    : matchingReservation?.offerId
+      ? await Offer.findOne({
+          _id: matchingReservation.offerId,
+          listingId: listing._id,
+          buyerId: buyerUser._id,
+          status: OFFER_STATUSES.ACCEPTED,
+        })
+      : await Offer.findOne({
+          listingId: listing._id,
+          buyerId: buyerUser._id,
+          status: OFFER_STATUSES.ACCEPTED,
+        }).sort({ updatedAt: -1 });
   if (acceptedOffer) {
     unitPrice = acceptedOffer.counterPrice || acceptedOffer.offeredPrice;
   }
@@ -199,9 +314,22 @@ export async function createOrderForListing(buyerUser, listingId, payload) {
       await updatedListing.save();
     }
 
+    const deliveryMode = ['STANDARD_COURIER', 'EXPRESS', 'LOCAL_PICKUP'].includes(payload.deliveryMode)
+      ? payload.deliveryMode
+      : 'LOCAL_PICKUP';
+    const deliveryCharges =
+      deliveryMode === 'EXPRESS'
+        ? 149
+        : deliveryMode === 'STANDARD_COURIER'
+          ? itemPrice >= 2000
+            ? 0
+            : 99
+          : 0;
+    const taxAmount = payload.includePlatformFeeBreakdown ? Math.round(itemPrice * 0.01) : 0;
+
     const commissionRate = await getCommissionRate();
     const platformFee = Math.round(itemPrice * commissionRate);
-    const totalAmount = itemPrice;
+    const totalAmount = itemPrice + deliveryCharges + taxAmount;
     const netSellerAmount = Math.max(0, itemPrice - platformFee);
 
     const orderNumber = `ORD-${Date.now().toString().slice(-6)}-${crypto
@@ -209,19 +337,45 @@ export async function createOrderForListing(buyerUser, listingId, payload) {
       .toString('hex')
       .toUpperCase()}`;
 
-    // All new orders start with PENDING payment until verified payment or confirmed COD handover
+    const isPendingOnlineFlow = Boolean(
+      payload.onlineCheckoutFlow && payload.paymentMethod === 'RAZORPAY'
+    );
+    const initialStatus = isPendingOnlineFlow ? ORDER_STATUSES.PENDING_PAYMENT : ORDER_STATUSES.NEW;
+    const paymentExpiresAt = isPendingOnlineFlow ? new Date(Date.now() + 30 * 60 * 1000) : null;
+    const coverImg =
+      listing.images?.find((im) => im.isCover)?.url || listing.images?.[0]?.url || '';
+
+    // All new orders start with PENDING payment until verified payment or confirmed handover
     const order = await Order.create({
       orderNumber,
       listingId: listing._id,
       sellerId: listing.sellerId,
       buyerId: buyerUser._id,
+      offerId: acceptedOffer?._id || null,
+      productSnapshot: {
+        title: listing.title,
+        price: unitPrice,
+        originalPrice: listing.originalPrice || listing.price,
+        image: coverImg,
+        condition: listing.condition || 'Good',
+        category: listing.category || '',
+        sellerName: sellerProfile.businessName || sellerProfile.displayName || sellerUserDoc?.name || 'SWAYYSL Seller',
+        locationCity: listing.location?.city || '',
+      },
       quantity,
       itemPrice,
+      discountAmount,
+      deliveryCharges,
+      taxAmount,
       platformFee,
       totalAmount,
-      status: ORDER_STATUSES.NEW,
+      deliveryMode,
+      status: initialStatus,
       paymentStatus: PAYMENT_STATUSES.PENDING,
       paymentMethod: payload.paymentMethod || 'COD',
+      paymentPreference: payload.paymentPreference || '',
+      idempotencyKey,
+      paymentExpiresAt,
       shippingAddress: {
         fullName: payload.fullName || buyerUser.name,
         line1: payload.line1 || 'Local Pickup / Address Confirmed',
@@ -232,21 +386,32 @@ export async function createOrderForListing(buyerUser, listingId, payload) {
       },
       statusHistory: [
         {
-          status: ORDER_STATUSES.NEW,
+          status: initialStatus,
           note: appliedCouponCode
             ? `Order placed with coupon ${appliedCouponCode} (-₹${discountAmount})`
-            : 'Order placed by buyer (awaiting payment / confirmation)',
+            : isPendingOnlineFlow
+              ? 'Pending online Razorpay checkout confirmation'
+              : 'Order placed by buyer (awaiting payment / confirmation)',
           actorId: buyerUser._id,
           updatedAt: new Date(),
         },
       ],
     });
 
+    if (paymentExpiresAt) {
+      await enqueueScheduledJob({
+        jobType: JOB_TYPES.EXPIRE_UNPAID_ORDER,
+        entityType: 'Order',
+        entityId: order._id,
+        runAt: paymentExpiresAt,
+      });
+    }
+
     await Transaction.create({
       sellerId: listing.sellerId,
       orderId: order._id,
       type: TRANSACTION_TYPES.ORDER_PAYMENT,
-      grossAmount: itemPrice,
+      grossAmount: totalAmount,
       platformFee,
       netAmount: netSellerAmount,
       status: TRANSACTION_STATUSES.PENDING,
@@ -254,9 +419,13 @@ export async function createOrderForListing(buyerUser, listingId, payload) {
       reference: orderNumber,
       metadata: {
         listingTitle: listing.title,
+        couponId: appliedCouponId ? appliedCouponId.toString() : '',
         couponCode: appliedCouponCode,
         discountAmount,
+        deliveryCharges,
+        taxAmount,
         paymentMethod: payload.paymentMethod || 'COD',
+        paymentPreference: payload.paymentPreference || '',
       },
     });
 
@@ -315,6 +484,10 @@ export async function createOrderForListing(buyerUser, listingId, payload) {
   }
 }
 
+// @desc    Create or idempotently reuse Razorpay payment order for a pending online Order
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function order service ke 'initializeOrderPayment' operation se related hai — Razorpay Orders API se gateway order ID banata hai aur pending payment ko idempotently reuse karta hai.
 export async function initializeOrderPayment(orderId, buyerId) {
   const order = await Order.findById(orderId);
   if (!order) throw new ApiError(404, 'Order not found');
@@ -328,6 +501,11 @@ export async function initializeOrderPayment(orderId, buyerId) {
     throw new ApiError(400, 'Cannot initiate payment for closed or cancelled order');
   }
 
+  const existingPaymentTx = await Transaction.findOne({
+    orderId: order._id,
+    type: TRANSACTION_TYPES.ORDER_PAYMENT,
+  });
+
   const razorpayConfigured = Boolean(env.razorpayKeyId && env.razorpayKeySecret);
   if (!razorpayConfigured) {
     return {
@@ -335,8 +513,23 @@ export async function initializeOrderPayment(orderId, buyerId) {
       mode: 'UNCONFIGURED',
       message: 'Razorpay credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are not configured on backend.',
       orderId: order._id,
+      orderNumber: order.orderNumber,
       amount: order.totalAmount,
       currency: 'INR',
+    };
+  }
+
+  if (existingPaymentTx?.providerOrderId) {
+    return {
+      razorpayConfigured: true,
+      mode: 'RAZORPAY',
+      razorpayKeyId: env.razorpayKeyId,
+      providerOrderId: existingPaymentTx.providerOrderId,
+      amount: order.totalAmount,
+      currency: 'INR',
+      orderId: order._id,
+      orderNumber: order.orderNumber,
+      idempotent: true,
     };
   }
 
@@ -371,9 +564,14 @@ export async function initializeOrderPayment(orderId, buyerId) {
     amount: order.totalAmount,
     currency: 'INR',
     orderId: order._id,
+    orderNumber: order.orderNumber,
   };
 }
 
+// @desc    Verify Razorpay HMAC payment signature on server, confirm Order atomically & mark 0-stock listing SOLD
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function order service ke 'verifyOrderPaymentSignature' operation se related hai — HMAC signature verify karke payment PAID, order CONFIRMED aur listing SOLD mark karta hai.
 export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
   const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = payload;
   if (!env.razorpayKeyId || !env.razorpayKeySecret) {
@@ -391,6 +589,9 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
   if (order.paymentStatus === PAYMENT_STATUSES.PAID) {
     return { alreadyVerified: true, order };
   }
+  if ([ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED].includes(order.status)) {
+    throw new ApiError(400, 'Cannot verify payment for closed or cancelled order');
+  }
 
   const tx = await Transaction.findOne({ orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT });
   if (tx?.providerOrderId && tx.providerOrderId !== razorpayOrderId) {
@@ -407,15 +608,45 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
     throw new ApiError(400, 'Payment signature verification failed');
   }
 
-  order.paymentStatus = PAYMENT_STATUSES.PAID;
-  order.paymentMethod = 'RAZORPAY';
-  order.statusHistory.push({
-    status: order.status,
-    note: `Online payment verified (${razorpayPaymentId})`,
-    actorId: buyerId,
-    updatedAt: new Date(),
-  });
-  await order.save();
+  const nextStatus =
+    order.status === ORDER_STATUSES.PENDING_PAYMENT ? ORDER_STATUSES.CONFIRMED : order.status;
+
+  const updatedOrder = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      buyerId,
+      paymentStatus: { $ne: PAYMENT_STATUSES.PAID },
+      status: { $nin: [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED] },
+    },
+    {
+      $set: {
+        paymentStatus: PAYMENT_STATUSES.PAID,
+        paymentMethod: 'RAZORPAY',
+        paymentReference: razorpayPaymentId,
+        status: nextStatus,
+        paymentExpiresAt: null,
+      },
+      $push: {
+        statusHistory: {
+          status: nextStatus,
+          note: `Online payment verified (${razorpayPaymentId})`,
+          actorId: buyerId,
+          updatedAt: new Date(),
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (!updatedOrder) {
+    const latest = await Order.findById(order._id);
+    if (latest?.paymentStatus === PAYMENT_STATUSES.PAID) {
+      return { alreadyVerified: true, order: latest };
+    }
+    throw new ApiError(409, 'Order state changed before payment confirmation could finish');
+  }
+
+  await cancelEntityJobs(order._id, [JOB_TYPES.EXPIRE_UNPAID_ORDER]);
 
   await Transaction.updateOne(
     { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
@@ -430,18 +661,133 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
     }
   );
 
+  // If listing remaining stock hits 0, finalize SOLD cleanly on single-item purchase
+  const soldListing = await Listing.findOneAndUpdate(
+    { _id: order.listingId, inventoryQuantity: { $lte: 0 }, status: LISTING_STATUSES.ACTIVE },
+    { $set: { status: LISTING_STATUSES.SOLD, inventoryStatus: INVENTORY_STATUSES.SOLD, soldAt: new Date() } },
+    { new: true }
+  );
+  if (soldListing) {
+    await cancelEntityJobs(soldListing._id, [JOB_TYPES.EXPIRE_LISTING, JOB_TYPES.EXPIRY_REMINDER]);
+  }
+
+  await Promise.all([
+    createNotification({
+      userId: order.sellerId,
+      type: NOTIFICATION_TYPES.PAYMENT_RECEIVED,
+      category: 'PAYMENTS',
+      title: `Payment verified for ${order.orderNumber}`,
+      body: `Buyer completed verified Razorpay payment of ₹${order.totalAmount.toLocaleString('en-IN')}.`,
+      link: '/seller/orders',
+      metadata: { orderId: order._id },
+    }),
+    createNotification({
+      userId: order.buyerId,
+      type: NOTIFICATION_TYPES.ORDER_CONFIRMED,
+      category: 'ORDERS',
+      title: `Order confirmed: ${order.orderNumber}`,
+      body: `Your online payment of ₹${order.totalAmount.toLocaleString('en-IN')} succeeded.`,
+      link: '/buyer/orders',
+      metadata: { orderId: order._id },
+    }),
+  ]);
+
+  emitToUser(order.sellerId, 'order:updated', { orderId: order._id, status: updatedOrder.status });
+  emitToUser(order.buyerId, 'order:updated', { orderId: order._id, status: updatedOrder.status });
+
+  return { verified: true, order: updatedOrder };
+}
+
+// @desc    Handle failed or cancelled online checkout payment and atomically release reserved inventory/coupon
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function order service ke 'failOrderPayment' operation se related hai — payment failed mark karke locked stock aur coupon count buyer fail hone par turant restore karta hai.
+export async function failOrderPayment(orderId, buyerId, payload = {}) {
+  const order = await Order.findById(orderId);
+  if (!order) throw new ApiError(404, 'Order not found');
+  if (order.buyerId.toString() !== buyerId.toString()) {
+    throw new ApiError(403, 'Not authorized to update this order payment');
+  }
+  if (order.paymentStatus === PAYMENT_STATUSES.PAID) {
+    throw new ApiError(400, 'Paid order cannot be marked failed');
+  }
+  if (order.status === ORDER_STATUSES.CANCELLED && order.paymentStatus === PAYMENT_STATUSES.FAILED) {
+    return { alreadyFailed: true, order };
+  }
+
+  const reason = (payload.reason || 'Payment failed or cancelled by buyer during checkout').trim();
+  const updatedOrder = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      buyerId,
+      paymentStatus: { $in: [PAYMENT_STATUSES.PENDING, PAYMENT_STATUSES.FAILED] },
+      status: { $ne: ORDER_STATUSES.CANCELLED },
+    },
+    {
+      $set: {
+        paymentStatus: PAYMENT_STATUSES.FAILED,
+        status: ORDER_STATUSES.CANCELLED,
+        cancellationReason: reason,
+        paymentExpiresAt: null,
+      },
+      $push: {
+        statusHistory: {
+          status: ORDER_STATUSES.CANCELLED,
+          note: reason,
+          actorId: buyerId,
+          updatedAt: new Date(),
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (!updatedOrder) {
+    return { alreadyFailed: true, order: await Order.findById(order._id) };
+  }
+
+  await cancelEntityJobs(order._id, [JOB_TYPES.EXPIRE_UNPAID_ORDER]);
+
+  const tx = await Transaction.findOneAndUpdate(
+    { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
+    {
+      $set: {
+        status: TRANSACTION_STATUSES.FAILED,
+        providerPaymentId: payload.razorpayPaymentId || '',
+      },
+    },
+    { new: true }
+  );
+
+  if (tx?.metadata?.couponId && mongoose.Types.ObjectId.isValid(tx.metadata.couponId)) {
+    await SellerCoupon.updateOne(
+      { _id: tx.metadata.couponId, usedCount: { $gt: 0 } },
+      { $inc: { usedCount: -1 } }
+    );
+  }
+
+  await Listing.findByIdAndUpdate(order.listingId, {
+    $inc: { inventoryQuantity: order.quantity || 1 },
+    $set: { status: LISTING_STATUSES.ACTIVE, inventoryStatus: INVENTORY_STATUSES.AVAILABLE },
+  });
+
   await createNotification({
-    userId: order.sellerId,
-    type: NOTIFICATION_TYPES.PAYMENT_RECEIVED,
-    title: `Payment verified for ${order.orderNumber}`,
-    body: `Buyer completed verified Razorpay payment of ₹${order.totalAmount.toLocaleString('en-IN')}.`,
-    link: '/seller/orders',
+    userId: order.buyerId,
+    type: NOTIFICATION_TYPES.PAYMENT_FAILED,
+    category: 'PAYMENTS',
+    title: `Payment unsuccessful for ${order.orderNumber}`,
+    body: `${reason}. Item availability has been released so you can retry anytime.`,
+    link: '/buyer/orders',
     metadata: { orderId: order._id },
   });
 
-  return { verified: true, order };
+  return { failed: true, order: updatedOrder };
 }
 
+// @desc    List orders received by seller tenant with per-status breakdown counts
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_ORDERS Staff)
+// Ye function order service ke 'listSellerOrders' operation se related hai — seller ko aaye orders aur har status ka count aggregate karke deta hai.
 export async function listSellerOrders(sellerId, query = {}) {
   const { status = 'ALL' } = query;
   const filter = { sellerId };
@@ -470,6 +816,10 @@ export async function listSellerOrders(sellerId, query = {}) {
   return { items, counts };
 }
 
+// @desc    Fetch chronological purchase history belonging to a buyer
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function order service ke 'listBuyerOrders' operation se related hai — customer ke saare placed online orders listing aur seller details ke saath laata hai.
 export async function listBuyerOrders(buyerId) {
   return Order.find({ buyerId })
     .sort({ createdAt: -1 })
@@ -477,6 +827,10 @@ export async function listBuyerOrders(buyerId) {
     .populate('sellerId', 'name location.city');
 }
 
+// @desc    Load full order details strictly for buyer, seller tenant, or Admin/SuperAdmin
+// @layer   Service
+// @access  Private (Buyer / Seller / Admin / Super Admin)
+// Ye function order service ke 'getOrderById' operation se related hai — participant ownership ya Admin role verify karke order detail deta hai.
 export async function getOrderById(orderId, userId, userRole, sellerTenantId = null) {
   const order = await Order.findById(orderId)
     .populate('listingId', 'title brand model sku price images category location')
@@ -496,6 +850,10 @@ export async function getOrderById(orderId, userId, userRole, sellerTenantId = n
   return order;
 }
 
+// @desc    Transition seller order status via strict state machine, attach courier tracking & settle earnings on delivery
+// @layer   Service
+// @access  Private (Approved Seller / MANAGE_ORDERS Staff)
+// Ye function order service ke 'updateOrderStatusBySeller' operation se related hai — state transitions enforce karke tracking details add karta hai aur DELIVERED par seller earnings settle karta hai.
 export async function updateOrderStatusBySeller(orderId, sellerId, payload, actorId = null) {
   const order = await Order.findById(orderId).populate('listingId', 'title');
   if (!order) throw new ApiError(404, 'Order not found');
@@ -618,6 +976,10 @@ export async function updateOrderStatusBySeller(orderId, sellerId, payload, acto
   return order;
 }
 
+// @desc    Submit buyer return request on delivered order and log status history entry
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function order service ke 'requestOrderReturn' operation se related hai — DELIVERED order par return reason ke saath RETURN_REQUESTED state lagata hai.
 export async function requestOrderReturn(orderId, buyerId, reason) {
   const order = await Order.findById(orderId);
   if (!order) throw new ApiError(404, 'Order not found');
@@ -639,13 +1001,23 @@ export async function requestOrderReturn(orderId, buyerId, reason) {
   return order;
 }
 
+// @desc    Cancel unshipped buyer order, record refund/failed ledger adjustment & restore listing stock
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function order service ke 'cancelOrderByBuyer' operation se related hai — shipping se pehle order cancel karke inventory restore aur refund entry banata hai.
 export async function cancelOrderByBuyer(orderId, buyerId, reason) {
   const order = await Order.findById(orderId);
   if (!order) throw new ApiError(404, 'Order not found');
   if (order.buyerId.toString() !== buyerId.toString()) {
     throw new ApiError(403, 'Not authorized');
   }
-  if (![ORDER_STATUSES.NEW, ORDER_STATUSES.ACCEPTED, ORDER_STATUSES.PROCESSING].includes(order.status)) {
+  if (![
+    ORDER_STATUSES.PENDING_PAYMENT,
+    ORDER_STATUSES.NEW,
+    ORDER_STATUSES.CONFIRMED,
+    ORDER_STATUSES.ACCEPTED,
+    ORDER_STATUSES.PROCESSING,
+  ].includes(order.status)) {
     throw new ApiError(400, 'Order can no longer be cancelled after shipment');
   }
 
@@ -709,6 +1081,10 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
   return order;
 }
 
+// @desc    Assemble GST-aware structured invoice object for an authorized order viewer
+// @layer   Service
+// @access  Private (Order Buyer / Seller / Admin)
+// Ye function order service ke 'generateOrderInvoice' operation se related hai — seller GSTIN, item price breakdown aur delivery details se invoice payload taiyar karta hai.
 export async function generateOrderInvoice(orderId, userId, userRole, sellerTenantId = null) {
   const order = await getOrderById(orderId, userId, userRole, sellerTenantId);
   const sellerProfile = await Seller.findOne({ userId: order.sellerId._id }).select(

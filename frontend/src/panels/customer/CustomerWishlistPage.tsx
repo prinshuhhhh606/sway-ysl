@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { sellerApi } from '../../api/seller.api';
+import { useWishlist } from '../../context/WishlistContext';
 import { usePageMeta } from '../../utils/usePageMeta';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { ListingGridSkeleton } from '../../components/common/SkeletonLoader';
@@ -36,6 +37,7 @@ export function CustomerWishlistPage() {
 
   const navigate = useNavigate();
   const { pushToast } = useCustomerToast();
+  const { refreshWishlist } = useWishlist();
 
   const [items, setItems] = useState<WishlistEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -87,6 +89,7 @@ export function CustomerWishlistPage() {
     try {
       await sellerApi.toggleFavourite(removeTarget._id);
       setItems((prev) => prev.filter((item) => item._id !== removeTarget._id));
+      void refreshWishlist();
       pushToast(`Removed "${removeTarget.title}" from your wishlist.`);
       setRemoveTarget(null);
     } catch (err) {
@@ -158,8 +161,8 @@ export function CustomerWishlistPage() {
             onClick={() => setPriceDropsOnly((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
               priceDropsOnly
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                ? 'border-[var(--color-primary)] bg-[var(--color-surface-soft)] text-[var(--color-primary)]'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)]/50'
             }`}
           >
             <TrendingDown className="h-3.5 w-3.5" /> Price Drops

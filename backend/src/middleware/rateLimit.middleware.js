@@ -1,10 +1,18 @@
 import rateLimit from 'express-rate-limit';
 
+// @desc    Strict brute-force protection limiter for login, signup, OTP & password-reset routes (30 req / 15m)
+// @layer   Middleware
+// @access  Public
+// Ye rate limiter auth endpoints ko brute-force password/OTP guessing attacks se bachata hai.
 export const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
+  // @desc    Bypass auth rate limits during automated test runs
+  // @layer   Config Callback
+  // @access  Internal
+  // Ye callback test environment mein rate limiting disable karta hai.
   skip: () => process.env.NODE_ENV === 'test',
   message: {
     success: false,
@@ -13,12 +21,21 @@ export const authRateLimiter = rateLimit({
   },
 });
 
+// @desc    General API abuse protection limiter allowing 300 requests per 15-minute window
+// @layer   Middleware
+// @access  Public
+// Ye rate limiter general marketplace API routes par excess traffic throttling apply karta hai.
 export const apiRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 300,
   standardHeaders: true,
   legacyHeaders: false,
-  skip: () => process.env.NODE_ENV === 'test',
+  // @desc    Bypass rate limits for test suites and liveness health endpoints
+  // @layer   Config Callback
+  // @access  Internal
+  // Ye callback health probes aur NODE_ENV=test ke liye limiter bypass karta hai.
+  skip: (req) =>
+    process.env.NODE_ENV === 'test' || req.path === '/health' || req.path === '/healthz',
   message: {
     success: false,
     statusCode: 429,

@@ -1,10 +1,18 @@
 import { ListingAnalytics } from '../models/ListingAnalytics.js';
 import { SellerAnalytics } from '../models/SellerAnalytics.js';
 
+// @desc    Format a Date object into YYYY-MM-DD UTC bucket string for daily analytics aggregation
+// @layer   Service Helper
+// @access  Internal
+// Ye helper daily analytics buckets ke liye ISO YYYY-MM-DD date string nikalta hai.
 export function getDateKey(date = new Date()) {
   return new Date(date).toISOString().slice(0, 10);
 }
 
+// @desc    Atomically upsert daily SellerAnalytics and per-listing ListingAnalytics event counters
+// @layer   Service
+// @access  Internal
+// Ye function analyticsRecorder service ke 'recordAnalyticsEvent' operation se related hai — views, enquiries, offers aur sales metrics ko daily analytics collections mein atomic $inc karta hai.
 export async function recordAnalyticsEvent({
   sellerId,
   listingId = null,

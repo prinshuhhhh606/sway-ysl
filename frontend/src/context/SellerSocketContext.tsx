@@ -18,6 +18,16 @@ interface PinUpdate {
   pinned: boolean;
 }
 
+export interface DealUpdate {
+  dealId: string;
+  conversationId: string;
+  listingId: string;
+  status: string;
+  completionStatus?: string;
+  finalAgreedPrice: number;
+  updatedAt?: string;
+}
+
 interface SellerSocketContextValue {
   socket: Socket | null;
   connected: boolean;
@@ -34,6 +44,7 @@ interface SellerSocketContextValue {
   onDeliveryUpdated: (cb: (u: DeliveryUpdate) => void) => () => void;
   onPinUpdated: (cb: (u: PinUpdate) => void) => () => void;
   onOfferUpdated: (cb: (u: { offerId: string; status: string }) => void) => () => void;
+  onDealUpdated: (cb: (u: DealUpdate) => void) => () => void;
 }
 
 const SellerSocketContext = createContext<SellerSocketContextValue | undefined>(undefined);
@@ -85,6 +96,7 @@ export function SellerSocketProvider({
   const offerListenersRef = useRef<Set<(u: { offerId: string; status: string }) => void>>(
     new Set()
   );
+  const dealListenersRef = useRef<Set<(u: DealUpdate) => void>>(new Set());
   const soundRef = useRef(soundEnabled);
   soundRef.current = soundEnabled;
 
@@ -121,6 +133,7 @@ export function SellerSocketProvider({
       sock = io(getSocketBaseUrl(), {
         auth: { token },
         transports: ['polling', 'websocket'],
+        withCredentials: true,
       });
 
       sock.on('connect', () => setConnected(true));
@@ -174,6 +187,10 @@ export function SellerSocketProvider({
 
       sock.on('offer:updated', (update: { offerId: string; status: string }) => {
         offerListenersRef.current.forEach((cb) => cb(update));
+      });
+
+      sock.on('deal:updated', (update: DealUpdate) => {
+        dealListenersRef.current.forEach((cb) => cb(update));
       });
 
       sock.on('notification:new', (notif: NotificationItem) => {
@@ -232,6 +249,13 @@ export function SellerSocketProvider({
     };
   }, []);
 
+  const onDealUpdated = useCallback((cb: (u: DealUpdate) => void) => {
+    dealListenersRef.current.add(cb);
+    return () => {
+      dealListenersRef.current.delete(cb);
+    };
+  }, []);
+
   return (
     <SellerSocketContext.Provider
       value={{
@@ -250,6 +274,7 @@ export function SellerSocketProvider({
         onDeliveryUpdated,
         onPinUpdated,
         onOfferUpdated,
+        onDealUpdated,
       }}
     >
       {children}

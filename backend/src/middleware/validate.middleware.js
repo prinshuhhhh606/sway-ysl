@@ -1,6 +1,10 @@
 import { ApiError } from '../utils/ApiError.js';
 import { sanitizeObject } from '../utils/sanitize.js';
 
+// @desc    Sanitize and validate request body, query & params against a Zod schema before controller execution
+// @layer   Middleware Factory
+// @access  Internal
+// Ye middleware factory validate module ke 'validate' operation se related hai — NoSQL sanitize karke Zod schema validate karta hai aur invalid input par 400 ApiError deta hai.
 export const validate = (schema) => (req, _res, next) => {
   req.body = sanitizeObject(req.body);
   req.query = sanitizeObject(req.query);

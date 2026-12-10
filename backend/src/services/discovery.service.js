@@ -8,18 +8,32 @@ import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { createNotification } from './notification.service.js';
 import { ApiError } from '../utils/ApiError.js';
 
+// @desc    Collect seller user IDs who are suspended, inactive, or rejected so public feeds exclude them
+// @layer   Service Helper
+// @access  Internal
+// Ye helper suspended/rejected/inactive sellers ke user IDs list karta hai taaki public discovery mein unke ads na dikhe.
 export async function getExcludedPublicSellerIds() {
-  const [suspendedSellers, inactiveUsers] = await Promise.all([
-    Seller.find({ suspensionStatus: 'SUSPENDED' }).distinct('userId'),
+  const [restrictedSellers, inactiveUsers] = await Promise.all([
+    Seller.find({
+      $or: [
+        { suspensionStatus: 'SUSPENDED' },
+        { isActive: false },
+        { approvalStatus: { $in: ['REJECTED', 'SUSPENDED'] } },
+      ],
+    }).distinct('userId'),
     User.find({ isActive: false }).distinct('_id'),
   ]);
   const map = new Map();
-  for (const id of [...suspendedSellers, ...inactiveUsers]) {
+  for (const id of [...restrictedSellers, ...inactiveUsers]) {
     if (id) map.set(id.toString(), id);
   }
   return Array.from(map.values());
 }
 
+// @desc    Construct base Mongo filter matching only ACTIVE, non-expired listings from eligible sellers
+// @layer   Service Helper
+// @access  Public
+// Ye helper public browse queries ke liye base ACTIVE aur non-expired filter object banata hai.
 export function buildPublicActiveFilter(excludedSellerIds = [], now = new Date()) {
   return {
     status: LISTING_STATUSES.ACTIVE,
@@ -28,7 +42,15 @@ export function buildPublicActiveFilter(excludedSellerIds = [], now = new Date()
   };
 }
 
+// @desc    Calculate great-circle distance in kilometers between two GPS lat/lng coordinates
+// @layer   Service Utility
+// @access  Internal
+// Ye math helper Haversine formula se buyer aur seller city coordinates ke beech km distance nikalta hai.
 export function haversineDistanceKm(lat1, lng1, lat2, lng2) {
+  // @desc    Convert degrees to radians
+  // @layer   Math Helper
+  // @access  Internal
+  // Ye nested helper trigonometric angles ko degrees se radians mein badalta hai.
   const toRad = (deg) => (deg * Math.PI) / 180;
   const R = 6371;
   const dLat = toRad(lat2 - lat1);
@@ -40,6 +62,10 @@ export function haversineDistanceKm(lat1, lng1, lat2, lng2) {
   return Number((R * c).toFixed(1));
 }
 
+// @desc    Maintain rolling 20-item BrowsingHistory.recentlyViewed timeline for logged-in user
+// @layer   Service
+// @access  Private (Authenticated User)
+// Ye function discovery service ke 'recordViewedListing' operation se related hai — user ke recently viewed products timeline mein latest entry update karta hai.
 export async function recordViewedListing(userId, listing) {
   if (!userId || !listing?._id) return;
   const doc = await BrowsingHistory.findOne({ userId });
@@ -63,6 +89,10 @@ export async function recordViewedListing(userId, listing) {
   await doc.save();
 }
 
+// @desc    Append search query, category & city into rolling 25-entry user BrowsingHistory.searchHistory
+// @layer   Service
+// @access  Private (Authenticated User)
+// Ye function discovery service ke 'recordUserSearch' operation se related hai — recommendations aur history ke liye user searches record karta hai.
 export async function recordUserSearch(userId, { query = '', category = '', city = '' }) {
   if (!userId || (!query && !category && !city)) return;
   const entry = {
@@ -82,6 +112,10 @@ export async function recordUserSearch(userId, { query = '', category = '', city
   await doc.save();
 }
 
+// @desc    Notify wishlist followers and trigger customer PriceAlert watchers when listing price drops
+// @layer   Service
+// @access  Internal
+// Ye function discovery service ke 'notifyPriceDropForListing' operation se related hai — listing daam ghatne par wishlist aur price-alert users ko real-time PRICE_DROP alert bhejta hai.
 export async function notifyPriceDropForListing(listing, previousPrice) {
   if (!listing?._id || !previousPrice || listing.price >= previousPrice) return;
   const dropPercent = Math.round(((previousPrice - listing.price) / previousPrice) * 100);
@@ -134,6 +168,10 @@ export async function notifyPriceDropForListing(listing, previousPrice) {
   );
 }
 
+// @desc    Match a newly published listing against INSTANT SavedSearches and notify buyers without duplicates
+// @layer   Service
+// @access  Internal
+// Ye function discovery service ke 'evaluateSavedSearchesForListing' operation se related hai — nayi ACTIVE listing par INSTANT saved searches match karke alerts bhejta hai.
 export async function evaluateSavedSearchesForListing(listing) {
   if (!listing || listing.status !== LISTING_STATUSES.ACTIVE) return 0;
 
@@ -192,6 +230,10 @@ export async function evaluateSavedSearchesForListing(listing) {
   return matchedCount;
 }
 
+// @desc    Dispatch DAILY and WEEKLY saved search digest alerts for newly listed active matches
+// @layer   Job Service
+// @access  Internal
+// Ye function discovery service ke 'runScheduledSavedSearchDigests' operation se related hai — DAILY/WEEKLY subscribers ko naye matching products ka digest bhejta hai.
 export async function runScheduledSavedSearchDigests(now = new Date()) {
   const excludedIds = await getExcludedPublicSellerIds();
   const baseActive = buildPublicActiveFilter(excludedIds, now);
@@ -267,6 +309,10 @@ const POPULATE_SPEC = [
   },
 ];
 
+// @desc    Build homepage/explore buckets: trending, newlyAdded, budget, featured, geo nearby, recent & rule-based recs
+// @layer   Service
+// @access  Public (Optional Auth)
+// Ye function discovery service ke 'getDiscoveryCollections' operation se related hai — trending, nearby geo listings, recently viewed aur rule-based personalized buckets return karta hai.
 export async function getDiscoveryCollections(viewerUser = null, params = {}) {
   const { lat, lng, radiusKm = 50, city } = params;
   const excludedIds = await getExcludedPublicSellerIds();
@@ -398,6 +444,10 @@ export async function getDiscoveryCollections(viewerUser = null, params = {}) {
   };
 }
 
+// @desc    Fetch similar category listings, lower-priced alternatives & other items from same seller
+// @layer   Service
+// @access  Public
+// Ye function discovery service ke 'getSimilarAndAlternativeListings' operation se related hai — product page par similar ads, budget alternatives aur seller ke baaki products laata hai.
 export async function getSimilarAndAlternativeListings(listingId) {
   const base = await Listing.findById(listingId).select('category subcategory price brand location.city sellerId');
   if (!base) throw new ApiError(404, 'Listing not found');
@@ -438,6 +488,10 @@ export async function getSimilarAndAlternativeListings(listingId) {
   return { similar, alternatives, moreFromSeller };
 }
 
+// @desc    Load up to 4 listings side-by-side highlighting differing attributes & best value item
+// @layer   Service
+// @access  Public
+// Ye function discovery service ke 'compareListingsByIds' operation se related hai — selected products ki specs aur keemat side-by-side compare karke bestValueListingId nikalta hai.
 export async function compareListingsByIds(ids = []) {
   const uniqueIds = Array.from(new Set(ids.filter(Boolean))).slice(0, 4);
   if (uniqueIds.length === 0) {
@@ -505,6 +559,10 @@ const CATEGORY_KEYWORD_MAP = [
   { category: 'Sports Equipment', keys: ['cricket', 'badminton', 'gym', 'treadmill', 'dumbbell', 'sports'] },
 ];
 
+// @desc    Parse English/Hinglish voice search transcript into clean category, city, maxPrice, condition & query filters
+// @layer   Service
+// @access  Public
+// Ye function discovery service ke 'parseVoiceMarketplaceQuery' operation se related hai — boley gaye Hinglish/English phrases ("20k ke andar Indore mein iPhone") ko structured search filters mein badalta hai.
 export function parseVoiceMarketplaceQuery(rawText = '') {
   const original = String(rawText || '').trim();
   const lower = original.toLowerCase().replace(/,/g, '');

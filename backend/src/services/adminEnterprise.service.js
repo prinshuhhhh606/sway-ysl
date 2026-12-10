@@ -23,6 +23,10 @@ import { ensureDefaultCatalog } from '../config/seedDefaults.js';
 import { buildExportSpreadsheet } from '../utils/spreadsheet.js';
 import { ApiError } from '../utils/ApiError.js';
 
+// @desc    Resolve start/end Date window bounds for admin analytics presets (today/7d/30d/90d/1y/custom)
+// @layer   Service Helper
+// @access  Internal
+// Ye helper enterprise admin reports aur charts ke liye normalized date range boundaries nikalta hai.
 function resolveDateRange(range = '30d', fromStr = '', toStr = '') {
   const now = new Date();
   let start;
@@ -47,6 +51,10 @@ function resolveDateRange(range = '30d', fromStr = '', toStr = '') {
   return { start, end };
 }
 
+// @desc    Aggregate comprehensive enterprise Admin KPIs, GMV trends, category stats, top sellers & highlights
+// @layer   Service
+// @access  Private (Admin / Super Admin)
+// Ye function adminEnterprise service ke 'getEnterpriseOverview' operation se related hai — users, sellers, products, GMV, disputes aur daily trends analytics ikattha karta hai.
 export async function getEnterpriseOverview({ range = '30d', from = '', to = '' } = {}) {
   await ensureDefaultCatalog();
   const { start, end } = resolveDateRange(range, from, to);
@@ -80,7 +88,7 @@ export async function getEnterpriseOverview({ range = '30d', from = '', to = '' 
     recentReports,
     recentHistories,
   ] = await Promise.all([
-    User.countDocuments({ role: USER_ROLES.USER }),
+    User.countDocuments({ roles: USER_ROLES.BUYER }),
     Seller.countDocuments(),
     Seller.countDocuments({ $or: [{ isVerifiedSeller: true }, { kycStatus: 'verified' }] }),
     SellerVerification.countDocuments({
@@ -123,7 +131,7 @@ export async function getEnterpriseOverview({ range = '30d', from = '', to = '' 
       .limit(6)
       .select('title category price viewsCount enquiriesCount'),
     Seller.find().sort({ ratingAverage: -1, ratingCount: -1 }).limit(6).select('displayName city ratingAverage ratingCount isVerifiedSeller'),
-    User.find({ role: USER_ROLES.USER }).sort({ createdAt: -1 }).limit(5).select('name email createdAt'),
+    User.find({ roles: USER_ROLES.BUYER }).sort({ createdAt: -1 }).limit(5).select('name email createdAt'),
     Listing.find().sort({ createdAt: -1 }).limit(5).select('title category status price createdAt'),
     Order.find().sort({ createdAt: -1 }).limit(5).select('orderNumber totalAmount status createdAt'),
     PlatformReport.find().sort({ createdAt: -1 }).limit(5).select('targetType reportType status createdAt'),
@@ -228,6 +236,10 @@ export async function getEnterpriseOverview({ range = '30d', from = '', to = '' 
   };
 }
 
+// @desc    Export Enterprise Admin summary KPIs and category breakdown to CSV or Excel buffer
+// @layer   Service
+// @access  Private (Admin / Super Admin)
+// Ye function adminEnterprise service ke 'exportEnterpriseReport' operation se related hai — admin KPI metrics aur category popularity ko Excel/CSV mein export karta hai.
 export async function exportEnterpriseReport({ range = '30d', from = '', to = '', format = 'csv' }) {
   const data = await getEnterpriseOverview({ range, from, to });
   const rows = [
@@ -258,8 +270,12 @@ export async function exportEnterpriseReport({ range = '30d', from = '', to = ''
   });
 }
 
+// @desc    Search buyer accounts with active/suspended filter and join listing & purchase counts
+// @layer   Service
+// @access  Private (Admin: MANAGE_USERS / READ_ONLY)
+// Ye function adminEnterprise service ke 'listCustomersForAdmin' operation se related hai — buyers directory ko listing aur purchase counts ke saath list karta hai.
 export async function listCustomersForAdmin({ q = '', status = 'ALL' }) {
-  const filter = { role: USER_ROLES.USER };
+  const filter = { roles: USER_ROLES.BUYER };
   if (status === 'ACTIVE') filter.isActive = true;
   else if (status === 'SUSPENDED') filter.isActive = false;
   if (q && q.trim()) {
@@ -291,6 +307,10 @@ export async function listCustomersForAdmin({ q = '', status = 'ALL' }) {
   }));
 }
 
+// @desc    Inspect single buyer account profile, listings, orders, wishlist count, reports, tickets & audit logs
+// @layer   Service
+// @access  Private (Admin: MANAGE_USERS / READ_ONLY)
+// Ye function adminEnterprise service ke 'getCustomerDetailsForAdmin' operation se related hai — customer ke saare platform interactions ki detailed summary deta hai.
 export async function getCustomerDetailsForAdmin(userId) {
   const user = await User.findById(userId);
   if (!user) throw new ApiError(404, 'Customer not found');
@@ -325,10 +345,33 @@ export async function getCustomerDetailsForAdmin(userId) {
   };
 }
 
+// @desc    Update buyer account active/verified flags while blocking SuperAdmin/Admin tampering & role manipulation
+// @layer   Service
+// @access  Private (Admin: MANAGE_USERS)
+// Ye function adminEnterprise service ke 'updateCustomerByAdmin' operation se related hai — buyer ko suspend/verify karta hai aur normal Admin ko SuperAdmin chhedne se rokta hai.
 export async function updateCustomerByAdmin(actor, userId, payload) {
   const user = await User.findById(userId);
-  if (!user || user.role !== USER_ROLES.USER) {
+  if (!user) {
     throw new ApiError(404, 'Customer account not found');
+  }
+
+  // Normal Admin cannot modify or suspend Super Admin or fellow Admin accounts
+  if (user.hasRole(USER_ROLES.SUPER_ADMIN) && !actor.hasRole(USER_ROLES.SUPER_ADMIN)) {
+    throw new ApiError(403, 'Normal Admin cannot modify Super Admin accounts');
+  }
+  if (user.hasRole(USER_ROLES.ADMIN) && !actor.hasRole(USER_ROLES.SUPER_ADMIN)) {
+    throw new ApiError(403, 'Only Super Admin can modify Admin accounts');
+  }
+  if (!user.hasRole(USER_ROLES.BUYER)) {
+    throw new ApiError(404, 'Customer account not found');
+  }
+  if (
+    payload.roles !== undefined ||
+    payload.role !== undefined ||
+    payload.activeRole !== undefined ||
+    payload.sellerStatus !== undefined
+  ) {
+    throw new ApiError(403, 'Privileged role fields cannot be edited via customer updates');
   }
 
   if (payload.name !== undefined) user.name = String(payload.name).trim();
@@ -355,6 +398,10 @@ export async function updateCustomerByAdmin(actor, userId, payload) {
   return user.toPublicProfile();
 }
 
+// @desc    Create a new marketplace product category validating unique name and slug
+// @layer   Service
+// @access  Private (Admin: MANAGE_CATEGORIES)
+// Ye function adminEnterprise service ke 'createAdminCategory' operation se related hai — unique slug check karke naya marketplace category banata hai.
 export async function createAdminCategory(payload) {
   await ensureDefaultCatalog();
   const name = String(payload.name || '').trim();
@@ -377,6 +424,10 @@ export async function createAdminCategory(payload) {
   });
 }
 
+// @desc    Delete a category safely after optional listing reassignment to fallback category
+// @layer   Service
+// @access  Private (Admin: MANAGE_CATEGORIES)
+// Ye function adminEnterprise service ke 'deleteAdminCategory' operation se related hai — listings ko fallback category mein reassign karke category delete karta hai.
 export async function deleteAdminCategory(categoryId, reassignToName = '') {
   const cat = await Category.findById(categoryId);
   if (!cat) throw new ApiError(404, 'Category not found');
@@ -398,6 +449,10 @@ export async function deleteAdminCategory(categoryId, reassignToName = '') {
   return { deleted: true, id: categoryId, reassignedCount: listingCount };
 }
 
+// @desc    Grant or remove admin 14-day featured boost on a listing with audit log trail
+// @layer   Service
+// @access  Private (Admin: MANAGE_FEATURED_ADS / MODERATE_LISTINGS)
+// Ye function adminEnterprise service ke 'toggleFeaturedListing' operation se related hai — listing par ADMIN_FEATURED spotlight lagata ya hatata hai.
 export async function toggleFeaturedListing(actor, listingId, featured) {
   const listing = await Listing.findById(listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
@@ -420,6 +475,10 @@ export async function toggleFeaturedListing(actor, listingId, featured) {
   return listing;
 }
 
+// @desc    List Trust & Safety reports or resolve/dismiss a specific complaint with audit log
+// @layer   Service
+// @access  Private (Admin: MANAGE_REPORTS / READ_ONLY)
+// Ye function adminEnterprise service ke 'listAndUpdateReports' operation se related hai — moderation reports list ya update/resolve karta hai.
 export async function listAndUpdateReports(actor = null, reportId = null, payload = null, filterQuery = {}) {
   if (!reportId) {
     const filter = {};
@@ -454,6 +513,10 @@ export async function listAndUpdateReports(actor = null, reportId = null, payloa
   return report;
 }
 
+// @desc    Resolve or escalate an order dispute ticket, record AuditLog & notify requester
+// @layer   Service
+// @access  Private (Admin: MANAGE_DISPUTES / MANAGE_SUPPORT)
+// Ye function adminEnterprise service ke 'resolveDisputeTicket' operation se related hai — dispute status update karke buyer/seller ko notification bhejta hai.
 export async function resolveDisputeTicket(actor, ticketId, payload) {
   const ticket = await SupportTicket.findById(ticketId);
   if (!ticket) throw new ApiError(404, 'Ticket not found');
@@ -489,6 +552,10 @@ export async function resolveDisputeTicket(actor, ticketId, payload) {
   return ticket;
 }
 
+// @desc    List flagged conversations or inspect messages strictly on reported/suspicious chats with audit trail
+// @layer   Service
+// @access  Private (Admin: MANAGE_REPORTS / MANAGE_SUPPORT)
+// Ye function adminEnterprise service ke 'listAndInspectFlaggedConversations' operation se related hai — sirf flagged conversations audit log banakar admin ko padhne deta hai.
 export async function listAndInspectFlaggedConversations(actor, conversationId = null) {
   if (!conversationId) {
     return Conversation.find({ $or: [{ suspiciousFlagged: true }, { 'reports.0': { $exists: true } }] })
@@ -520,6 +587,10 @@ export async function listAndInspectFlaggedConversations(actor, conversationId =
   return { conversation: conv, messages };
 }
 
+// @desc    Strip XSS script/iframe tags and inline event handlers from CMS text fields
+// @layer   Service Security Helper
+// @access  Internal
+// Ye security helper CMS content se unsafe HTML script/iframe tags aur inline JS handlers sanitize karta hai.
 function sanitizeCmsText(input = '') {
   return String(input)
     .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
@@ -531,6 +602,10 @@ function sanitizeCmsText(input = '') {
     .trim();
 }
 
+// @desc    Create or update sanitized CMS page by slug with admin audit record
+// @layer   Service
+// @access  Private (Admin: MANAGE_CMS)
+// Ye function adminEnterprise service ke 'upsertCmsPage' operation se related hai — sanitized CMS page save ya publish karta hai.
 export async function upsertCmsPage(actor, slug, payload) {
   await ensureDefaultCatalog();
   const cleanSlug = slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
@@ -565,6 +640,10 @@ export async function upsertCmsPage(actor, slug, payload) {
   return doc;
 }
 
+// @desc    Fetch active & past seller coupons and paid listing promotions for admin oversight
+// @layer   Service
+// @access  Private (Admin: MANAGE_FEATURED_ADS / READ_ONLY)
+// Ye function adminEnterprise service ke 'manageAdminCouponsAndPromotions' operation se related hai — marketplace ke recent seller coupons aur promotions return karta hai.
 export async function manageAdminCouponsAndPromotions() {
   const [coupons, promotions] = await Promise.all([
     SellerCoupon.find().sort({ createdAt: -1 }).limit(50).populate('sellerId', 'name email'),

@@ -260,66 +260,99 @@ html.dark {
   border-color: #94a3b8;
 }
 
-/* Scoped Customer Hub SaaS Design System: Clean Light Neutral, Charcoal Ink, Emerald Accent */
+/* Scoped Customer Hub Design System: Synchronized with SWAYYSL Website UI (Pink Silk / Rose + Dark Mode) */
 .customer-theme {
-  --cust-bg: #f6f8fb;
-  --cust-surface: #ffffff;
-  --cust-surface-muted: #f1f5f9;
-  --cust-border: #e5e9f0;
-  --cust-ink: #0f172a;
-  --cust-ink-muted: #475569;
-  --cust-ink-subtle: #64748b;
-  --cust-accent: #109b63;
-  --cust-accent-hover: #0a7d4f;
-  --cust-accent-soft: #ecfdf5;
-  --cust-accent-border: #a7f3d0;
-  background-color: var(--cust-bg);
-  color: var(--cust-ink);
+  --cust-bg: var(--color-bg);
+  --cust-surface: var(--color-surface);
+  --cust-surface-muted: var(--color-surface-soft);
+  --cust-border: var(--color-border);
+  --cust-ink: var(--color-text);
+  --cust-ink-muted: var(--color-text-muted);
+  --cust-ink-subtle: var(--color-text-subtle);
+  --cust-accent: var(--color-primary);
+  --cust-accent-hover: var(--color-primary-hover);
+  --cust-accent-soft: var(--color-surface-soft);
+  --cust-accent-border: var(--color-border);
+  background-color: var(--color-bg);
+  color: var(--color-text);
   font-family: "Plus Jakarta Sans", Inter, system-ui, -apple-system, sans-serif;
 }
 
 .customer-card {
-  background-color: var(--cust-surface);
-  border: 1px solid var(--cust-border);
-  border-radius: 1rem;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 20px -12px rgba(15, 23, 42, 0.08);
-  transition: box-shadow 180ms ease, border-color 180ms ease, transform 180ms ease;
+  background-color: color-mix(in srgb, var(--color-surface) 96%, transparent);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  transition: background-color 200ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
 }
 
 .customer-input {
-  background-color: #ffffff;
-  border: 1px solid #d5dce6;
-  color: #0f172a;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  background-color: var(--color-surface-input);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+  transition: background-color 200ms ease, border-color 150ms ease, box-shadow 150ms ease, color 200ms ease;
+}
+
+.customer-input::placeholder {
+  color: var(--color-text-subtle);
 }
 
 .customer-input:focus {
-  border-color: var(--cust-accent);
-  box-shadow: 0 0 0 3px rgba(16, 155, 99, 0.14);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 16%, transparent);
   outline: none;
 }
 
 .customer-btn-primary {
-  background-color: var(--cust-accent);
-  color: #ffffff;
+  background-color: var(--color-primary);
+  color: var(--color-primary-text);
   transition: background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 
 .customer-btn-primary:hover:not(:disabled) {
-  background-color: var(--cust-accent-hover);
-  box-shadow: 0 6px 16px -6px rgba(16, 155, 99, 0.45);
+  background-color: var(--color-primary-hover);
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--color-primary) 50%, transparent);
 }
 
 .customer-btn-secondary {
-  background-color: #ffffff;
-  color: #1e293b;
-  border: 1px solid #cbd5e1;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  background-color: color-mix(in srgb, var(--color-surface-soft) 92%, transparent);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .customer-btn-secondary:hover:not(:disabled) {
-  background-color: #f8fafc;
-  border-color: #94a3b8;
+  background-color: var(--color-surface-soft);
+  border-color: var(--color-primary);
+}
+
+/* Harmonize neutral utility classes in Customer sub-pages with main website Blush/Dark theme */
+.customer-theme :is(.text-slate-900, .text-slate-800) {
+  color: var(--color-text);
+}
+
+.customer-theme :is(.text-slate-700, .text-slate-600, .text-slate-500) {
+  color: var(--color-text-muted);
+}
+
+.customer-theme .text-slate-400 {
+  color: var(--color-text-subtle);
+}
+
+.customer-theme :is(.border-slate-200, .border-slate-100) {
+  border-color: var(--color-border);
+}
+
+.customer-theme :is(.bg-slate-50, .bg-slate-100) {
+  background-color: color-mix(in srgb, var(--color-surface-soft) 65%, transparent);
+}
+
+.customer-theme .bg-white:not(.promo-light-btn) {
+  background-color: var(--color-surface);
+}
+
+.customer-theme .divide-slate-100 > :not(:last-child) {
+  border-color: var(--color-border);
 }
 
 @keyframes swayyslShimmer {

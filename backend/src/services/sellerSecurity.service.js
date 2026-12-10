@@ -2,9 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { SellerVerification } from '../models/SellerVerification.js';
 import { SellerSession } from '../models/SellerSession.js';
-import { Seller } from '../models/Seller.js';
+import {
+  SELLER_APPROVAL_STATUSES,
+  SELLER_VERIFICATION_STATUSES,
+  Seller,
+} from '../models/Seller.js';
 import { User } from '../models/User.js';
 import { Listing } from '../models/Listing.js';
+import { SellerApplication } from '../models/SellerApplication.js';
 import { SupportTicket } from '../models/SupportTicket.js';
 import { SellerNotificationPreference } from '../models/SellerNotificationPreference.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
@@ -14,9 +19,17 @@ import {
   persistPrivateKycUpload,
   resolvePrivateUploadPath,
 } from '../middleware/upload.middleware.js';
+import {
+  PRIVATE_UPLOAD_BUCKET,
+  readUploadBufferFromGridFS,
+} from '../utils/mediaStorage.js';
 import { createNotification } from './notification.service.js';
 import { disconnectUserSockets } from '../socket/index.js';
 
+// @desc    Find or lazily create a SellerVerification security/KYC record synced with Seller profile
+// @layer   Service
+// @access  Internal
+// Ye function sellerSecurity service ke 'ensureSellerVerification' operation se related hai — seller KYC aur 2FA security record fetch ya create karta hai.
 export async function ensureSellerVerification(userId, sellerDoc = null) {
   let ver = await SellerVerification.findOne({ userId });
   const seller = sellerDoc || (await Seller.findOne({ userId }));
@@ -34,6 +47,10 @@ export async function ensureSellerVerification(userId, sellerDoc = null) {
   return ver;
 }
 
+// @desc    Log authenticated device session, flag unrecognized browsers as suspicious & fire security alerts
+// @layer   Service
+// @access  Internal
+// Ye function sellerSecurity service ke 'recordLoginSessionAndAlerts' operation se related hai — browser fingerprint check karke naye/suspicious device login par security alert bhejta hai.
 export async function recordLoginSessionAndAlerts({
   userId,
   sellerId,
@@ -102,6 +119,10 @@ export async function recordLoginSessionAndAlerts({
   return session;
 }
 
+// @desc    Fetch seller Security Center overview: KYC status, 2FA state, active sessions & notification prefs
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'getSellerSecurityCenter' operation se related hai — active device sessions, riskScore aur 2FA status aggregate karta hai.
 export async function getSellerSecurityCenter(userId) {
   const [seller, verification, sessions, notifPrefs] = await Promise.all([
     Seller.findOne({ userId }),
@@ -138,6 +159,10 @@ export async function getSellerSecurityCenter(userId) {
   };
 }
 
+// @desc    Generate fresh Base32 TOTP secret and otpauth:// QR URI for 2FA setup
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'setupSellerTwoFactor' operation se related hai — authenticator app pairing ke liye secret aur otpauthUrl banata hai.
 export async function setupSellerTwoFactor(userId) {
   const user = await User.findById(userId).select('email');
   const ver = await ensureSellerVerification(userId);
@@ -158,6 +183,10 @@ export async function setupSellerTwoFactor(userId) {
   };
 }
 
+// @desc    Verify 6-digit authenticator code and activate TOTP two-factor authentication on seller account
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'verifyAndEnableTwoFactor' operation se related hai — 6-digit code verify karke 2FA enable aur security log record karta hai.
 export async function verifyAndEnableTwoFactor(userId, code) {
   const ver = await SellerVerification.findOne({ userId }).select('+twoFactorSecret');
   if (!ver || !ver.twoFactorSecret) {
@@ -179,6 +208,10 @@ export async function verifyAndEnableTwoFactor(userId, code) {
   return { twoFactorEnabled: true };
 }
 
+// @desc    Verify current password and disable TOTP two-factor authentication cleanly
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'disableTwoFactor' operation se related hai — password verify karke seller 2FA off karta hai aur warning log likhta hai.
 export async function disableTwoFactor(userId, password) {
   const user = await User.findById(userId).select('+password');
   if (!user) throw new ApiError(404, 'User not found');
@@ -199,6 +232,10 @@ export async function disableTwoFactor(userId, password) {
   return { twoFactorEnabled: false };
 }
 
+// @desc    Save private KYC identity/business document file and submit Seller profile for UNDER_REVIEW
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'submitPrivateKyc' operation se related hai — PAN/Aadhaar/GST file ko private storage mein upload karke KYC under review bhejta hai.
 export async function submitPrivateKyc(userId, { documentType, documentNumber, gstNumber = '', file }) {
   const seller = await Seller.findOne({ userId });
   if (!seller) throw new ApiError(404, 'Seller profile not found');
@@ -215,10 +252,28 @@ export async function submitPrivateKyc(userId, { documentType, documentNumber, g
   }
 
   seller.kycStatus = 'pending';
+  seller.verificationStatus = SELLER_VERIFICATION_STATUSES.PENDING;
+  if (
+    seller.approvalStatus === SELLER_APPROVAL_STATUSES.PENDING ||
+    seller.approvalStatus === SELLER_APPROVAL_STATUSES.REJECTED
+  ) {
+    seller.approvalStatus = SELLER_APPROVAL_STATUSES.UNDER_REVIEW;
+    seller.rejectionReason = '';
+  }
   seller.kycDocumentType = documentType;
   seller.kycDocumentLast4 = cleanDocNum.slice(-4);
   seller.kycSubmittedAt = new Date();
   if (gstNumber) seller.gstNumber = gstNumber.trim().toUpperCase();
+  seller.businessDocuments = [
+    ...(seller.businessDocuments || []).filter((d) => d.documentType !== documentType),
+    {
+      documentType,
+      documentLast4: cleanDocNum.slice(-4),
+      mimeType: savedFile?.mimeType || file?.mimetype || '',
+      status: 'PENDING',
+      uploadedAt: new Date(),
+    },
+  ];
   await seller.save();
 
   ver.kycStatus = 'pending';
@@ -247,9 +302,13 @@ export async function submitPrivateKyc(userId, { documentType, documentNumber, g
   return { seller, verification: ver };
 }
 
+// @desc    Securely read private KYC document buffer (owner or Admin/SuperAdmin only) with GridFS fallback
+// @layer   Service Security
+// @access  Private (Document Owner / Admin / Super Admin)
+// Ye function sellerSecurity service ke 'readRestrictedKycDocument' operation se related hai — unauthorized access block karke local disk ya GridFS se confidential KYC file padhta hai.
 export async function readRestrictedKycDocument(requestingUser, targetUserId) {
   const isOwner = requestingUser._id.toString() === targetUserId.toString();
-  const isAdmin = ['ADMIN', 'SUPER_ADMIN'].includes(requestingUser.role);
+  const isAdmin = requestingUser.hasAnyRole('ADMIN', 'SUPER_ADMIN');
   if (!isOwner && !isAdmin) {
     throw new ApiError(403, 'KYC identity documents are strictly private');
   }
@@ -257,21 +316,47 @@ export async function readRestrictedKycDocument(requestingUser, targetUserId) {
   const ver = await SellerVerification.findOne({ userId: targetUserId }).select(
     '+kycDocumentPath +kycDocumentMimeType'
   );
-  if (!ver || !ver.kycDocumentPath) {
+  let docPath = ver?.kycDocumentPath || '';
+  let docMimeType = ver?.kycDocumentMimeType || '';
+
+  if (!docPath) {
+    const appDoc = await SellerApplication.findOne({ user: targetUserId }).select(
+      '+documents.storagePath'
+    );
+    const firstWithFile = (appDoc?.documents || []).find((d) => d.storagePath);
+    if (firstWithFile) {
+      docPath = firstWithFile.storagePath;
+      docMimeType = firstWithFile.mimeType || '';
+    }
+  }
+
+  if (!docPath) {
     throw new ApiError(404, 'No uploaded KYC document found');
   }
 
-  const absPath = resolvePrivateUploadPath(ver.kycDocumentPath);
-  if (!fs.existsSync(absPath)) {
-    throw new ApiError(404, 'KYC file missing on storage');
+  const absPath = resolvePrivateUploadPath(docPath);
+  if (fs.existsSync(absPath)) {
+    return {
+      buffer: await fs.promises.readFile(absPath),
+      mimeType: docMimeType || 'application/octet-stream',
+    };
   }
 
-  return {
-    buffer: await fs.promises.readFile(absPath),
-    mimeType: ver.kycDocumentMimeType || 'application/octet-stream',
-  };
+  const fromDb = await readUploadBufferFromGridFS(PRIVATE_UPLOAD_BUCKET, docPath);
+  if (fromDb) {
+    return {
+      buffer: fromDb.buffer,
+      mimeType: docMimeType || fromDb.mimeType || 'application/octet-stream',
+    };
+  }
+
+  throw new ApiError(404, 'KYC file missing on storage');
 }
 
+// @desc    Record seller's written suspension or rejection appeal onto SellerVerification for admin review
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'submitAccountAppeal' operation se related hai — suspended seller ka appeal statement queue mein save karta hai.
 export async function submitAccountAppeal(userId, appealMessage) {
   if (!appealMessage || appealMessage.trim().length < 15) {
     throw new ApiError(400, 'Please describe your appeal in at least 15 characters');
@@ -288,6 +373,10 @@ export async function submitAccountAppeal(userId, appealMessage) {
   return ver;
 }
 
+// @desc    File a high-priority fraud dispute ticket against fake listing or abusive buyer & escalate riskScore
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'submitFraudOrFakeReport' operation se related hai — fraud dispute ticket kholkar listing reportCount ya target riskScore badhata hai.
 export async function submitFraudOrFakeReport(reporterUser, { targetType, targetId, reason }) {
   if (!reason || reason.trim().length < 6) {
     throw new ApiError(400, 'Please explain the issue clearly');
@@ -313,6 +402,10 @@ export async function submitFraudOrFakeReport(reporterUser, { targetType, target
   return ticket;
 }
 
+// @desc    Revoke a specific SellerSession and disconnect live sockets belonging to user
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'revokeSellerSessionById' operation se related hai — chosen device session terminate karke sockets disconnect karta hai.
 export async function revokeSellerSessionById(userId, sessionId) {
   const [seller] = await Promise.all([
     Seller.findOne({ userId }),
@@ -330,6 +423,10 @@ export async function revokeSellerSessionById(userId, sessionId) {
   return { sessions };
 }
 
+// @desc    Update detailed per-channel and per-category SellerNotificationPreference toggles synced to Seller
+// @layer   Service
+// @access  Private (Seller)
+// Ye function sellerSecurity service ke 'updateNotificationPreferences' operation se related hai — seller alerts ke channels aur category toggles update karta hai.
 export async function updateNotificationPreferences(userId, payload) {
   const pref = await SellerNotificationPreference.findOneAndUpdate(
     { userId },

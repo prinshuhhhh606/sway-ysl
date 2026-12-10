@@ -1,5 +1,9 @@
 import mongoose from 'mongoose';
 
+// @desc    Moderation Report Category Constants
+// @layer   Model / Constants
+// @access  Internal (Trust & Safety)
+// Ye constants PlatformReport model ke 'report reason enum' operation se related hai — fraud, fake product, spam aur harassment jaise report categories define karta hai.
 export const REPORT_TYPES = [
   'FAKE_PRODUCT',
   'FRAUDULENT_SELLER',
@@ -12,8 +16,16 @@ export const REPORT_TYPES = [
   'OTHER',
 ];
 
+// @desc    Moderation Report Resolution Statuses
+// @layer   Model / Constants
+// @access  Internal (Trust & Safety)
+// Ye constants PlatformReport model ke 'report ticket lifecycle' operation se related hai — admin moderation queue me report resolution stages define karta hai.
 export const REPORT_STATUSES = ['NEW', 'UNDER_REVIEW', 'ACTION_REQUIRED', 'RESOLVED', 'DISMISSED'];
 
+// @desc    Platform Abuse & Fraud Report Schema
+// @layer   Model / Schema
+// @access  Database Layer (MongoDB)
+// Ye schema PlatformReport model ke 'user/listing/seller safety reports' operation se related hai — reporter, target entity, evidence URLs aur admin resolution note store karta hai.
 const platformReportSchema = new mongoose.Schema(
   {
     reporterId: {

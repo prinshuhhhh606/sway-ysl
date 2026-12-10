@@ -1,4 +1,47 @@
-export type UserRole = 'USER' | 'ADMIN' | 'SUPER_ADMIN';
+export type UserRole = 'BUYER' | 'SELLER' | 'ADMIN' | 'SUPER_ADMIN';
+
+export type SellerAccountStatus =
+  | 'NOT_APPLIED'
+  | 'PENDING_VERIFICATION'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'SUSPENDED'
+  | 'BLOCKED';
+
+export function getUserRoles(user?: { roles?: UserRole[]; role?: string } | null): UserRole[] {
+  if (!user) return [];
+  if (Array.isArray(user.roles) && user.roles.length > 0) {
+    return user.roles.map((r) => (String(r) === 'USER' ? 'BUYER' : r)) as UserRole[];
+  }
+  if (user.role) {
+    return [(String(user.role) === 'USER' ? 'BUYER' : user.role) as UserRole];
+  }
+  return [];
+}
+
+export function isApprovedSellerUser(
+  user?: { roles?: UserRole[]; role?: string; sellerStatus?: SellerAccountStatus } | null
+): boolean {
+  if (!user) return false;
+  return hasUserRole(user, 'SELLER') && user.sellerStatus === 'APPROVED';
+}
+
+export function hasUserRole(
+  user?: { roles?: UserRole[]; role?: string } | null,
+  role?: UserRole
+): boolean {
+  if (!role) return false;
+  return getUserRoles(user).includes(role);
+}
+
+export function hasAnyUserRole(
+  user?: { roles?: UserRole[]; role?: string } | null,
+  allowedRoles?: UserRole[]
+): boolean {
+  if (!allowedRoles || allowedRoles.length === 0) return true;
+  const userRoles = getUserRoles(user);
+  return allowedRoles.some((r) => userRoles.includes(r));
+}
 
 export type AdminPermission =
   | 'MANAGE_USERS'
@@ -49,7 +92,10 @@ export interface User {
   name: string;
   email: string;
   phone?: string;
-  role: UserRole;
+  roles: UserRole[];
+  role?: UserRole;
+  activeRole?: UserRole;
+  sellerStatus?: SellerAccountStatus;
   profileImage?: string;
   location?: UserLocation;
   preferredLocation?: PreferredLocation;
