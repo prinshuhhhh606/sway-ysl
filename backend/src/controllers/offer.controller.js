@@ -118,6 +118,19 @@ export const releaseReservation = asyncHandler(async (req, res) => {
   res.status(200).json(new ApiResponse(200, data, 'Reservation released'));
 });
 
+// @desc    Extend an active reservation for an authorized seller or buyer
+// @route   PATCH /api/offers/reservations/:reservationId/extend
+// @access  Private (Reservation Seller / Buyer)
+export const extendReservation = asyncHandler(async (req, res) => {
+  const reservation = await offerService.extendReservation(
+    req.user._id,
+    req.sellerTenantId,
+    req.params.reservationId,
+    req.body.expiresInHours
+  );
+  res.status(200).json(new ApiResponse(200, { reservation }, 'Reservation extended'));
+});
+
 // @desc    Get Active & Past Inventory Reservations for Seller Store
 // @route   GET /api/offers/reservations/seller
 // @access  Private (Approved Seller / Staff)

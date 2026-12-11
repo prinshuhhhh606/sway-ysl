@@ -506,19 +506,74 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     const listingAfter = await Listing.findById(listing._id);
     assert.equal(listingAfter.inventoryQuantity, 1);
 
-    // Mark order PAID as if settled via payment gateway, then buyer cancels -> must refund cleanly
+    // Mark order PAID as if settled via payment gateway, then buyer cancels -> provider refund stays pending
     await Order.updateOne({ _id: createdOrder._id }, { $set: { paymentStatus: 'PAID' } });
-    const cancelRes = await request(app)
-      .post(`/api/orders/${createdOrder._id}/cancel`)
-      .set('Authorization', `Bearer ${buyer.token}`)
-      .send({ reason: 'Buyer changed mind' });
+    const paidTx = await Transaction.findOne({ orderId: createdOrder._id, type: 'ORDER_PAYMENT' });
+    paidTx.providerPaymentId = 'pay_cancel_test';
+    await paidTx.save();
+
+    const previousKeyId = env.razorpayKeyId;
+    const previousKeySecret = env.razorpayKeySecret;
+    const previousWebhookSecret = env.razorpayWebhookSecret;
+    const previousFetch = globalThis.fetch;
+    env.razorpayKeyId = 'rzp_test_key';
+    env.razorpayKeySecret = 'rzp_test_secret';
+    env.razorpayWebhookSecret = 'whsec_test_secret';
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ id: 'rfnd_cancel_test', status: 'processed' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    let cancelRes;
+    try {
+      cancelRes = await request(app)
+        .post(`/api/orders/${createdOrder._id}/cancel`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ reason: 'Buyer changed mind' });
+    } finally {
+      env.razorpayKeyId = previousKeyId;
+      env.razorpayKeySecret = previousKeySecret;
+      env.razorpayWebhookSecret = previousWebhookSecret;
+      globalThis.fetch = previousFetch;
+    }
     assert.equal(cancelRes.status, 200);
     assert.equal(cancelRes.body.data.order.status, 'CANCELLED');
-    assert.equal(cancelRes.body.data.order.paymentStatus, 'REFUNDED');
+    assert.equal(cancelRes.body.data.order.paymentStatus, 'REFUND_PENDING');
 
     const refundTx = await Transaction.findOne({ orderId: createdOrder._id, type: 'REFUND' });
     assert.ok(refundTx);
+    assert.equal(refundTx.status, 'PENDING');
     assert.equal(refundTx.netAmount, -40000);
+
+    env.razorpayWebhookSecret = 'whsec_test_secret';
+    const refundEvent = {
+      event: 'refund.processed',
+      payload: {
+        refund: {
+          entity: {
+            id: 'rfnd_cancel_test',
+            payment_id: 'pay_cancel_test',
+            order_id: 'order_cancel_test',
+            amount: 4000000,
+          },
+        },
+      },
+    };
+    const refundRaw = JSON.stringify(refundEvent);
+    const refundSignature = crypto
+      .createHmac('sha256', env.razorpayWebhookSecret)
+      .update(refundRaw)
+      .digest('hex');
+    const refundWebhook = await request(app)
+      .post('/api/payments/razorpay/webhook')
+      .set('x-razorpay-signature', refundSignature)
+      .send(refundEvent);
+    assert.equal(refundWebhook.status, 200);
+    const completedOrder = await Order.findById(createdOrder._id);
+    assert.equal(completedOrder.paymentStatus, 'REFUNDED');
+    assert.equal(completedOrder.status, 'REFUNDED');
+    env.razorpayWebhookSecret = previousWebhookSecret;
 
     const listingRestored = await Listing.findById(listing._id);
     assert.equal(listingRestored.inventoryQuantity, 2);
@@ -777,7 +832,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
       .post('/api/payments/payout-request')
       .set('Authorization', `Bearer ${seller.token}`)
       .send({ amount: 5000, method: 'UPI' });
-    assert.equal(payoutRes.status, 201);
+    assert.equal(payoutRes.status, 201, JSON.stringify(payoutRes.body));
     assert.equal(payoutRes.body.data.payout.status, 'PENDING');
     const payoutTxId = payoutRes.body.data.payout._id;
 
@@ -792,7 +847,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
         roleTitle: 'Read-only Analyst',
         permissions: ['READ_ONLY', 'VIEW_ANALYTICS'],
       });
-    assert.equal(analystRes.status, 201);
+    assert.equal(analystRes.status, 201, JSON.stringify(analystRes.body));
     const analystToken = (
       await request(app).post('/api/auth/login').send({
         email: 'analyst@swayysl.in',
@@ -826,18 +881,75 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
       .send({ decision: 'APPROVE' });
     assert.equal(replayApprove.status, 404);
 
-    // Admin refunds order once -> second refund blocked with 409
-    const refund1 = await request(app)
-      .post(`/api/admin/orders/${order._id}/refund`)
-      .set('Authorization', `Bearer ${superAdmin.token}`)
-      .send({ reason: 'Verified buyer dispute' });
+    // Admin initiates a provider refund once -> second refund is blocked while pending
+    const adminPaymentTx = await Transaction.findOne({
+      orderId: order._id,
+      type: 'ORDER_PAYMENT',
+    });
+    adminPaymentTx.providerPaymentId = 'pay_admin_refund_test';
+    await adminPaymentTx.save();
+    const previousKeyId = env.razorpayKeyId;
+    const previousKeySecret = env.razorpayKeySecret;
+    const previousWebhookSecret = env.razorpayWebhookSecret;
+    const previousFetch = globalThis.fetch;
+    env.razorpayKeyId = 'rzp_test_key';
+    env.razorpayKeySecret = 'rzp_test_secret';
+    env.razorpayWebhookSecret = 'whsec_test_secret';
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ id: 'rfnd_admin_test', status: 'processed' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    let refund1;
+    try {
+      refund1 = await request(app)
+        .post(`/api/admin/orders/${order._id}/refund`)
+        .set('Authorization', `Bearer ${superAdmin.token}`)
+        .send({ reason: 'Verified buyer dispute' });
+    } finally {
+      env.razorpayKeyId = previousKeyId;
+      env.razorpayKeySecret = previousKeySecret;
+      env.razorpayWebhookSecret = previousWebhookSecret;
+      globalThis.fetch = previousFetch;
+    }
     assert.equal(refund1.status, 200);
+    assert.equal(refund1.body.data.order.paymentStatus, 'REFUND_PENDING');
+    assert.equal(refund1.body.data.refund.status, 'PENDING');
 
     const refund2 = await request(app)
       .post(`/api/admin/orders/${order._id}/refund`)
       .set('Authorization', `Bearer ${superAdmin.token}`)
       .send({ reason: 'Duplicate attempt' });
     assert.equal(refund2.status, 409);
+
+    const adminRefundEvent = {
+      event: 'refund.processed',
+      payload: {
+        refund: {
+          entity: {
+            id: 'rfnd_admin_test',
+            payment_id: 'pay_admin_refund_test',
+            order_id: 'order_admin_test',
+            amount: 2000000,
+          },
+        },
+      },
+    };
+    const adminRefundRaw = JSON.stringify(adminRefundEvent);
+    const adminRefundSignature = crypto
+      .createHmac('sha256', 'whsec_test_secret')
+      .update(adminRefundRaw)
+      .digest('hex');
+    env.razorpayWebhookSecret = 'whsec_test_secret';
+    const adminRefundWebhook = await request(app)
+      .post('/api/payments/razorpay/webhook')
+      .set('x-razorpay-signature', adminRefundSignature)
+      .send(adminRefundEvent);
+    assert.equal(adminRefundWebhook.status, 200);
+    const refundedOrder = await Order.findById(order._id);
+    assert.equal(refundedOrder.paymentStatus, 'REFUNDED');
+    env.razorpayWebhookSecret = previousWebhookSecret;
 
     // Immutable AuditLog blocks updates cleanly
     const logDoc = await recordAuditLog({

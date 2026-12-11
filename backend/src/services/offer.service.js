@@ -13,6 +13,7 @@ import { enqueueScheduledJob, cancelEntityJobs } from './jobQueue.service.js';
 import { emitToConversation, emitToUser } from '../socket/index.js';
 import { upsertBuyerLead, recordLeadSellerResponse } from './lead.service.js';
 import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
+import { releaseListingQuantity, reserveListingQuantity } from '../utils/listingInventory.js';
 
 // @desc    Verify target seller account holds an active APPROVED seller profile before acting on offers
 // @layer   Service Helper
@@ -111,6 +112,9 @@ async function syncChatOfferCard({
 function assertAvailableForOfferOrReserve(listing, qty = 1) {
   if (listing.status === LISTING_STATUSES.SOLD || listing.inventoryStatus === INVENTORY_STATUSES.SOLD) {
     throw new ApiError(409, 'This listing has already been sold');
+  }
+  if (listing.status === LISTING_STATUSES.RESERVED) {
+    throw new ApiError(409, 'Listing inventory is already reserved or unavailable');
   }
   if (listing.status !== LISTING_STATUSES.ACTIVE) {
     throw new ApiError(400, 'This listing is not active');
@@ -293,7 +297,7 @@ export async function getOfferById(offerId, actorUserId, sellerTenantId = null) 
 // @access  Private (Counterparty Buyer / Approved Seller)
 // Ye function offer service ke 'acceptOffer' operation se related hai — agreed price lock karke temporary inventory reservation banata hai bina order auto-complete kiye.
 export async function acceptOffer(offerId, actorUser, sellerTenantId = null, payload = {}) {
-  const offer = await Offer.findById(offerId);
+  let offer = await Offer.findById(offerId);
   if (!offer) throw new ApiError(404, 'Offer not found');
 
   const isSellerSide =
@@ -325,42 +329,72 @@ export async function acceptOffer(offerId, actorUser, sellerTenantId = null, pay
     throw new ApiError(400, 'This offer has expired');
   }
 
-  const listing = await Listing.findById(offer.listingId);
-  if (!listing) throw new ApiError(404, 'Listing not found');
-  assertAvailableForOfferOrReserve(listing, offer.quantity || 1);
-
   const agreedPrice = offer.counterPrice || offer.offeredPrice;
-  offer.status = OFFER_STATUSES.ACCEPTED;
-  offer.respondedAt = new Date();
-  offer.history.push({
+  const previousStatus = offer.status;
+  const historyCreatedAt = new Date();
+  const historyEntry = {
     action: 'OFFER_ACCEPTED',
     actorId: actorUser._id,
     actorRole: isSellerSide ? 'SELLER' : 'BUYER',
     price: agreedPrice,
     note: payload.note || 'Offer accepted',
-  });
-  await offer.save();
+    createdAt: historyCreatedAt,
+  };
+
+  const listing = await reserveListingQuantity(offer.listingId, offer.quantity || 1);
+  if (!listing) {
+    throw new ApiError(409, 'Listing inventory is already reserved or unavailable');
+  }
+
+  const acceptedOffer = await Offer.findOneAndUpdate(
+    {
+      _id: offer._id,
+      status: offer.status,
+      expiresAt: { $gt: new Date() },
+    },
+    {
+      $set: {
+        status: OFFER_STATUSES.ACCEPTED,
+        respondedAt: new Date(),
+      },
+      $push: { history: historyEntry },
+    },
+    { returnDocument: 'after' }
+  );
+  if (!acceptedOffer) {
+    await releaseListingQuantity(listing._id, offer.quantity || 1);
+    throw new ApiError(409, 'This offer was accepted or changed by another request');
+  }
+
+  offer = acceptedOffer;
   await cancelEntityJobs(offer._id, [JOB_TYPES.EXPIRE_OFFER]);
 
   // Create reservation on accepted offer so conflicting offers/orders are prevented
   let reservation = null;
   if (payload.reserveListing !== false) {
     const resExpiresAt = new Date(Date.now() + 48 * 3600 * 1000);
-    reservation = await Reservation.create({
-      listingId: listing._id,
-      sellerId: offer.sellerId,
-      buyerId: offer.buyerId,
-      offerId: offer._id,
-      quantity: offer.quantity || 1,
-      note: `Reserved via accepted offer at ₹${agreedPrice}`,
-      status: RESERVATION_STATUSES.ACTIVE,
-      expiresAt: resExpiresAt,
-    });
-    listing.reservedQuantity = (listing.reservedQuantity || 0) + (offer.quantity || 1);
-    if (listing.reservedQuantity >= (listing.inventoryQuantity ?? 1)) {
-      listing.inventoryStatus = INVENTORY_STATUSES.RESERVED;
+    try {
+      reservation = await Reservation.create({
+        listingId: listing._id,
+        sellerId: offer.sellerId,
+        buyerId: offer.buyerId,
+        offerId: offer._id,
+        quantity: offer.quantity || 1,
+        note: `Reserved via accepted offer at ₹${agreedPrice}`,
+        status: RESERVATION_STATUSES.ACTIVE,
+        expiresAt: resExpiresAt,
+      });
+    } catch (error) {
+      await Offer.updateOne(
+        { _id: offer._id, status: OFFER_STATUSES.ACCEPTED },
+        {
+          $set: { status: previousStatus, respondedAt: null },
+          $pull: { history: { createdAt: historyCreatedAt } },
+        }
+      );
+      await releaseListingQuantity(listing._id, offer.quantity || 1);
+      throw error;
     }
-    await listing.save();
     await enqueueScheduledJob({
       jobType: JOB_TYPES.EXPIRE_RESERVATION,
       entityType: 'Reservation',
@@ -617,21 +651,26 @@ export async function reserveListingManually(sellerTenantId, listingId, payload 
     Date.now() + Math.min(720, Math.max(1, Number(payload.expiresInHours) || 48)) * 3600 * 1000
   );
 
-  const reservation = await Reservation.create({
-    listingId: listing._id,
-    sellerId: sellerTenantId,
-    buyerId: payload.buyerId || null,
-    quantity: qty,
-    note: payload.note || 'Reserved by seller',
-    status: RESERVATION_STATUSES.ACTIVE,
-    expiresAt,
-  });
-
-  listing.reservedQuantity = (listing.reservedQuantity || 0) + qty;
-  if (listing.reservedQuantity >= (listing.inventoryQuantity ?? 1)) {
-    listing.inventoryStatus = INVENTORY_STATUSES.RESERVED;
+  const reservedListing = await reserveListingQuantity(listing._id, qty);
+  if (!reservedListing) {
+    throw new ApiError(409, 'Listing inventory is already reserved or unavailable');
   }
-  await listing.save();
+
+  let reservation;
+  try {
+    reservation = await Reservation.create({
+      listingId: listing._id,
+      sellerId: sellerTenantId,
+      buyerId: payload.buyerId || null,
+      quantity: qty,
+      note: payload.note || 'Reserved by seller',
+      status: RESERVATION_STATUSES.ACTIVE,
+      expiresAt,
+    });
+  } catch (error) {
+    await releaseListingQuantity(listing._id, qty);
+    throw error;
+  }
 
   await enqueueScheduledJob({
     jobType: JOB_TYPES.EXPIRE_RESERVATION,
@@ -640,7 +679,7 @@ export async function reserveListingManually(sellerTenantId, listingId, payload 
     runAt: expiresAt,
   });
 
-  return { reservation, listing };
+  return { reservation, listing: reservedListing };
 }
 
 // @desc    Release an active manual or offer reservation early and restore listing availability
@@ -662,16 +701,52 @@ export async function releaseReservation(sellerTenantId, reservationId) {
   await reservation.save();
   await cancelEntityJobs(reservation._id, [JOB_TYPES.EXPIRE_RESERVATION]);
 
-  const listing = await Listing.findById(reservation.listingId);
-  if (listing) {
-    listing.reservedQuantity = Math.max(0, (listing.reservedQuantity || 0) - reservation.quantity);
-    if (listing.status !== LISTING_STATUSES.SOLD && (listing.inventoryQuantity ?? 1) > 0) {
-      listing.inventoryStatus = INVENTORY_STATUSES.AVAILABLE;
-    }
-    await listing.save();
-  }
+  const listing = await releaseListingQuantity(reservation.listingId, reservation.quantity);
 
   return { reservation, listing };
+}
+
+// @desc    Extend an active reservation within the allowed window for its authorized seller or buyer
+// @layer   Service
+// @access  Private (Reservation Seller / Buyer)
+export async function extendReservation(actorUserId, sellerTenantId, reservationId, hours = 24) {
+  const reservation = await Reservation.findById(reservationId);
+  if (!reservation) throw new ApiError(404, 'Reservation not found');
+
+  const actorId = actorUserId.toString();
+  const isSeller =
+    reservation.sellerId.toString() === actorId ||
+    (sellerTenantId && reservation.sellerId.toString() === sellerTenantId.toString());
+  const isBuyer = reservation.buyerId && reservation.buyerId.toString() === actorId;
+  if (!isSeller && !isBuyer) {
+    throw new ApiError(403, 'You are not authorized to extend this reservation');
+  }
+  if (reservation.status !== RESERVATION_STATUSES.ACTIVE) {
+    throw new ApiError(400, 'Reservation is not active');
+  }
+
+  const currentExpiry = new Date(reservation.expiresAt);
+  if (currentExpiry <= new Date()) {
+    throw new ApiError(400, 'Expired reservations cannot be extended');
+  }
+
+  const extensionHours = Math.min(168, Math.max(1, Number(hours) || 24));
+  const nextExpiry = new Date(
+    Math.min(
+      currentExpiry.getTime() + extensionHours * 3600 * 1000,
+      Date.now() + 30 * 24 * 3600 * 1000
+    )
+  );
+  reservation.expiresAt = nextExpiry;
+  await reservation.save();
+  await cancelEntityJobs(reservation._id, [JOB_TYPES.EXPIRE_RESERVATION]);
+  await enqueueScheduledJob({
+    jobType: JOB_TYPES.EXPIRE_RESERVATION,
+    entityType: 'Reservation',
+    entityId: reservation._id,
+    runAt: nextExpiry,
+  });
+  return reservation;
 }
 
 // @desc    List inventory reservations held under the seller tenant

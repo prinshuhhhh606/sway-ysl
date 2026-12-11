@@ -984,6 +984,8 @@ export async function deleteListing(listingId, sellerTenantId) {
 export async function updateListingStatus(listingId, sellerTenantId, action) {
   const listing = await assertListingOwner(listingId, sellerTenantId);
   const now = new Date();
+  listing.$locals.statusActorId = sellerTenantId;
+  listing.$locals.statusActorRole = 'SELLER';
 
   if (action === 'PAUSE') {
     if (listing.status !== LISTING_STATUSES.ACTIVE) {
@@ -1054,6 +1056,8 @@ export async function updateListingStatus(listingId, sellerTenantId, action) {
 // Ye function listing service ke 'markListingAsSold' operation se related hai — listing ko SOLD mark karke promotion/expiry jobs cancel karta hai.
 export async function markListingAsSold(listingId, sellerTenantId) {
   const listing = await assertListingOwner(listingId, sellerTenantId);
+  listing.$locals.statusActorId = sellerTenantId;
+  listing.$locals.statusActorRole = 'SELLER';
   listing.status = LISTING_STATUSES.SOLD;
   listing.inventoryStatus = INVENTORY_STATUSES.SOLD;
   listing.inventoryQuantity = 0;
@@ -1571,7 +1575,7 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
     return listing;
   }
 
-  if ((decision === 'REJECT' || decision === 'BLOCK') && !rejectionReason.trim()) {
+  if (decision !== 'APPROVE' && !rejectionReason.trim()) {
     throw new ApiError(
       400,
       `Please provide a ${decision === 'BLOCK' ? 'blocking' : 'rejection'} reason for the seller`
@@ -1581,6 +1585,9 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
   const now = new Date();
   listing.moderatedBy = actor._id;
   listing.moderatedAt = now;
+  listing.$locals.statusActorId = actor._id;
+  listing.$locals.statusActorRole = actor.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN';
+  listing.$locals.statusReason = rejectionReason.trim();
 
   if (decision === 'APPROVE') {
     listing.status = LISTING_STATUSES.ACTIVE;
@@ -1592,6 +1599,12 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
   } else if (decision === 'BLOCK') {
     listing.status = LISTING_STATUSES.BLOCKED;
     listing.rejectionReason = rejectionReason.trim();
+  } else if (decision === 'SUSPEND') {
+    listing.status = LISTING_STATUSES.SUSPENDED;
+    listing.rejectionReason = rejectionReason.trim();
+  } else if (decision === 'REMOVE') {
+    listing.status = LISTING_STATUSES.REMOVED;
+    listing.rejectionReason = rejectionReason.trim();
   } else {
     listing.status = LISTING_STATUSES.REJECTED;
     listing.rejectionReason = rejectionReason.trim();
@@ -1599,6 +1612,9 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
 
   await listing.save();
   await scheduleLifecycleJobs(listing);
+  if (decision === 'REMOVE') {
+    await cancelEntityJobs(listing._id);
+  }
 
   if (decision === 'APPROVE') {
     await evaluateSavedSearchesForListing(listing);
@@ -1612,7 +1628,11 @@ export async function moderateListing(actor, listingId, { decision, rejectionRea
         ? 'APPROVE_LISTING'
         : decision === 'BLOCK'
           ? 'BLOCK_LISTING'
-          : 'REJECT_LISTING',
+          : decision === 'SUSPEND'
+            ? 'SUSPEND_LISTING'
+            : decision === 'REMOVE'
+              ? 'REMOVE_LISTING'
+              : 'REJECT_LISTING',
     entityType: 'Listing',
     entityId: listing._id,
     metadata: { title: listing.title, decision, rejectionReason: listing.rejectionReason },

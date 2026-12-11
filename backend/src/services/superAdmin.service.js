@@ -369,7 +369,7 @@ export async function updateSuperAdminPlatformSettings(actor, updates = {}) {
   const config = await PlatformConfig.findOneAndUpdate(
     { key: 'GLOBAL' },
     { $set: patch },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   await recordAuditLog({

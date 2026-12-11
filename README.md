@@ -2,12 +2,12 @@
 
 An independent, production-oriented AI-powered local marketplace inspired by modern classifieds workflows (buying, selling, real-time chat, moderation), enhanced with a Hindi/English/Hinglish Voice Assistant.
 
-## Current Status: Phase 1 Complete
-- **Backend (`backend/`)**: Node.js + Express MVC architecture, MongoDB/Mongoose `User` model, JWT access + refresh token rotation, bcrypt password hashing, Zod validation, NoSQL input sanitization, rate limiting, Helmet, CORS, and role-based routes (`BUYER`, `SELLER`, `ADMIN`).
+## Current Status
+- **Backend (`backend/`)**: Node.js + Express MVC architecture, MongoDB/Mongoose domain models, JWT access + refresh token rotation, bcrypt password hashing, Zod validation, NoSQL input sanitization, rate limiting, Helmet, CORS, role-based routes, atomic inventory reservation, and provider-verified refunds.
 - **Frontend (`frontend/`)**: React + Vite + TypeScript + Tailwind CSS with panel-based structure (`public`, `seller`, `admin`), React Hook Form + Zod auth pages, Axios 401 refresh interceptor, and protected role dashboards.
 
 ## Prerequisites
-- Node.js 20+ (verified on v24.13.0)
+- Node.js 20.19+ (verified on v24.13.0)
 - MongoDB 8+ (local `mongod` or MongoDB Atlas)
 
 ## Environment Setup
@@ -15,7 +15,7 @@ An independent, production-oriented AI-powered local marketplace inspired by mod
    ```bash
    cd backend
    cp .env.example .env
-   # Update MONGO_URI, JWT_SECRET, JWT_REFRESH_SECRET
+   # Set strong MONGO_URI, JWT_SECRET, and JWT_REFRESH_SECRET values
    ```
 2. Frontend:
    ```bash

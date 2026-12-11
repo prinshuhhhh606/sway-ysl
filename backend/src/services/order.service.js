@@ -18,6 +18,7 @@ import { createNotification } from './notification.service.js';
 import { cancelEntityJobs, enqueueScheduledJob } from './jobQueue.service.js';
 import { upsertBuyerLead } from './lead.service.js';
 import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
+import { initiateOrderRefund } from './payment.service.js';
 import { emitAdminEvent, emitToUser } from '../socket/index.js';
 
 const ALLOWED_SELLER_TRANSITIONS = {
@@ -125,8 +126,16 @@ export async function createOrderForListing(buyerUser, listingId, payload, reque
 
   const listing = await Listing.findById(listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
-  if (listing.status !== LISTING_STATUSES.ACTIVE) {
+  const matchingReservation = await Reservation.findOne({
+    listingId: listing._id,
+    buyerId: buyerUser._id,
+    status: RESERVATION_STATUSES.ACTIVE,
+  });
+  if (![LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED].includes(listing.status)) {
     throw new ApiError(400, 'This listing is not available for purchase');
+  }
+  if (listing.status === LISTING_STATUSES.RESERVED && !matchingReservation) {
+    throw new ApiError(409, 'This listing is reserved for another buyer');
   }
   if (listing.expiresAt && listing.expiresAt <= new Date()) {
     throw new ApiError(400, 'This listing has expired');
@@ -164,12 +173,6 @@ export async function createOrderForListing(buyerUser, listingId, payload, reque
 
   const sellerUserDoc = await User.findById(listing.sellerId).select('name');
   const quantity = Math.max(1, Number(payload.quantity) || 1);
-  const matchingReservation = await Reservation.findOne({
-    listingId: listing._id,
-    buyerId: buyerUser._id,
-    status: RESERVATION_STATUSES.ACTIVE,
-  });
-
   // Never trust client-submitted agreedPrice; resolve accepted offer price directly from DB
   let unitPrice = listing.price;
   const acceptedOffer = payload.offerId
@@ -232,7 +235,7 @@ export async function createOrderForListing(buyerUser, listingId, payload, reque
         $expr: { $lt: ['$usedCount', '$maxUses'] },
       },
       { $inc: { usedCount: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!claimedCoupon) {
       throw new ApiError(400, 'Coupon usage limit exceeded or expired');
@@ -262,7 +265,7 @@ export async function createOrderForListing(buyerUser, listingId, payload, reque
       claimedReservation = await Reservation.findOneAndUpdate(
         { _id: matchingReservation._id, status: RESERVATION_STATUSES.ACTIVE },
         { $set: { status: RESERVATION_STATUSES.CONVERTED_TO_ORDER } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (!claimedReservation) {
         throw new ApiError(409, 'Reservation is no longer active');
@@ -270,7 +273,7 @@ export async function createOrderForListing(buyerUser, listingId, payload, reque
       updatedListing = await Listing.findOneAndUpdate(
         {
           _id: listing._id,
-          status: LISTING_STATUSES.ACTIVE,
+          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
           inventoryQuantity: { $gte: quantity },
         },
         {
@@ -279,7 +282,7 @@ export async function createOrderForListing(buyerUser, listingId, payload, reque
             reservedQuantity: -claimedReservation.quantity,
           },
         },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (updatedListing && updatedListing.reservedQuantity < 0) {
         updatedListing.reservedQuantity = 0;
@@ -298,7 +301,7 @@ export async function createOrderForListing(buyerUser, listingId, payload, reque
           },
         },
         { $inc: { inventoryQuantity: -quantity } },
-        { new: true }
+        { returnDocument: 'after' }
       );
     }
 
@@ -635,7 +638,7 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!updatedOrder) {
@@ -663,9 +666,22 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
 
   // If listing remaining stock hits 0, finalize SOLD cleanly on single-item purchase
   const soldListing = await Listing.findOneAndUpdate(
-    { _id: order.listingId, inventoryQuantity: { $lte: 0 }, status: LISTING_STATUSES.ACTIVE },
-    { $set: { status: LISTING_STATUSES.SOLD, inventoryStatus: INVENTORY_STATUSES.SOLD, soldAt: new Date() } },
-    { new: true }
+    {
+      _id: order.listingId,
+      inventoryQuantity: { $lte: 0 },
+      status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+    },
+    {
+      $set: { status: LISTING_STATUSES.SOLD, inventoryStatus: INVENTORY_STATUSES.SOLD, soldAt: new Date() },
+      $push: {
+        statusHistory: {
+          status: LISTING_STATUSES.SOLD,
+          actorRole: 'SYSTEM',
+          reason: 'Final inventory unit was purchased',
+        },
+      },
+    },
+    { returnDocument: 'after' }
   );
   if (soldListing) {
     await cancelEntityJobs(soldListing._id, [JOB_TYPES.EXPIRE_LISTING, JOB_TYPES.EXPIRY_REMINDER]);
@@ -739,7 +755,7 @@ export async function failOrderPayment(orderId, buyerId, payload = {}) {
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!updatedOrder) {
@@ -756,7 +772,7 @@ export async function failOrderPayment(orderId, buyerId, payload = {}) {
         providerPaymentId: payload.razorpayPaymentId || '',
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (tx?.metadata?.couponId && mongoose.Types.ObjectId.isValid(tx.metadata.couponId)) {
@@ -1021,11 +1037,22 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
     throw new ApiError(400, 'Order can no longer be cancelled after shipment');
   }
 
-  const wasPaid = order.paymentStatus === PAYMENT_STATUSES.PAID;
+  const wasPaid = [
+    PAYMENT_STATUSES.PAID,
+    PAYMENT_STATUSES.CAPTURED,
+    PAYMENT_STATUSES.PARTIALLY_REFUNDED,
+  ].includes(order.paymentStatus);
+  let refundResult = null;
+  if (wasPaid) {
+    refundResult = await initiateOrderRefund(order._id, {
+      reason: reason || 'Cancelled by buyer',
+    });
+  }
+
   order.status = ORDER_STATUSES.CANCELLED;
   order.cancellationReason = reason || 'Cancelled by buyer';
   if (wasPaid) {
-    order.paymentStatus = PAYMENT_STATUSES.REFUNDED;
+    order.paymentStatus = PAYMENT_STATUSES.REFUND_PENDING;
   } else {
     order.paymentStatus = PAYMENT_STATUSES.FAILED;
   }
@@ -1037,27 +1064,7 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
   });
   await order.save();
 
-  if (wasPaid) {
-    await Transaction.updateOne(
-      { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
-      { $set: { status: TRANSACTION_STATUSES.REFUNDED } }
-    );
-    const existingRef = await Transaction.findOne({ orderId: order._id, type: TRANSACTION_TYPES.REFUND });
-    if (!existingRef) {
-      await Transaction.create({
-        sellerId: order.sellerId,
-        orderId: order._id,
-        type: TRANSACTION_TYPES.REFUND,
-        grossAmount: order.totalAmount,
-        platformFee: 0,
-        netAmount: -order.totalAmount,
-        status: TRANSACTION_STATUSES.COMPLETED,
-        provider: 'PLATFORM',
-        reference: `REF-${order.orderNumber}`,
-        metadata: { reason: order.cancellationReason },
-      });
-    }
-  } else {
+  if (!wasPaid) {
     await Transaction.updateOne(
       { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
       { $set: { status: TRANSACTION_STATUSES.FAILED } }
@@ -1078,7 +1085,7 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
     metadata: { orderId: order._id },
   });
 
-  return order;
+  return { ...order.toObject(), refund: refundResult?.refund || null };
 }
 
 // @desc    Assemble GST-aware structured invoice object for an authorized order viewer

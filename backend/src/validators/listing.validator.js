@@ -225,13 +225,13 @@ export const listingStatusActionSchema = z.object({
   }),
 });
 
-// @desc    Validation schema for Admin approving, rejecting, or blocking a listing
+// @desc    Validation schema for Admin listing moderation decisions
 // @layer   Validator Schema
 // @access  Private (Admin)
-// Ye schema admin moderation decision (APPROVE/REJECT/BLOCK) aur optional rejectionReason validate karta hai.
+// Ye schema admin moderation decision aur required moderation reason validate karta hai.
 export const moderateListingSchema = z.object({
   body: z.object({
-    decision: z.enum(['APPROVE', 'REJECT', 'BLOCK']),
+    decision: z.enum(['APPROVE', 'REJECT', 'BLOCK', 'SUSPEND', 'REMOVE']),
     rejectionReason: z.string().trim().max(500).optional().default(''),
   }),
 });

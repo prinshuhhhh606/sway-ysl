@@ -150,7 +150,7 @@ export async function acceptStaffInvite(acceptingUser, token) {
         invitedBy: invitation.invitedBy,
       },
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   invitation.status = 'ACCEPTED';

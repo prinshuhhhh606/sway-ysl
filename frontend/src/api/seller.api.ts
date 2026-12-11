@@ -485,6 +485,12 @@ export const sellerApi = {
       `/offers/reservations/${reservationId}/release`
     ),
 
+  extendReservation: (reservationId: string, expiresInHours = 24) =>
+    apiClient.patch<ApiEnvelope<{ reservation: ReservationItem }>>(
+      `/offers/reservations/${reservationId}/extend`,
+      { expiresInHours }
+    ),
+
   // Buyer Leads CRM
   getSellerLeads: (params?: {
     status?: string;
@@ -969,7 +975,13 @@ export const sellerApi = {
   getAdminListings: (status = 'PENDING_APPROVAL') =>
     apiClient.get<ApiEnvelope<{ items: ListingItem[] }>>('/admin/listings', { params: { status } }),
 
-  moderateListing: (id: string, payload: { decision: 'APPROVE' | 'REJECT'; rejectionReason?: string }) =>
+  moderateListing: (
+    id: string,
+    payload: {
+      decision: 'APPROVE' | 'REJECT' | 'BLOCK' | 'SUSPEND' | 'REMOVE';
+      rejectionReason?: string;
+    }
+  ) =>
     apiClient.patch<ApiEnvelope<{ listing: ListingItem }>>(`/admin/listings/${id}/moderate`, payload),
 
   getAdminSellers: (params?: { status?: string; q?: string }) =>
@@ -1061,8 +1073,11 @@ export const sellerApi = {
       decision,
     }),
 
-  refundAdminOrder: (orderId: string, reason: string) =>
-    apiClient.post<ApiEnvelope<{ order: OrderItem }>>(`/admin/orders/${orderId}/refund`, { reason }),
+  refundAdminOrder: (orderId: string, reason: string, amount?: number) =>
+    apiClient.post<ApiEnvelope<{ order: OrderItem }>>(`/admin/orders/${orderId}/refund`, {
+      reason,
+      ...(amount ? { amount } : {}),
+    }),
 
   getAdminMonitoring: () =>
     apiClient.get<ApiEnvelope<Record<string, unknown>>>('/admin/monitoring'),

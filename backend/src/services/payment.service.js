@@ -25,6 +25,114 @@ function signCheckoutToken(promotionId, sellerId, amount) {
     .digest('hex');
 }
 
+async function requestRazorpayRefund(paymentId, amount) {
+  if (!env.razorpayKeyId || !env.razorpayKeySecret) {
+    throw new ApiError(400, 'Razorpay credentials are not configured');
+  }
+  if (!paymentId) {
+    throw new ApiError(400, 'The paid order has no Razorpay payment reference');
+  }
+
+  const auth = Buffer.from(`${env.razorpayKeyId}:${env.razorpayKeySecret}`).toString('base64');
+  const response = await fetch(`https://api.razorpay.com/v1/payments/${paymentId}/refunds`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${auth}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(amount ? { amount: Math.round(amount * 100) } : {}),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.id) {
+    throw new ApiError(502, 'Razorpay refund request failed');
+  }
+  return data;
+}
+
+// @desc    Initiate a full or partial Razorpay refund and persist a pending refund ledger entry
+// @layer   Service
+// @access  Private (Admin / Authorized Order Flow)
+export async function initiateOrderRefund(orderId, { amount, reason = '' } = {}) {
+  const order = await Order.findById(orderId);
+  if (!order) throw new ApiError(404, 'Order not found');
+  if (
+    order.paymentStatus === PAYMENT_STATUSES.REFUNDED ||
+    order.status === ORDER_STATUSES.REFUNDED
+  ) {
+    throw new ApiError(409, 'This order has already been refunded');
+  }
+  if (
+    ![PAYMENT_STATUSES.PAID, PAYMENT_STATUSES.CAPTURED, PAYMENT_STATUSES.PARTIALLY_REFUNDED].includes(
+      order.paymentStatus
+    )
+  ) {
+    throw new ApiError(400, 'Only a paid order can be refunded');
+  }
+
+  const paymentTx = await Transaction.findOne({
+    orderId: order._id,
+    type: TRANSACTION_TYPES.ORDER_PAYMENT,
+  });
+  if (!paymentTx?.providerPaymentId) {
+    throw new ApiError(400, 'The order has no verified Razorpay payment reference');
+  }
+
+  const completedRefunds = await Transaction.find({
+    orderId: order._id,
+    type: TRANSACTION_TYPES.REFUND,
+    status: TRANSACTION_STATUSES.COMPLETED,
+  }).select('grossAmount');
+  const refundedSoFar = completedRefunds.reduce(
+    (sum, tx) => sum + Math.max(0, Number(tx.grossAmount || 0)),
+    0
+  );
+  const remaining = Math.max(0, Number(order.totalAmount || 0) - refundedSoFar);
+  const refundAmount = amount === undefined ? remaining : Number(amount);
+  if (
+    !Number.isFinite(refundAmount) ||
+    refundAmount <= 0 ||
+    refundAmount > remaining
+  ) {
+    throw new ApiError(400, `Refund amount must be between ₹1 and ₹${remaining}`);
+  }
+
+  const pendingRefund = await Transaction.findOne({
+    orderId: order._id,
+    type: TRANSACTION_TYPES.REFUND,
+    status: TRANSACTION_STATUSES.PENDING,
+  });
+  if (pendingRefund) {
+    throw new ApiError(409, 'A refund is already pending for this order');
+  }
+
+  const providerRefund = await requestRazorpayRefund(paymentTx.providerPaymentId, refundAmount);
+  const refundTx = await Transaction.create({
+    sellerId: order.sellerId,
+    orderId: order._id,
+    type: TRANSACTION_TYPES.REFUND,
+    grossAmount: refundAmount,
+    platformFee: 0,
+    netAmount: -refundAmount,
+    status: TRANSACTION_STATUSES.PENDING,
+    provider: 'RAZORPAY',
+    providerPaymentId: paymentTx.providerPaymentId,
+    providerRefundId: providerRefund.id,
+    reference: `RZP-REF-${providerRefund.id}`,
+    metadata: { reason, initiatedAt: new Date().toISOString() },
+  });
+
+  order.paymentStatus = PAYMENT_STATUSES.REFUND_PENDING;
+  order.status = ORDER_STATUSES.REFUND_PENDING;
+  order.statusHistory.push({
+    status: ORDER_STATUSES.REFUND_PENDING,
+    note: reason || 'Razorpay refund initiated',
+    updatedAt: new Date(),
+  });
+  await order.save();
+
+  return { order, refund: refundTx };
+}
+
 // @desc    Calculate seller financial totals (earnings, refunds, platform fees, payouts & available balance)
 // @layer   Service
 // @access  Private (Approved Seller / MANAGE_FINANCE Staff)
@@ -213,6 +321,7 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
   const eventType = event?.event || '';
   const paymentEntity = event?.payload?.payment?.entity || {};
   const refundEntity = event?.payload?.refund?.entity || {};
+  const providerRefundId = refundEntity.id || '';
   const providerOrderId = paymentEntity.order_id || refundEntity.order_id || '';
   const providerPaymentId = paymentEntity.id || refundEntity.payment_id || '';
 
@@ -222,11 +331,26 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
 
   // Locate linked order or promotion transaction idempotently
   let tx = null;
-  if (providerPaymentId) {
-    tx = await Transaction.findOne({ providerPaymentId });
-  }
-  if (!tx && providerOrderId) {
-    tx = await Transaction.findOne({ providerOrderId });
+  if (eventType.startsWith('refund.')) {
+    if (providerRefundId) {
+      tx = await Transaction.findOne({ providerRefundId });
+    }
+    if (!tx && providerPaymentId) {
+      tx = await Transaction.findOne({
+        providerPaymentId,
+        type: TRANSACTION_TYPES.REFUND,
+      });
+    }
+  } else {
+    if (providerPaymentId) {
+      tx = await Transaction.findOne({
+        providerPaymentId,
+        type: TRANSACTION_TYPES.ORDER_PAYMENT,
+      });
+    }
+    if (!tx && providerOrderId) {
+      tx = await Transaction.findOne({ providerOrderId });
+    }
   }
 
   if (eventType === 'payment.captured') {
@@ -260,7 +384,7 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
                 },
               },
             },
-            { new: true }
+            { returnDocument: 'after' }
           );
           await ScheduledJob.updateMany(
             { jobType: JOB_TYPES.EXPIRE_UNPAID_ORDER, entityId: ord._id, status: 'PENDING' },
@@ -268,8 +392,25 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
           );
           if (updatedOrd) {
             await Listing.updateOne(
-              { _id: ord.listingId, inventoryQuantity: { $lte: 0 }, status: LISTING_STATUSES.ACTIVE },
-              { $set: { status: LISTING_STATUSES.SOLD, inventoryStatus: INVENTORY_STATUSES.SOLD, soldAt: new Date() } }
+              {
+                _id: ord.listingId,
+                inventoryQuantity: { $lte: 0 },
+                status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+              },
+              {
+                $set: {
+                  status: LISTING_STATUSES.SOLD,
+                  inventoryStatus: INVENTORY_STATUSES.SOLD,
+                  soldAt: new Date(),
+                },
+                $push: {
+                  statusHistory: {
+                    status: LISTING_STATUSES.SOLD,
+                    actorRole: 'SYSTEM',
+                    reason: 'Payment captured for the final inventory unit',
+                  },
+                },
+              }
             );
             await createNotification({
               userId: ord.sellerId,
@@ -314,7 +455,7 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
         const activated = await Promotion.findOneAndUpdate(
           { _id: promo._id, status: PROMOTION_STATUSES.PENDING_PAYMENT },
           { $set: { status: PROMOTION_STATUSES.ACTIVE, startsAt, expiresAt, providerPaymentId } },
-          { new: true }
+          { returnDocument: 'after' }
         );
         if (activated) {
           await Listing.findByIdAndUpdate(promo.listingId, {
@@ -361,7 +502,7 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
               },
             },
           },
-          { new: true }
+          { returnDocument: 'after' }
         );
         await ScheduledJob.updateMany(
           { jobType: JOB_TYPES.EXPIRE_UNPAID_ORDER, entityId: tx.orderId, status: 'PENDING' },
@@ -394,27 +535,97 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
   }
 
   if (eventType === 'refund.processed' && tx?.orderId) {
+    if (tx.status === TRANSACTION_STATUSES.COMPLETED) {
+      return { verified: true, eventType, processed: true, idempotent: true };
+    }
+
+    const refundAmount = Number(refundEntity.amount || 0) / 100;
+    tx.status = TRANSACTION_STATUSES.COMPLETED;
+    tx.grossAmount = refundAmount || tx.grossAmount;
+    tx.netAmount = -(refundAmount || tx.grossAmount);
+    tx.providerPaymentId = providerPaymentId || tx.providerPaymentId;
+    tx.providerRefundId = providerRefundId || tx.providerRefundId;
+    await tx.save();
+
     const order = await Order.findById(tx.orderId);
-    if (order && order.paymentStatus !== PAYMENT_STATUSES.REFUNDED) {
-      order.status = ORDER_STATUSES.REFUNDED;
-      order.paymentStatus = PAYMENT_STATUSES.REFUNDED;
+    if (order) {
+      const completedRefunds = await Transaction.find({
+        orderId: order._id,
+        type: TRANSACTION_TYPES.REFUND,
+        status: TRANSACTION_STATUSES.COMPLETED,
+      }).select('grossAmount');
+      const refundedTotal = completedRefunds.reduce(
+        (sum, refundTx) => sum + Math.max(0, Number(refundTx.grossAmount || 0)),
+        0
+      );
+      const fullyRefunded = refundedTotal >= Number(order.totalAmount || 0);
+      order.status = fullyRefunded ? ORDER_STATUSES.REFUNDED : order.status;
+      order.paymentStatus = fullyRefunded
+        ? PAYMENT_STATUSES.REFUNDED
+        : PAYMENT_STATUSES.PARTIALLY_REFUNDED;
+      order.statusHistory.push({
+        status: fullyRefunded ? ORDER_STATUSES.REFUNDED : ORDER_STATUSES.REFUND_PENDING,
+        note: fullyRefunded
+          ? `Razorpay refund completed (${providerRefundId})`
+          : `Partial Razorpay refund completed (${providerRefundId})`,
+        updatedAt: new Date(),
+      });
       await order.save();
-      await Transaction.updateOne({ _id: tx._id }, { $set: { status: TRANSACTION_STATUSES.REFUNDED } });
-      const dupRef = await Transaction.findOne({ orderId: order._id, type: TRANSACTION_TYPES.REFUND });
-      if (!dupRef) {
-        await Transaction.create({
-          sellerId: order.sellerId,
-          orderId: order._id,
-          type: TRANSACTION_TYPES.REFUND,
-          grossAmount: order.totalAmount,
-          platformFee: 0,
-          netAmount: -order.totalAmount,
-          status: TRANSACTION_STATUSES.COMPLETED,
-          provider: 'RAZORPAY',
-          providerPaymentId,
-          reference: `WH-REF-${order.orderNumber}`,
-        });
+
+      if (fullyRefunded) {
+        await Transaction.updateOne(
+          { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
+          { $set: { status: TRANSACTION_STATUSES.REFUNDED } }
+        );
       }
+
+      await createNotification({
+        userId: order.buyerId,
+        type: NOTIFICATION_TYPES.PAYMENT_RECEIVED,
+        title: fullyRefunded ? 'Refund completed' : 'Partial refund completed',
+        body: `₹${(refundAmount || tx.grossAmount).toLocaleString('en-IN')} refund has been confirmed.`,
+        link: '/buyer/orders',
+        metadata: { orderId: order._id, refundId: providerRefundId },
+      });
+    }
+    return { verified: true, eventType, processed: true };
+  }
+
+  if (eventType === 'refund.failed' && tx?.orderId) {
+    if (tx.status === TRANSACTION_STATUSES.FAILED) {
+      return { verified: true, eventType, processed: true, idempotent: true };
+    }
+    tx.status = TRANSACTION_STATUSES.FAILED;
+    await tx.save();
+    const order = await Order.findById(tx.orderId);
+    if (order) {
+      const completedRefunds = await Transaction.find({
+        orderId: order._id,
+        type: TRANSACTION_TYPES.REFUND,
+        status: TRANSACTION_STATUSES.COMPLETED,
+      }).select('grossAmount');
+      const refundedBeforeFailure = completedRefunds.reduce(
+        (sum, refundTx) => sum + Math.max(0, Number(refundTx.grossAmount || 0)),
+        0
+      );
+      order.paymentStatus = PAYMENT_STATUSES.PAID;
+      if (refundedBeforeFailure > 0) {
+        order.paymentStatus = PAYMENT_STATUSES.PARTIALLY_REFUNDED;
+      }
+      order.statusHistory.push({
+        status: ORDER_STATUSES.CANCELLED,
+        note: `Razorpay refund failed (${providerRefundId})`,
+        updatedAt: new Date(),
+      });
+      await order.save();
+      await createNotification({
+        userId: order.buyerId,
+        type: NOTIFICATION_TYPES.PAYMENT_FAILED,
+        title: 'Refund request failed',
+        body: 'The refund provider rejected the request. Please contact support.',
+        link: '/buyer/orders',
+        metadata: { orderId: order._id, refundId: providerRefundId },
+      });
     }
     return { verified: true, eventType, processed: true };
   }
@@ -644,7 +855,7 @@ export async function verifyAndActivatePromotion(user, payload) {
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   await createNotification({

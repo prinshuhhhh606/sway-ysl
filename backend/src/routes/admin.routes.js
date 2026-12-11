@@ -322,7 +322,17 @@ async function applySellerApprovalState({
     );
     await Listing.updateMany(
       { sellerId: seller.userId, status: 'ACTIVE' },
-      { $set: { status: 'INACTIVE' } }
+      {
+        $set: { status: 'INACTIVE' },
+        $push: {
+          statusHistory: {
+            status: 'INACTIVE',
+            actorId: actor._id,
+            actorRole: actor.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
+            reason: reason || 'Seller account suspended',
+          },
+        },
+      }
     );
   } else if (rejected) {
     nextUserSellerStatus = SELLER_STATUSES.REJECTED;
@@ -345,7 +355,17 @@ async function applySellerApprovalState({
     );
     await Listing.updateMany(
       { sellerId: seller.userId, status: 'ACTIVE' },
-      { $set: { status: 'INACTIVE' } }
+      {
+        $set: { status: 'INACTIVE' },
+        $push: {
+          statusHistory: {
+            status: 'INACTIVE',
+            actorId: actor._id,
+            actorRole: actor.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
+            reason: reason || 'Seller application rejected',
+          },
+        },
+      }
     );
   } else {
     nextUserSellerStatus = SELLER_STATUSES.PENDING_VERIFICATION;
@@ -781,7 +801,7 @@ router.patch(
     const store = await SellerStore.findOneAndUpdate(
       { userId: req.params.userId },
       { $set: { isFeaturedStore: Boolean(req.body?.isFeaturedStore) } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!store) throw new ApiError(404, 'Seller store not found');
     res.status(200).json(new ApiResponse(200, { store }, 'Featured store status updated'));
@@ -820,7 +840,7 @@ router.put(
           ...(req.body.policyNote !== undefined ? { policyNote: req.body.policyNote } : {}),
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!category) throw new ApiError(404, 'Category not found');
     res.status(200).json(new ApiResponse(200, { category }, 'Category updated'));
@@ -852,7 +872,7 @@ router.put(
     const config = await PlatformConfig.findOneAndUpdate(
       { key: 'GLOBAL' },
       { $set: req.body },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
     await recordAuditLog({
       actorId: req.user._id,
@@ -1010,7 +1030,7 @@ router.patch(
     const tx = await Transaction.findOneAndUpdate(
       { _id: req.params.transactionId, type: TRANSACTION_TYPES.PAYOUT, status: TRANSACTION_STATUSES.PENDING },
       { $set: { status: decision } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!tx) throw new ApiError(404, 'Pending payout transaction not found or already processed');
 
@@ -1035,48 +1055,52 @@ router.patch(
   })
 );
 
-// @desc    Issue administrative refund on a paid order (or cancel unpaid order) with ledger adjustments
+const refundOrderSchema = z.object({
+  body: z.object({
+    reason: z.string().trim().max(500).optional().default(''),
+    amount: z.coerce.number().positive().optional(),
+  }),
+});
+
+// @desc    Initiate an administrative full or partial Razorpay refund
 // @route   POST /api/admin/orders/:orderId/refund
 // @access  Private (Admin: MANAGE_ORDERS_REFUNDS / MANAGE_FINANCE)
-// Ye route admin module ke 'refundOrder' operation se related hai — order refund mark karke negative refund ledger entry, audit log aur buyer/seller notifications banata hai.
 router.post(
   '/orders/:orderId/refund',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS, ADMIN_PERMISSIONS.MANAGE_FINANCE),
+  validate(refundOrderSchema),
   asyncHandler(async (req, res) => {
     const order = await Order.findById(req.params.orderId);
     if (!order) throw new ApiError(404, 'Order not found');
     if (order.status === ORDER_STATUSES.REFUNDED || order.paymentStatus === PAYMENT_STATUSES.REFUNDED) {
       throw new ApiError(409, 'This order has already been refunded');
     }
+    if (order.paymentStatus === PAYMENT_STATUSES.REFUND_PENDING) {
+      throw new ApiError(409, 'A refund is already pending for this order');
+    }
 
-    const wasPaid = order.paymentStatus === PAYMENT_STATUSES.PAID;
-    order.status = ORDER_STATUSES.REFUNDED;
-    order.paymentStatus = wasPaid ? PAYMENT_STATUSES.REFUNDED : PAYMENT_STATUSES.FAILED;
-    order.statusHistory.push({
-      status: ORDER_STATUSES.REFUNDED,
-      note: req.body.reason || 'Refund processed by Admin',
-      actorId: req.user._id,
-      updatedAt: new Date(),
-    });
-    await order.save();
+    const wasPaid = [
+      PAYMENT_STATUSES.PAID,
+      PAYMENT_STATUSES.CAPTURED,
+      PAYMENT_STATUSES.PARTIALLY_REFUNDED,
+    ].includes(order.paymentStatus);
 
+    let refundResult = null;
     if (wasPaid) {
-      await Transaction.updateOne(
-        { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
-        { $set: { status: TRANSACTION_STATUSES.REFUNDED } }
-      );
-      await Transaction.create({
-        sellerId: order.sellerId,
-        orderId: order._id,
-        type: TRANSACTION_TYPES.REFUND,
-        grossAmount: order.totalAmount,
-        platformFee: 0,
-        netAmount: -order.totalAmount,
-        status: TRANSACTION_STATUSES.COMPLETED,
-        provider: 'PLATFORM',
-        reference: `ADM-REF-${order.orderNumber}`,
+      refundResult = await paymentService.initiateOrderRefund(order._id, {
+        amount: req.body.amount,
+        reason: req.body.reason || 'Refund initiated by Admin',
       });
     } else {
+      order.status = ORDER_STATUSES.CANCELLED;
+      order.paymentStatus = PAYMENT_STATUSES.FAILED;
+      order.statusHistory.push({
+        status: ORDER_STATUSES.CANCELLED,
+        note: req.body.reason || 'Unpaid order cancelled by Admin',
+        actorId: req.user._id,
+        updatedAt: new Date(),
+      });
+      await order.save();
       await Transaction.updateOne(
         { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
         { $set: { status: TRANSACTION_STATUSES.FAILED } }
@@ -1089,27 +1113,38 @@ router.post(
       action: 'ADMIN_REFUND_ORDER',
       entityType: 'Order',
       entityId: order._id,
-      metadata: { orderNumber: order.orderNumber, wasPaid, amount: order.totalAmount, reason: req.body.reason || '' },
+      metadata: {
+        orderNumber: order.orderNumber,
+        wasPaid,
+        amount: refundResult?.refund?.grossAmount || order.totalAmount,
+        reason: req.body.reason || '',
+      },
     });
 
     await Promise.all([
       createNotification({
         userId: order.buyerId,
         type: NOTIFICATION_TYPES.NEW_ORDER,
-        title: `Order ${order.orderNumber} ${wasPaid ? 'refunded' : 'cancelled'}`,
+        title: `Order ${order.orderNumber} ${wasPaid ? 'refund initiated' : 'cancelled'}`,
         body: req.body.reason || 'Order status updated by SWAYYSL Admin team.',
         link: '/buyer?tab=orders',
       }),
       createNotification({
         userId: order.sellerId,
         type: NOTIFICATION_TYPES.NEW_ORDER,
-        title: `Order ${order.orderNumber} marked refunded`,
+        title: `Order ${order.orderNumber} refund initiated`,
         body: req.body.reason || 'Refund adjustment recorded by Admin team.',
         link: '/seller/orders',
       }),
     ]);
 
-    res.status(200).json(new ApiResponse(200, { order }, 'Order refunded cleanly'));
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        { order: refundResult?.order || order, refund: refundResult?.refund || null },
+        wasPaid ? 'Razorpay refund initiated' : 'Unpaid order cancelled'
+      )
+    );
   })
 );
 
@@ -1188,7 +1223,7 @@ router.patch(
     const review = await SellerReview.findByIdAndUpdate(
       req.params.id,
       { $set: { moderationStatus: status, moderatedBy: req.user._id } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!review) throw new ApiError(404, 'Review not found');
     res.status(200).json(new ApiResponse(200, { review }, 'Review moderation updated'));
@@ -1308,7 +1343,7 @@ router.patch(
           ...(req.body.adminNotes !== undefined ? { adminNotes: req.body.adminNotes } : {}),
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!ticket) throw new ApiError(404, 'Support ticket not found');
     res.status(200).json(new ApiResponse(200, { ticket }, 'Ticket updated'));
@@ -1508,7 +1543,7 @@ router.patch(
     const coupon = await SellerCoupon.findByIdAndUpdate(
       req.params.id,
       { $set: { isActive: Boolean(req.body?.isActive) } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!coupon) throw new ApiError(404, 'Coupon not found');
     res.status(200).json(new ApiResponse(200, { coupon }, 'Coupon status updated'));
@@ -1526,7 +1561,7 @@ router.patch(
     const promo = await Promotion.findByIdAndUpdate(
       req.params.id,
       { $set: { status: req.body?.status === 'CANCELLED' ? 'CANCELLED' : 'ACTIVE' } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!promo) throw new ApiError(404, 'Promotion not found');
     res.status(200).json(new ApiResponse(200, { promotion: promo }, 'Promotion status updated'));
@@ -1595,7 +1630,7 @@ router.put(
     const config = await PlatformConfig.findOneAndUpdate(
       { key: 'GLOBAL' },
       { $set: updates },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
     await recordAuditLog({
       actorId: req.user._id,

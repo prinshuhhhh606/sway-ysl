@@ -238,7 +238,7 @@ const sellerSchema = new mongoose.Schema(
 // @layer   Model / Mongoose Pre-Hook
 // @access  Internal (Schema Synchronization)
 // Ye hook Seller model ke 'business field & suspension sync' operation se related hai — storeName/businessName, phone/address mirror karta hai aur suspension status ke saath isActive sync rakhta hai.
-sellerSchema.pre('validate', function syncBusinessFields(next) {
+sellerSchema.pre('validate', function syncBusinessFields() {
   if (!this.storeName && (this.businessName || this.displayName)) {
     this.storeName = this.businessName || this.displayName;
   }
@@ -278,7 +278,6 @@ sellerSchema.pre('validate', function syncBusinessFields(next) {
     this.isActive = false;
   }
 
-  next();
 });
 
 // @desc    Build Public/API Safe Seller Profile DTO Method

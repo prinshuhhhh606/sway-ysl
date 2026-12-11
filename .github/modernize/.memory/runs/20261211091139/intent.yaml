@@ -1,0 +1,7 @@
+version: 1
+captured_at: "2026-12-11T09:11:39.629Z"
+language: "javascript"
+selected_groups:
+  - "security"
+analysis_coverage: "full"
+coverage_source: "explicit-user"

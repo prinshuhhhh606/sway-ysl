@@ -27,7 +27,7 @@ export async function updateUserProfile(userId, updates) {
   const user = await User.findByIdAndUpdate(
     userId,
     { $set: allowedFields },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (!user) {

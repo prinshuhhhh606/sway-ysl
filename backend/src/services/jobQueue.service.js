@@ -16,6 +16,7 @@ import {
   runScheduledSavedSearchDigests,
 } from './discovery.service.js';
 import { emitToUser } from '../socket/index.js';
+import { releaseListingQuantity } from '../utils/listingInventory.js';
 
 let workerTimer = null;
 let isSweepRunning = false;
@@ -118,8 +119,17 @@ async function processPublishListingJob(job) {
 async function processExpireListingJob(job) {
   const listing = await Listing.findOneAndUpdate(
     { _id: job.entityId, status: LISTING_STATUSES.ACTIVE },
-    { $set: { status: LISTING_STATUSES.EXPIRED } },
-    { new: true }
+    {
+      $set: { status: LISTING_STATUSES.EXPIRED },
+      $push: {
+        statusHistory: {
+          status: LISTING_STATUSES.EXPIRED,
+          actorRole: 'SYSTEM',
+          reason: 'Listing validity window elapsed',
+        },
+      },
+    },
+    { returnDocument: 'after' }
   );
   if (!listing) return;
 
@@ -142,7 +152,7 @@ async function processExpiryReminderJob(job) {
   const listing = await Listing.findOneAndUpdate(
     { _id: job.entityId, status: LISTING_STATUSES.ACTIVE, expiryReminderSentAt: null },
     { $set: { expiryReminderSentAt: new Date() } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!listing) return;
 
@@ -211,21 +221,11 @@ async function processExpireReservationJob(job) {
   const reservation = await Reservation.findOneAndUpdate(
     { _id: job.entityId, status: RESERVATION_STATUSES.ACTIVE },
     { $set: { status: RESERVATION_STATUSES.EXPIRED, releasedAt: new Date() } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!reservation) return;
 
-  const listing = await Listing.findById(reservation.listingId);
-  if (listing) {
-    listing.reservedQuantity = Math.max(0, (listing.reservedQuantity || 0) - reservation.quantity);
-    if (
-      listing.status !== LISTING_STATUSES.SOLD &&
-      listing.inventoryQuantity > listing.reservedQuantity
-    ) {
-      listing.inventoryStatus = INVENTORY_STATUSES.AVAILABLE;
-    }
-    await listing.save();
-  }
+  await releaseListingQuantity(reservation.listingId, reservation.quantity);
 }
 
 // @desc    Cancel unpaid pending online checkout orders past paymentExpiresAt and release locked inventory/coupon
@@ -254,14 +254,14 @@ async function processExpireUnpaidOrderJob(job) {
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!order) return;
 
   const tx = await Transaction.findOneAndUpdate(
     { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT, status: TRANSACTION_STATUSES.PENDING },
     { $set: { status: TRANSACTION_STATUSES.FAILED } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (tx?.metadata?.couponId) {
     await SellerCoupon.updateOne(
@@ -283,7 +283,7 @@ async function processPromotionExpiryJob(job) {
   const promo = await Promotion.findOneAndUpdate(
     { _id: job.entityId, status: PROMOTION_STATUSES.ACTIVE },
     { $set: { status: PROMOTION_STATUSES.EXPIRED } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!promo) return;
 
@@ -365,7 +365,7 @@ export async function runDueJobs(asOfDate = new Date()) {
           $set: { status: 'RUNNING', lockedAt: now, lockedBy: WORKER_ID },
           $inc: { attempts: 1 },
         },
-        { sort: { runAt: 1 }, new: true }
+        { sort: { runAt: 1 }, returnDocument: 'after' }
       );
       if (!locked) break;
 

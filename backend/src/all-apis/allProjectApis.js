@@ -374,6 +374,7 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'GET /api/offers/reservations/seller',
       'POST /api/offers/listings/:listingId/reserve',
       'PATCH /api/offers/reservations/:reservationId/release',
+      'PATCH /api/offers/reservations/:reservationId/extend',
       'GET /api/offers/:id',
       'PATCH /api/offers/:id/accept',
       'PATCH /api/offers/:id/reject',

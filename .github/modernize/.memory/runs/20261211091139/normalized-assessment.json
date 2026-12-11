@@ -1,0 +1,275 @@
+{
+  "schemaVersion": 1,
+  "kind": "github-copilot-modernization/normalized-assessment",
+  "metadata": {
+    "id": "20261211091139",
+    "runId": "20261211091139",
+    "generatedAt": "2026-12-11T09:23:11.579Z",
+    "analysisStartTime": "2026-12-11T09:11:39.629Z",
+    "analysisEndTime": "2026-12-11T09:23:11.581Z",
+    "status": "completed",
+    "domains": [
+      "security"
+    ],
+    "language": "javascript",
+    "intent": {
+      "version": 1,
+      "captured_at": "2026-12-11T09:11:39.629Z",
+      "language": "javascript",
+      "selected_groups": [
+        "security"
+      ],
+      "analysis_coverage": "full",
+      "coverage_source": "explicit-user"
+    },
+    "totalFindings": 3,
+    "totalActionableFindings": 3,
+    "totalTrackedFindings": 3
+  },
+  "categories": [
+    {
+      "category": "Zod can exhaust memory while validating oversized constrained collections",
+      "categoryId": "cve-known-vulnerabilities::37d37ef6472c",
+      "sourceSkill": "cve-known-vulnerabilities",
+      "issues": [
+        {
+          "id": "cve-known-vulnerabilities::37d37ef6472c",
+          "skill": "cve-known-vulnerabilities",
+          "source": "cve-known-vulnerabilities",
+          "severity": "high",
+          "title": "Zod can exhaust memory while validating oversized constrained collections",
+          "location": "backend/package.json",
+          "line": 29,
+          "occurrences": 2,
+          "locations": [
+            {
+              "file": "backend/package.json",
+              "line": 29
+            },
+            {
+              "file": "frontend/package.json",
+              "line": 23
+            }
+          ],
+          "first_seen": "2026-12-11T09:14:50.972Z",
+          "last_seen": "2026-12-11T09:14:50.972Z",
+          "state": "new",
+          "state_changed_at": "2026-12-11T09:14:50.972Z",
+          "state_reason": "",
+          "rationale": "GitHub advisory GHSA-mrhx-c7xc-m3w5 affects zod < 4.6.6. Installed backend/frontend zod is 3.25.76; first patched version is 4.6.6. https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+          "runs": [
+            "20261211091139"
+          ]
+        }
+      ],
+      "solutions": [
+        {
+          "solutionId": "scan-and-resolve-cve-vulnerabilities",
+          "name": "Resolve CVE issues by upgrading to secure, vulnerability-free versions",
+          "description": "Scan and fix CVE vulnerabilities.",
+          "kbId": "scan-and-resolve-cve-vulnerabilities"
+        }
+      ]
+    },
+    {
+      "category": "Use of Hard-coded Cryptographic Key",
+      "categoryId": "cwe-credentials-secrets::7f588052980e",
+      "sourceSkill": "cwe-credentials-secrets",
+      "issues": [
+        {
+          "id": "cwe-credentials-secrets::7f588052980e",
+          "skill": "cwe-credentials-secrets",
+          "source": "cwe-credentials-secrets",
+          "severity": "low",
+          "title": "Use of Hard-coded Cryptographic Key",
+          "location": "backend/src/config/env.js",
+          "line": null,
+          "first_seen": "2026-12-11T09:16:43.399Z",
+          "last_seen": "2026-12-11T09:16:43.399Z",
+          "state": "new",
+          "state_changed_at": "2026-12-11T09:16:43.399Z",
+          "state_reason": "",
+          "rationale": "env.js lines 43-47 supplies development fallback values for JWT_SECRET and JWT_REFRESH_SECRET, including dev_only_jwt_secret_change_in_production and dev_only_refresh_secret_change_in_production.",
+          "runs": [
+            "20261211091139"
+          ]
+        }
+      ],
+      "solutions": [
+        {
+          "solutionId": "scan-and-resolve-cwe-vulnerabilities",
+          "name": "Scan and resolve CWE vulnerabilities",
+          "description": "Security vulnerability detected. Ask Copilot to scan and resolve it.",
+          "kbId": "scan-and-resolve-cwe-vulnerabilities"
+        }
+      ]
+    },
+    {
+      "category": "Use of Hard-coded Credentials",
+      "categoryId": "cwe-credentials-secrets::6ef331e94cee",
+      "sourceSkill": "cwe-credentials-secrets",
+      "issues": [
+        {
+          "id": "cwe-credentials-secrets::6ef331e94cee",
+          "skill": "cwe-credentials-secrets",
+          "source": "cwe-credentials-secrets",
+          "severity": "medium",
+          "title": "Use of Hard-coded Credentials",
+          "location": "backend/src/config/env.js",
+          "line": null,
+          "first_seen": "2026-12-11T09:16:43.399Z",
+          "last_seen": "2026-12-11T09:16:43.399Z",
+          "state": "new",
+          "state_changed_at": "2026-12-11T09:16:43.399Z",
+          "state_reason": "",
+          "rationale": "env.js lines 43-47 and 50 contain hard-coded development fallback credentials for JWT signing, refresh-token signing, and the AI service secret.",
+          "runs": [
+            "20261211091139"
+          ]
+        }
+      ],
+      "solutions": [
+        {
+          "solutionId": "scan-and-resolve-cwe-vulnerabilities",
+          "name": "Scan and resolve CWE vulnerabilities",
+          "description": "Security vulnerability detected. Ask Copilot to scan and resolve it.",
+          "kbId": "scan-and-resolve-cwe-vulnerabilities"
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "cve-known-vulnerabilities::37d37ef6472c",
+      "skill": "cve-known-vulnerabilities",
+      "source": "cve-known-vulnerabilities",
+      "severity": "high",
+      "title": "Zod can exhaust memory while validating oversized constrained collections",
+      "location": "backend/package.json",
+      "line": 29,
+      "occurrences": 2,
+      "locations": [
+        {
+          "file": "backend/package.json",
+          "line": 29
+        },
+        {
+          "file": "frontend/package.json",
+          "line": 23
+        }
+      ],
+      "first_seen": "2026-12-11T09:14:50.972Z",
+      "last_seen": "2026-12-11T09:14:50.972Z",
+      "state": "new",
+      "state_changed_at": "2026-12-11T09:14:50.972Z",
+      "state_reason": "",
+      "rationale": "GitHub advisory GHSA-mrhx-c7xc-m3w5 affects zod < 4.6.6. Installed backend/frontend zod is 3.25.76; first patched version is 4.6.6. https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+      "runs": [
+        "20261211091139"
+      ]
+    },
+    {
+      "id": "cwe-credentials-secrets::7f588052980e",
+      "skill": "cwe-credentials-secrets",
+      "source": "cwe-credentials-secrets",
+      "severity": "low",
+      "title": "Use of Hard-coded Cryptographic Key",
+      "location": "backend/src/config/env.js",
+      "line": null,
+      "first_seen": "2026-12-11T09:16:43.399Z",
+      "last_seen": "2026-12-11T09:16:43.399Z",
+      "state": "new",
+      "state_changed_at": "2026-12-11T09:16:43.399Z",
+      "state_reason": "",
+      "rationale": "env.js lines 43-47 supplies development fallback values for JWT_SECRET and JWT_REFRESH_SECRET, including dev_only_jwt_secret_change_in_production and dev_only_refresh_secret_change_in_production.",
+      "runs": [
+        "20261211091139"
+      ]
+    },
+    {
+      "id": "cwe-credentials-secrets::6ef331e94cee",
+      "skill": "cwe-credentials-secrets",
+      "source": "cwe-credentials-secrets",
+      "severity": "medium",
+      "title": "Use of Hard-coded Credentials",
+      "location": "backend/src/config/env.js",
+      "line": null,
+      "first_seen": "2026-12-11T09:16:43.399Z",
+      "last_seen": "2026-12-11T09:16:43.399Z",
+      "state": "new",
+      "state_changed_at": "2026-12-11T09:16:43.399Z",
+      "state_reason": "",
+      "rationale": "env.js lines 43-47 and 50 contain hard-coded development fallback credentials for JWT signing, refresh-token signing, and the AI service secret.",
+      "runs": [
+        "20261211091139"
+      ]
+    }
+  ],
+  "security": [
+    {
+      "id": "cve-known-vulnerabilities::37d37ef6472c",
+      "skill": "cve-known-vulnerabilities",
+      "source": "cve-known-vulnerabilities",
+      "severity": "high",
+      "title": "Zod can exhaust memory while validating oversized constrained collections",
+      "location": "backend/package.json",
+      "line": 29,
+      "occurrences": 2,
+      "locations": [
+        {
+          "file": "backend/package.json",
+          "line": 29
+        },
+        {
+          "file": "frontend/package.json",
+          "line": 23
+        }
+      ],
+      "first_seen": "2026-12-11T09:14:50.972Z",
+      "last_seen": "2026-12-11T09:14:50.972Z",
+      "state": "new",
+      "state_changed_at": "2026-12-11T09:14:50.972Z",
+      "state_reason": "",
+      "rationale": "GitHub advisory GHSA-mrhx-c7xc-m3w5 affects zod < 4.6.6. Installed backend/frontend zod is 3.25.76; first patched version is 4.6.6. https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+      "runs": [
+        "20261211091139"
+      ]
+    },
+    {
+      "id": "cwe-credentials-secrets::7f588052980e",
+      "skill": "cwe-credentials-secrets",
+      "source": "cwe-credentials-secrets",
+      "severity": "low",
+      "title": "Use of Hard-coded Cryptographic Key",
+      "location": "backend/src/config/env.js",
+      "line": null,
+      "first_seen": "2026-12-11T09:16:43.399Z",
+      "last_seen": "2026-12-11T09:16:43.399Z",
+      "state": "new",
+      "state_changed_at": "2026-12-11T09:16:43.399Z",
+      "state_reason": "",
+      "rationale": "env.js lines 43-47 supplies development fallback values for JWT_SECRET and JWT_REFRESH_SECRET, including dev_only_jwt_secret_change_in_production and dev_only_refresh_secret_change_in_production.",
+      "runs": [
+        "20261211091139"
+      ]
+    },
+    {
+      "id": "cwe-credentials-secrets::6ef331e94cee",
+      "skill": "cwe-credentials-secrets",
+      "source": "cwe-credentials-secrets",
+      "severity": "medium",
+      "title": "Use of Hard-coded Credentials",
+      "location": "backend/src/config/env.js",
+      "line": null,
+      "first_seen": "2026-12-11T09:16:43.399Z",
+      "last_seen": "2026-12-11T09:16:43.399Z",
+      "state": "new",
+      "state_changed_at": "2026-12-11T09:16:43.399Z",
+      "state_reason": "",
+      "rationale": "env.js lines 43-47 and 50 contain hard-coded development fallback credentials for JWT signing, refresh-token signing, and the AI service secret.",
+      "runs": [
+        "20261211091139"
+      ]
+    }
+  ]
+}

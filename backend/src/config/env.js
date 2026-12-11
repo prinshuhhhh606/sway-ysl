@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const requiredInProd = ['MONGO_URI', 'JWT_SECRET', 'JWT_REFRESH_SECRET'];
+const requiredSecrets = ['JWT_SECRET', 'JWT_REFRESH_SECRET'];
 const INSECURE_PLACEHOLDER_PREFIXES = ['dev_only_', 'replace_with_'];
 
 // @desc    Normalize base URL strings by trimming whitespace and trailing slashes
@@ -16,7 +16,7 @@ function normalizeUrl(value = '') {
 }
 
 if (process.env.NODE_ENV === 'production') {
-  for (const key of requiredInProd) {
+  for (const key of ['MONGO_URI']) {
     const val = String(process.env[key] || '').trim();
     if (!val) {
       throw new Error(`Missing required environment variable: ${key}`);
@@ -30,6 +30,13 @@ if (process.env.NODE_ENV === 'production') {
   }
 }
 
+for (const key of requiredSecrets) {
+  const val = String(process.env[key] || '').trim();
+  if (!val || INSECURE_PLACEHOLDER_PREFIXES.some((prefix) => val.startsWith(prefix))) {
+    throw new Error(`Missing or insecure environment variable: ${key}`);
+  }
+}
+
 const resolvedPort = Number(process.env.PORT) || 5000;
 
 // @desc    Centralized validated environment variables & feature/secret configuration
@@ -40,10 +47,9 @@ export const env = {
   port: resolvedPort,
   nodeEnv: process.env.NODE_ENV || 'development',
   mongoUri: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/voicemarket_ai',
-  jwtSecret: process.env.JWT_SECRET || 'dev_only_jwt_secret_change_in_production',
+  jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '15m',
-  jwtRefreshSecret:
-    process.env.JWT_REFRESH_SECRET || 'dev_only_refresh_secret_change_in_production',
+  jwtRefreshSecret: process.env.JWT_REFRESH_SECRET,
   jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
   frontendUrl: normalizeUrl(process.env.FRONTEND_URL || 'http://localhost:5173'),
   frontendUrls: process.env.FRONTEND_URLS || '',
@@ -52,7 +58,7 @@ export const env = {
     process.env.BACKEND_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${resolvedPort}`
   ),
   aiServiceUrl: process.env.AI_SERVICE_URL || 'http://localhost:8000',
-  aiServiceSecret: process.env.AI_SERVICE_SECRET || 'dev_only_ai_service_secret',
+  aiServiceSecret: process.env.AI_SERVICE_SECRET || '',
   redisUrl: process.env.REDIS_URL || 'redis://127.0.0.1:6379',
   razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',

@@ -100,7 +100,7 @@ async function releaseDealReservation(listingId) {
   const listing = await Listing.findOneAndUpdate(
     { _id: listingId, reservedQuantity: { $gt: 0 } },
     { $inc: { reservedQuantity: -1 } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!listing) return;
   await Listing.updateOne(
@@ -368,7 +368,7 @@ async function assertPendingDealNotExpired(deal) {
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (expiredDeal) {
     await emitDealSystemMessage({
@@ -454,7 +454,7 @@ export async function respondToDealRequest(dealId, actorUser, sellerTenantId, de
         $inc: { reservedQuantity: 1 },
         $set: { inventoryStatus: INVENTORY_STATUSES.RESERVED },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!reservedListing) throw new ApiError(409, 'This listing is no longer available');
 
@@ -480,7 +480,7 @@ export async function respondToDealRequest(dealId, actorUser, sellerTenantId, de
             },
           },
         },
-        { new: true, runValidators: true }
+        { returnDocument: 'after', runValidators: true }
       );
       if (!updatedDeal) {
         throw new ApiError(409, 'Deal request is no longer pending');
@@ -536,7 +536,7 @@ export async function respondToDealRequest(dealId, actorUser, sellerTenantId, de
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!rejectedDeal) throw new ApiError(409, 'Deal request is no longer pending');
 
@@ -658,7 +658,7 @@ export async function confirmDealCompletion(dealId, actorUser, sellerTenantId = 
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   const currentDeal = updatedDeal || (await Deal.findById(deal._id));
   if (!currentDeal) throw new ApiError(404, 'Direct deal not found');
@@ -700,7 +700,7 @@ export async function confirmDealCompletion(dealId, actorUser, sellerTenantId = 
       ],
     },
     { $set: { completionClaimedAt: now } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!completionClaim) {
     const latest = await Deal.findById(currentDeal._id);
@@ -722,7 +722,7 @@ export async function confirmDealCompletion(dealId, actorUser, sellerTenantId = 
         ? { inventoryQuantity: -1, reservedQuantity: -1 }
         : { inventoryQuantity: -1 },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!updatedListing) {
@@ -749,6 +749,14 @@ export async function confirmDealCompletion(dealId, actorUser, sellerTenantId = 
             promotionId: null,
             boostScore: 0,
             expiresAt: null,
+          },
+        },
+        $push: {
+          statusHistory: {
+            status: LISTING_STATUSES.SOLD,
+            actorId: actorUser._id,
+            actorRole: 'SELLER',
+            reason: 'Direct deal completed by both parties',
           },
         },
       }
@@ -797,7 +805,7 @@ export async function confirmDealCompletion(dealId, actorUser, sellerTenantId = 
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!completedDeal) throw new ApiError(409, 'Deal state changed during completion');
 
@@ -884,7 +892,7 @@ export async function cancelDirectDeal(dealId, actorUser, sellerTenantId = null,
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!cancelledDeal) throw new ApiError(409, 'Deal request is no longer pending');
 

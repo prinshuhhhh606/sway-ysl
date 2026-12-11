@@ -705,4 +705,86 @@ describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verificatio
     assert.equal(tktReply.status, 201);
     assert.equal(buyerId.length > 0, true);
   });
+
+  it('allows only one concurrent offer acceptance to reserve a single-unit listing', async () => {
+    const { seller1Token, buyerToken, seller2Token, adminToken } = await seedAccounts();
+    const createRes = await request(app)
+      .post('/api/listings')
+      .set('Authorization', `Bearer ${seller1Token}`)
+      .send({
+        title: 'Concurrent Reservation Test Phone',
+        brand: 'Test',
+        category: 'Mobiles & Tablets',
+        description: 'Single-unit listing used to verify atomic offer acceptance.',
+        condition: 'Good',
+        price: 25000,
+        priceType: 'Negotiable',
+        negotiable: true,
+        inventoryQuantity: 1,
+        location: { state: 'Madhya Pradesh', city: 'Indore', pincode: '452001' },
+        action: 'PUBLISH',
+      });
+    assert.equal(createRes.status, 201);
+    const listingId = createRes.body.data.listing._id;
+
+    await request(app)
+      .patch(`/api/admin/listings/${listingId}/moderate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'APPROVE' });
+
+    const firstOffer = await request(app)
+      .post('/api/offers')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .send({ listingId, offeredPrice: 22000 });
+    const secondOffer = await request(app)
+      .post('/api/offers')
+      .set('Authorization', `Bearer ${seller2Token}`)
+      .send({ listingId, offeredPrice: 23000 });
+    assert.equal(firstOffer.status, 201);
+    assert.equal(secondOffer.status, 201);
+
+    const [firstAcceptance, secondAcceptance] = await Promise.all([
+      request(app)
+        .patch(`/api/offers/${firstOffer.body.data.offer._id}/accept`)
+        .set('Authorization', `Bearer ${seller1Token}`)
+        .send({}),
+      request(app)
+        .patch(`/api/offers/${secondOffer.body.data.offer._id}/accept`)
+        .set('Authorization', `Bearer ${seller1Token}`)
+        .send({}),
+    ]);
+
+    assert.deepEqual(
+      [firstAcceptance.status, secondAcceptance.status].sort(),
+      [200, 409]
+    );
+    const accepted = firstAcceptance.status === 200 ? firstAcceptance : secondAcceptance;
+    assert.ok(accepted.body.data.reservation);
+
+    const listing = await Listing.findById(listingId);
+    assert.equal(listing.status, 'RESERVED');
+    assert.equal(listing.reservedQuantity, 1);
+
+    const release = await request(app)
+      .patch(`/api/offers/reservations/${accepted.body.data.reservation._id}/release`)
+      .set('Authorization', `Bearer ${seller1Token}`);
+    assert.equal(release.status, 200);
+    assert.equal(release.body.data.listing.status, 'ACTIVE');
+
+    const suspend = await request(app)
+      .patch(`/api/admin/listings/${listingId}/moderate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'SUSPEND', rejectionReason: 'Temporary policy review' });
+    assert.equal(suspend.status, 200);
+    assert.equal(suspend.body.data.listing.status, 'SUSPENDED');
+    assert.equal(suspend.body.data.listing.statusHistory.at(-1).status, 'SUSPENDED');
+
+    const remove = await request(app)
+      .patch(`/api/admin/listings/${listingId}/moderate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'REMOVE', rejectionReason: 'Policy violation confirmed' });
+    assert.equal(remove.status, 200);
+    assert.equal(remove.body.data.listing.status, 'REMOVED');
+    assert.equal(remove.body.data.listing.statusHistory.at(-1).status, 'REMOVED');
+  });
 });

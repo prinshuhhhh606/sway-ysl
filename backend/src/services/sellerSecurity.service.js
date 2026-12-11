@@ -431,7 +431,7 @@ export async function updateNotificationPreferences(userId, payload) {
   const pref = await SellerNotificationPreference.findOneAndUpdate(
     { userId },
     { $set: payload },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
   await Seller.updateOne(
     { userId },

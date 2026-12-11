@@ -156,6 +156,7 @@ export function AdminDashboardPage() {
     orders: Array<OrderItem & { sellerId?: { name?: string } }>;
   }>({ transactions: [], pendingPayouts: [], orders: [] });
   const [refundReasons, setRefundReasons] = useState<Record<string, string>>({});
+  const [refundAmounts, setRefundAmounts] = useState<Record<string, string>>({});
 
   // Monitoring & Broadcast
   const [monitoring, setMonitoring] = useState<Record<string, unknown>>({});
@@ -341,13 +342,18 @@ export function AdminDashboardPage() {
     };
   }, [kycPreview]);
 
-  const handleModerate = async (id: string, decision: 'APPROVE' | 'REJECT') => {
+  const handleModerate = async (
+    id: string,
+    decision: 'APPROVE' | 'REJECT' | 'BLOCK' | 'SUSPEND' | 'REMOVE'
+  ) => {
     try {
       await sellerApi.moderateListing(id, {
         decision,
-        rejectionReason: rejectReasons[id] || (decision === 'REJECT' ? 'Does not meet listing guidelines' : ''),
+        rejectionReason:
+          rejectReasons[id] ||
+          (decision === 'APPROVE' ? '' : `Listing ${decision.toLowerCase()}d by administrator`),
       });
-      notify(`Listing ${decision === 'APPROVE' ? 'approved' : 'rejected'}.`);
+      notify(`Listing ${decision.toLowerCase()}d.`);
       await loadAll();
     } catch {
       notify('Could not update listing moderation.', true);
@@ -756,7 +762,10 @@ export function AdminDashboardPage() {
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="market-input rounded-xl px-3 py-1.5 text-xs font-semibold">
               <option value="PENDING_APPROVAL">Pending Approval</option>
               <option value="ACTIVE">Active</option>
+              <option value="RESERVED">Reserved</option>
               <option value="REJECTED">Rejected</option>
+              <option value="SUSPENDED">Suspended</option>
+              <option value="REMOVED">Removed</option>
               <option value="SOLD">Sold</option>
               <option value="ALL">All Listings</option>
             </select>
@@ -792,6 +801,12 @@ export function AdminDashboardPage() {
                 </button>
                 <button type="button" onClick={() => handleModerate(l._id, 'REJECT')} className="inline-flex items-center gap-1 rounded-full bg-red-600 px-3 py-1.5 font-semibold text-white">
                   <XCircle className="h-3.5 w-3.5" /> Reject
+                </button>
+                <button type="button" onClick={() => handleModerate(l._id, 'SUSPEND')} className="inline-flex items-center gap-1 rounded-full bg-amber-600 px-3 py-1.5 font-semibold text-white">
+                  Suspend
+                </button>
+                <button type="button" onClick={() => handleModerate(l._id, 'REMOVE')} className="inline-flex items-center gap-1 rounded-full border border-red-300 px-3 py-1.5 font-semibold text-red-700">
+                  Remove
                 </button>
               </div>
             </div>
@@ -937,10 +952,11 @@ export function AdminDashboardPage() {
             {finance.orders.map((ord) => (
               <div key={ord._id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] p-3">
                 <span><strong>{ord.orderNumber}</strong> · ₹{ord.totalAmount.toLocaleString('en-IN')} · {ord.status} ({ord.paymentStatus})</span>
-                {ord.status !== 'REFUNDED' && (
+                {ord.status !== 'REFUNDED' && ord.paymentStatus !== 'REFUND_PENDING' && (
                   <div className="flex gap-2">
                     <input type="text" value={refundReasons[ord._id] || ''} onChange={(e) => setRefundReasons((p) => ({ ...p, [ord._id]: e.target.value }))} placeholder="Refund note" className="market-input rounded-lg px-2 py-1" />
-                    <button type="button" onClick={() => runAdminAction(() => sellerApi.refundAdminOrder(ord._id, refundReasons[ord._id] || 'Admin refund').then(() => undefined), `Refund processed for ${ord.orderNumber}.`)} className="rounded-full bg-amber-600 px-3 py-1 font-bold text-white">Refund</button>
+                    <input type="number" min="1" max={ord.totalAmount} value={refundAmounts[ord._id] || ''} onChange={(e) => setRefundAmounts((p) => ({ ...p, [ord._id]: e.target.value }))} placeholder={`Full ₹${ord.totalAmount}`} className="market-input rounded-lg px-2 py-1" />
+                    <button type="button" onClick={() => runAdminAction(() => sellerApi.refundAdminOrder(ord._id, refundReasons[ord._id] || 'Admin refund', refundAmounts[ord._id] ? Number(refundAmounts[ord._id]) : undefined).then(() => undefined), `Refund initiated for ${ord.orderNumber}.`)} className="rounded-full bg-amber-600 px-3 py-1 font-bold text-white">Refund</button>
                   </div>
                 )}
               </div>

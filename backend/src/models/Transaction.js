@@ -60,6 +60,7 @@ const transactionSchema = new mongoose.Schema(
     },
     providerOrderId: { type: String, default: '' },
     providerPaymentId: { type: String, default: '' },
+    providerRefundId: { type: String },
     verifiedSignature: { type: Boolean, default: false },
     reference: { type: String, default: '' },
     payoutDestination: {
@@ -72,5 +73,6 @@ const transactionSchema = new mongoose.Schema(
 );
 
 transactionSchema.index({ sellerId: 1, createdAt: -1 });
+transactionSchema.index({ providerRefundId: 1 }, { unique: true, sparse: true });
 
 export const Transaction = mongoose.model('Transaction', transactionSchema);

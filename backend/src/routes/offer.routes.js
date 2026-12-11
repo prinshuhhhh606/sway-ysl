@@ -44,6 +44,12 @@ const counterOfferSchema = z.object({
   }),
 });
 
+const extendReservationSchema = z.object({
+  body: z.object({
+    expiresInHours: z.coerce.number().int().min(1).max(168).optional().default(24),
+  }),
+});
+
 // @desc    Submit a new buyer price offer on an active listing
 // @route   POST /api/offers
 // @access  Private (Buyer)
@@ -98,6 +104,15 @@ router.patch(
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_OFFERS, STAFF_PERMISSIONS.MANAGE_LISTINGS),
   offerController.releaseReservation
+);
+
+// @desc    Extend an active reservation for an authorized participant
+// @route   PATCH /api/offers/reservations/:reservationId/extend
+// @access  Private (Reservation Seller / Buyer)
+router.patch(
+  '/reservations/:reservationId/extend',
+  validate(extendReservationSchema),
+  offerController.extendReservation
 );
 
 // @desc    Fetch single offer details and negotiation chain

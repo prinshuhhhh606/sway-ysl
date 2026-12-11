@@ -302,7 +302,7 @@ userSchema.post('init', function hydrateLegacyRoles(doc) {
 // @layer   Model / Mongoose Pre-Validate Hook
 // @access  Internal (Role Consistency Guard)
 // Ye hook User model ke 'roles & activeRole sync' operation se related hai — validation se pehle roles normalize karta hai aur ensure karta hai ki SELLER ke saath BUYER role hamesha rahe.
-userSchema.pre('validate', function syncMultiRoles(next) {
+userSchema.pre('validate', function syncMultiRoles() {
   if (this.isNew && this.isModified('role') && !this.isModified('roles')) {
     this.roles = normalizeUserRoles([], this.role);
   } else {
@@ -314,18 +314,16 @@ userSchema.pre('validate', function syncMultiRoles(next) {
   this.role = getPrimaryRole(this.roles, this.role);
   this.sellerStatus = this.sellerStatus || SELLER_STATUSES.NOT_APPLIED;
   this.activeRole = resolveSafeActiveRole(this.roles, this.activeRole, this.sellerStatus);
-  next();
 });
 
 // @desc    Hash Modified Password Before Save Hook
 // @layer   Model / Mongoose Pre-Save Hook
 // @access  Internal (Password Security)
 // Ye hook User model ke 'bcrypt password hashing' operation se related hai — password field change hone par 12-round bcrypt salt se password hash karta hai.
-userSchema.pre('save', async function hashPassword(next) {
-  if (!this.isModified('password')) return next();
+userSchema.pre('save', async function hashPassword() {
+  if (!this.isModified('password')) return;
   const salt = await bcrypt.genSalt(12);
   this.password = await bcrypt.hash(this.password, salt);
-  next();
 });
 
 // @desc    Verify Plaintext Candidate Password Against Hash

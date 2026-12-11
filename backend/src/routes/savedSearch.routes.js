@@ -113,7 +113,7 @@ router.patch(
     const updated = await SavedSearch.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id },
       { $set: req.body },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) throw new ApiError(404, 'Saved search not found');
     res.status(200).json(new ApiResponse(200, { savedSearch: updated }, 'Saved search updated'));

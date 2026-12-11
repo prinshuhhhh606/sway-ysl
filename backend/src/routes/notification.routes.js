@@ -86,7 +86,7 @@ router.patch(
     const notification = await Notification.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id },
       { $set: { isRead: true, readAt: new Date() } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!notification) throw new ApiError(404, 'Notification not found');
     res.status(200).json(new ApiResponse(200, { notification }, 'Notification marked as read'));

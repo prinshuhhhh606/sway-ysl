@@ -625,7 +625,7 @@ export async function upsertCmsPage(actor, slug, payload) {
         updatedBy: actor._id,
       },
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   await recordAuditLog({

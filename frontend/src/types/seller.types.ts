@@ -2,9 +2,13 @@ export type ListingStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'
   | 'ACTIVE'
+  | 'RESERVED'
   | 'REJECTED'
   | 'SOLD'
   | 'EXPIRED'
+  | 'REMOVED'
+  | 'SUSPENDED'
+  | 'BLOCKED'
   | 'INACTIVE';
 
 export type InventoryStatus = 'AVAILABLE' | 'RESERVED' | 'SOLD' | 'OUT_OF_STOCK';
@@ -690,6 +694,7 @@ export type OrderStatus =
   | 'SHIPPED'
   | 'DELIVERED'
   | 'CANCELLED'
+  | 'REFUND_PENDING'
   | 'RETURN_REQUESTED'
   | 'REFUNDED';
 
@@ -711,7 +716,15 @@ export interface OrderItem {
   platformFee: number;
   totalAmount: number;
   status: OrderStatus;
-  paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED';
+  paymentStatus:
+    | 'PENDING'
+    | 'PAID'
+    | 'AUTHORIZED'
+    | 'CAPTURED'
+    | 'FAILED'
+    | 'REFUND_PENDING'
+    | 'PARTIALLY_REFUNDED'
+    | 'REFUNDED';
   paymentMethod: string;
   shippingAddress: {
     fullName: string;

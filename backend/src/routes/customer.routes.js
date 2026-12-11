@@ -264,7 +264,7 @@ router.post(
     const user = await User.findByIdAndUpdate(
       req.user._id,
       { $set: { profileImage: saved.url } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     res.status(200).json(new ApiResponse(200, { user: user.toPublicProfile(), url: saved.url }, 'Avatar uploaded'));
   })
@@ -397,7 +397,7 @@ router.post(
           triggeredPrice: hitImmediately ? listing.price : null,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     if (hitImmediately) {

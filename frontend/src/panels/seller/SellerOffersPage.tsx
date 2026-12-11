@@ -142,18 +142,32 @@ export function SellerOffersPage() {
                 </div>
 
                 {r.status === 'ACTIVE' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleAction(
-                        () => sellerApi.releaseReservation(r._id),
-                        'Reservation released back to Available stock.'
-                      )
-                    }
-                    className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
-                  >
-                    <Unlock className="h-3.5 w-3.5" /> Release Hold
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleAction(
+                          () => sellerApi.extendReservation(r._id, 24),
+                          'Reservation extended by 24 hours.'
+                        )
+                      }
+                      className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
+                    >
+                      Extend 24h
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleAction(
+                          () => sellerApi.releaseReservation(r._id),
+                          'Reservation released back to Available stock.'
+                        )
+                      }
+                      className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
+                    >
+                      <Unlock className="h-3.5 w-3.5" /> Release Hold
+                    </button>
+                  </div>
                 )}
               </div>
             ))

@@ -8,9 +8,12 @@ export const LISTING_STATUSES = Object.freeze({
   DRAFT: 'DRAFT',
   PENDING_APPROVAL: 'PENDING_APPROVAL',
   ACTIVE: 'ACTIVE',
+  RESERVED: 'RESERVED',
   REJECTED: 'REJECTED',
   SOLD: 'SOLD',
   EXPIRED: 'EXPIRED',
+  REMOVED: 'REMOVED',
+  SUSPENDED: 'SUSPENDED',
   BLOCKED: 'BLOCKED',
   INACTIVE: 'INACTIVE',
 });
@@ -57,6 +60,25 @@ const dailyStatSchema = new mongoose.Schema(
     views: { type: Number, default: 0 },
     uniqueViews: { type: Number, default: 0 },
     enquiries: { type: Number, default: 0 },
+  },
+  { _id: false }
+);
+
+const listingStatusHistorySchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      enum: Object.values(LISTING_STATUSES),
+      required: true,
+    },
+    actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    actorRole: {
+      type: String,
+      enum: ['SELLER', 'ADMIN', 'SUPER_ADMIN', 'SYSTEM'],
+      default: 'SYSTEM',
+    },
+    reason: { type: String, trim: true, default: '', maxlength: 500 },
+    createdAt: { type: Date, default: Date.now },
   },
   { _id: false }
 );
@@ -174,6 +196,7 @@ const listingSchema = new mongoose.Schema(
       index: true,
     },
     previousStatus: { type: String, default: '' },
+    statusHistory: { type: [listingStatusHistorySchema], default: [] },
     rejectionReason: { type: String, trim: true, default: '' },
     moderatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     moderatedAt: { type: Date, default: null },
@@ -237,7 +260,7 @@ const CITY_CENTER_COORDS = {
 // @layer   Model / Mongoose Pre-Hook
 // @access  Internal (Geo-Indexing)
 // Ye hook Listing model ke 'geo coordinate synchronization' operation se related hai — save se pehle explicit lat/lng ya city center coordinates ko 2dsphere Point me sync karta hai.
-listingSchema.pre('save', function syncGeoCoordinates(next) {
+listingSchema.pre('save', function syncGeoCoordinates() {
   const lat = Number(this.location?.lat);
   const lng = Number(this.location?.lng);
   if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
@@ -251,7 +274,16 @@ listingSchema.pre('save', function syncGeoCoordinates(next) {
       this.geo = undefined;
     }
   }
-  next();
+});
+
+listingSchema.pre('save', function recordStatusTransition() {
+  if (!this.isModified('status')) return;
+  this.statusHistory.push({
+    status: this.status,
+    actorId: this.$locals.statusActorId || null,
+    actorRole: this.$locals.statusActorRole || 'SYSTEM',
+    reason: this.$locals.statusReason || '',
+  });
 });
 
 export const Listing = mongoose.model('Listing', listingSchema);
