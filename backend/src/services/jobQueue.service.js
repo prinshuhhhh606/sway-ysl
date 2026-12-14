@@ -384,6 +384,8 @@ export async function runDueJobs(asOfDate = new Date()) {
           await processExpireUnpaidOrderJob(locked);
         } else if (locked.jobType === JOB_TYPES.PROMOTION_EXPIRY_REMINDER) {
           await processPromotionExpiryJob(locked);
+        } else if (locked.jobType === JOB_TYPES.EXPIRE_RIDER_ASSIGNMENT) {
+          await processExpireRiderAssignmentJob(locked);
         } else if (locked.jobType === JOB_TYPES.NOTIFICATION_DISPATCH && locked.payload?.userId) {
           const { userId, type, title, body, link, metadata } = locked.payload;
           await createNotification({ userId, type, title, body, link, metadata });
@@ -454,6 +456,18 @@ export async function runDueJobs(asOfDate = new Date()) {
       processed += 1;
     }
 
+    const { Delivery, DELIVERY_STATUSES } = await import('../models/Delivery.js');
+    const timedOutDeliveries = await Delivery.find({
+      status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+      assignmentExpiresAt: { $ne: null, $lte: now },
+    })
+      .select('_id')
+      .limit(20);
+    for (const deliv of timedOutDeliveries) {
+      await processExpireRiderAssignmentJob({ entityId: deliv._id });
+      processed += 1;
+    }
+
     const digestSent = await runScheduledSavedSearchDigests(now).catch(() => 0);
     processed += digestSent;
 
@@ -493,4 +507,57 @@ export function stopJobWorker() {
     clearInterval(workerTimer);
     workerTimer = null;
   }
+}
+
+// @desc    Re-dispatch timed-out RIDER_ASSIGNED delivery to the next nearest eligible rider
+// @layer   Job Worker Handler
+// @access  Internal
+// Ye job handler rider response timeout hone par agle nearest available rider ko delivery request bhejta hai.
+async function processExpireRiderAssignmentJob(job) {
+  const [{ Delivery, DELIVERY_STATUSES }, { dispatchDeliveryToNextRider }] = await Promise.all([
+    import('../models/Delivery.js'),
+    import('./deliveryAssignment.service.js'),
+  ]);
+
+  const current = await Delivery.findOne({
+    _id: job.entityId,
+    status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+  });
+  if (!current) return { skipped: true };
+
+  const timedOutRiderId = current.riderId;
+  const reset = await Delivery.findOneAndUpdate(
+    {
+      _id: current._id,
+      status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+      riderId: timedOutRiderId,
+    },
+    {
+      $set: {
+        status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+        riderId: null,
+        riderUserId: null,
+        assignmentExpiresAt: null,
+      },
+      ...(timedOutRiderId ? { $addToSet: { rejectedRiderIds: timedOutRiderId } } : {}),
+      $push: {
+        statusHistory: {
+          status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+          note: 'Rider assignment request timed out; searching next eligible rider',
+          actorRole: 'SYSTEM',
+          createdAt: new Date(),
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!reset) return { skipped: true };
+
+  await dispatchDeliveryToNextRider(reset._id, {
+    note: 'Auto-reassigned after previous rider timeout',
+    excludeRiderId: timedOutRiderId,
+  });
+
+  return { reassigned: true };
 }

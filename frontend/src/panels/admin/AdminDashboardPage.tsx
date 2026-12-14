@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { apiClient, getAccessToken } from '../../api/axiosInstance';
 import { sellerApi } from '../../api/seller.api';
+import { deliveryApi } from '../../api/delivery.api';
 import { adminEnterpriseApi, type EnterpriseOverviewData } from '../../api/adminEnterprise.api';
 import { getSocketBaseUrl } from '../../utils/mediaUrl';
 import {
@@ -26,6 +27,7 @@ import {
 } from '../../utils/adminPermissions';
 import { DashboardSkeleton } from '../../components/common/SkeletonLoader';
 import { AdminOverviewSection } from './AdminOverviewSection';
+import { AdminDeliverySection } from './AdminDeliverySection';
 import {
   AdminCmsAndSettingsPanel,
   AdminCustomersPanel,
@@ -112,6 +114,7 @@ export function AdminDashboardPage() {
   const [feedback, setFeedback] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [liveAlert, setLiveAlert] = useState('');
+  const [pendingRidersCount, setPendingRidersCount] = useState(0);
 
   // Overview analytics & range
   const [overview, setOverview] = useState<EnterpriseOverviewData | null>(null);
@@ -214,9 +217,17 @@ export function AdminDashboardPage() {
       'MANAGE_FEATURED_ADS',
       'READ_ONLY'
     );
+    const canDeliveries = hasAdminPermission(
+      currentPermissions,
+      'MANAGE_DELIVERIES',
+      'VERIFY_SELLERS',
+      'MANAGE_USERS',
+      'MANAGE_ORDERS_REFUNDS',
+      'READ_ONLY'
+    );
 
     try {
-      const [ovRes, listRes, planRes, tktRes, selRes, catRes, cfgRes, finRes, monRes, mktRes] =
+      const [ovRes, listRes, planRes, tktRes, selRes, catRes, cfgRes, finRes, monRes, mktRes, ridersRes] =
         await Promise.all([
           adminEnterpriseApi
             .getAnalyticsOverview({ range, from: customFrom, to: customTo })
@@ -233,6 +244,9 @@ export function AdminDashboardPage() {
           sellerApi.getAdminMonitoring().catch(() => null),
           canMarketing
             ? adminEnterpriseApi.getMarketingOversight().catch(() => null)
+            : Promise.resolve(null),
+          canDeliveries
+            ? deliveryApi.getAdminRiders({ verificationStatus: 'PENDING' }).catch(() => null)
             : Promise.resolve(null),
         ]);
 
@@ -291,6 +305,9 @@ export function AdminDashboardPage() {
       }
       if (monRes?.data?.data) setMonitoring(monRes.data.data || {});
       if (mktRes?.data?.data) setMarketingOversight(mktRes.data.data);
+      if (ridersRes?.data?.data?.riders) {
+        setPendingRidersCount(ridersRes.data.data.riders.length);
+      }
     } catch {
       notify('Some admin modules could not be loaded (check permissions).', true);
     } finally {
@@ -428,6 +445,20 @@ export function AdminDashboardPage() {
         <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800">
           <span>{liveAlert}</span>
           <button type="button" onClick={() => setLiveAlert('')}>Dismiss</button>
+        </div>
+      )}
+      {pendingRidersCount > 0 && activeTab !== 'deliveries' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-300 bg-orange-50 px-4 py-3 text-xs text-orange-900">
+          <span className="font-bold">
+            Delivery Boy Registration Request(s) Pending Approval: {pendingRidersCount} applicant(s) waiting for Admin verification before account registration activates.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSearchParams({ section: 'deliveries', tab: 'RIDERS' })}
+            className="rounded-full bg-orange-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-orange-700"
+          >
+            Review &amp; Approve Delivery Requests -&gt;
+          </button>
         </div>
       )}
       {feedback && (
@@ -1073,6 +1104,10 @@ export function AdminDashboardPage() {
             </div>
           ))}
         </div>
+      )}
+
+      {canAccessCurrentSection && activeTab === 'deliveries' && (
+        <AdminDeliverySection onNotify={notify} permissions={permissions} />
       )}
 
       {canAccessCurrentSection && (activeTab === 'cms' || activeTab === 'settings') && (

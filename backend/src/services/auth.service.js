@@ -1,5 +1,6 @@
-import { SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
+import { RIDER_STATUSES, SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
 import { Seller, SELLER_APPROVAL_STATUSES } from '../models/Seller.js';
+import { DeliveryBoy } from '../models/DeliveryBoy.js';
 import { ApiError } from '../utils/ApiError.js';
 import { env } from '../config/env.js';
 import {
@@ -35,9 +36,13 @@ function mapSellerApprovalToStatus(seller) {
 // Ye function auth service ke 'syncUserSellerStatus' operation se related hai — Seller profile status ke saath user.sellerStatus aur safe activeRole sync karta hai.
 export async function syncUserSellerStatus(user) {
   if (!user) return user;
-  const seller = await Seller.findOne({ userId: user._id }).select(
-    'approvalStatus suspensionStatus isActive rejectionReason suspensionReason storeName businessName submittedAt approvedAt rejectedAt'
-  );
+  const [seller, rider] = await Promise.all([
+    Seller.findOne({ userId: user._id }).select(
+      'approvalStatus suspensionStatus isActive rejectionReason suspensionReason storeName businessName submittedAt approvedAt rejectedAt'
+    ),
+    DeliveryBoy.findOne({ userId: user._id }).select('verificationStatus'),
+  ]);
+  let modified = false;
   if (seller && (!user.sellerStatus || user.sellerStatus === SELLER_STATUSES.NOT_APPLIED)) {
     const derived = mapSellerApprovalToStatus(seller);
     if (derived !== user.sellerStatus) {
@@ -45,8 +50,26 @@ export async function syncUserSellerStatus(user) {
       if (derived !== SELLER_STATUSES.APPROVED && user.activeRole === USER_ROLES.SELLER) {
         user.activeRole = USER_ROLES.BUYER;
       }
-      await user.save({ validateBeforeSave: false });
+      modified = true;
     }
+  }
+  if (rider) {
+    const targetRiderStatus = rider.verificationStatus || RIDER_STATUSES.PENDING;
+    if (user.riderStatus !== targetRiderStatus) {
+      user.riderStatus = targetRiderStatus;
+      modified = true;
+    }
+    if (targetRiderStatus === RIDER_STATUSES.APPROVED && !user.hasRole(USER_ROLES.RIDER)) {
+      user.roles = [...user.getEffectiveRoles(), USER_ROLES.RIDER];
+      modified = true;
+    } else if (targetRiderStatus !== RIDER_STATUSES.APPROVED && user.hasRole(USER_ROLES.RIDER)) {
+      user.roles = user.getEffectiveRoles().filter((r) => r !== USER_ROLES.RIDER);
+      if (user.activeRole === USER_ROLES.RIDER) user.activeRole = USER_ROLES.BUYER;
+      modified = true;
+    }
+  }
+  if (modified) {
+    await user.save({ validateBeforeSave: false });
   }
   return { user, seller };
 }

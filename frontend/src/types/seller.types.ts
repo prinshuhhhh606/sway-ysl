@@ -75,6 +75,13 @@ export interface ListingItem {
   negotiable: boolean;
   priceType: 'Fixed' | 'Negotiable';
   checkoutEnabled: boolean;
+  shippingWeightKg?: number | null;
+  dimensions?: {
+    lengthCm?: number | null;
+    widthCm?: number | null;
+    heightCm?: number | null;
+  };
+  supportedDeliveryMethods?: DeliveryMethodType[];
   images: ListingImage[];
   videoUrl?: string;
   location: {
@@ -687,16 +694,240 @@ export interface MessageItem {
 }
 
 export type OrderStatus =
+  | 'AWAITING_DELIVERY_SELECTION'
+  | 'PENDING_PAYMENT'
+  | 'CONFIRMED'
   | 'NEW'
   | 'ACCEPTED'
   | 'REJECTED'
   | 'PROCESSING'
   | 'SHIPPED'
+  | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
   | 'CANCELLED'
   | 'REFUND_PENDING'
   | 'RETURN_REQUESTED'
   | 'REFUNDED';
+
+export type DeliveryMethodType =
+  | 'SWAYYSL_DELIVERY'
+  | 'SELLER_DELIVERY'
+  | 'SELF_PICKUP'
+  | 'MUTUAL_ARRANGEMENT';
+
+export type DeliveryVehicleType =
+  | 'TWO_WHEELER'
+  | 'THREE_WHEELER'
+  | 'MINI_PICKUP'
+  | 'LARGE_TRANSPORT';
+
+export type DeliveryStatusType =
+  | 'QUOTATION_PENDING'
+  | 'QUOTATION_CONFIRMED'
+  | 'PAYMENT_PENDING'
+  | 'PAYMENT_COMPLETED'
+  | 'PENDING_ASSIGNMENT'
+  | 'RIDER_ASSIGNED'
+  | 'RIDER_ACCEPTED'
+  | 'REACHED_PICKUP'
+  | 'PICKED_UP'
+  | 'IN_TRANSIT'
+  | 'REACHED_DESTINATION'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'REFUND_PENDING'
+  | 'REFUNDED';
+
+export interface DeliveryVehicleConfig {
+  _id?: string;
+  type: DeliveryVehicleType;
+  name: string;
+  description: string;
+  imageUrl: string;
+  maxWeightKg: number;
+  maxDimensionsCm: { length: number; width: number; height: number };
+  maxDistanceKm: number;
+  baseFare: number;
+  perKmRate: number;
+  handlingCharge: number;
+  minFare: number;
+  taxRate: number;
+  estimatedSpeedKmH?: number;
+  supportedCities: string[];
+  eligibleCategories?: string[];
+  restrictedCategories?: string[];
+  isActive: boolean;
+}
+
+export interface DeliveryPricingConfig {
+  key: string;
+  serviceableCities: string[];
+  serviceablePincodes: string[];
+  maxDistanceKm: number;
+  riderSearchRadiusKm: number;
+  riderAssignmentTimeoutSeconds: number;
+  waitingChargePerMinute: number;
+  taxRate: number;
+  platformDeliveryFeeRate: number;
+  otpExpiryMinutes: number;
+  otpMaxAttempts: number;
+  allowCodDelivery: boolean;
+  enforceServiceableZones: boolean;
+}
+
+export interface VehicleQuotationOption {
+  vehicleType: DeliveryVehicleType;
+  name: string;
+  description: string;
+  imageUrl: string;
+  maxWeightKg: number;
+  maxDimensionsCm: { length: number; width: number; height: number };
+  eligible: boolean;
+  ineligibleReason?: string;
+  distanceKm: number;
+  estimatedMinutes: number;
+  baseFare: number;
+  distanceCharge: number;
+  handlingCharge: number;
+  waitingCharge: number;
+  taxAmount: number;
+  deliveryTotal: number;
+  grandTotal: number;
+}
+
+export interface DeliveryQuotationResponse {
+  serviceable: boolean;
+  serviceabilityError?: string;
+  distanceKm: number;
+  productAmount: number;
+  physicalSpecs: { weightKg: number; lengthCm: number; widthCm: number; heightCm: number };
+  pickup: {
+    contactName: string;
+    addressLine: string;
+    area?: string;
+    city: string;
+    state: string;
+    pincode: string;
+    lat: number;
+    lng: number;
+  };
+  dropoff: {
+    city: string;
+    state: string;
+    pincode: string;
+    lat: number;
+    lng: number;
+  };
+  quotes: VehicleQuotationOption[];
+}
+
+export interface DeliveryBoyItem {
+  _id: string;
+  userId?: { _id: string; name: string; email?: string; phone?: string } | string;
+  fullName: string;
+  phone: string;
+  email: string;
+  city: string;
+  state: string;
+  pincode: string;
+  serviceZones: string[];
+  vehicleType: DeliveryVehicleType;
+  vehicleModel: string;
+  registrationNumber: string;
+  maxWeightKg: number;
+  isOnline: boolean;
+  isAvailable: boolean;
+  activeDeliveryId?: string | null;
+  currentLocation?: { lat: number | null; lng: number | null; updatedAt?: string };
+  verificationStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
+  rejectionReason?: string;
+  rating?: number;
+  completedDeliveriesCount?: number;
+  rejectedRequestsCount?: number;
+  totalEarnings?: number;
+  documents?: Array<{
+    documentType: string;
+    documentLast4?: string;
+    status: string;
+    uploadedAt: string;
+  }>;
+  isPreRegistrationRequest?: boolean;
+  createdAt?: string;
+}
+
+export interface DeliveryBookingItem {
+  _id: string;
+  bookingNumber: string;
+  orderId: string | { _id: string; orderNumber?: string; itemPrice?: number; totalAmount?: number; status?: string };
+  listingId:
+    | string
+    | { _id: string; title: string; price?: number; images?: ListingImage[]; location?: { city?: string } };
+  offerId?: string | null;
+  buyerId: string | { _id: string; name?: string; email?: string };
+  sellerId: string | { _id: string; name?: string; email?: string };
+  riderId?: DeliveryBoyItem | string | null;
+  riderUserId?: string | null;
+  deliveryMethod: DeliveryMethodType;
+  vehicleType: DeliveryVehicleType;
+  quotation: {
+    distanceKm: number;
+    estimatedMinutes: number;
+    baseFare: number;
+    distanceCharge: number;
+    handlingCharge: number;
+    waitingCharge: number;
+    taxAmount: number;
+    deliveryTotal: number;
+    productAmount: number;
+    grandTotal: number;
+  };
+  pickup: {
+    contactName: string;
+    maskedPhone: string;
+    addressLine: string;
+    area?: string;
+    city: string;
+    state?: string;
+    pincode?: string;
+    lat?: number;
+    lng?: number;
+  };
+  dropoff: {
+    fullName: string;
+    maskedPhone: string;
+    addressLine: string;
+    city: string;
+    state?: string;
+    pincode?: string;
+    lat?: number;
+    lng?: number;
+  };
+  instructions?: string;
+  paymentMethod: 'RAZORPAY' | 'COD_DELIVERY';
+  paymentStatus: 'PENDING' | 'PROCESSING' | 'PAID' | 'FAILED' | 'REFUNDED';
+  paidAmount?: number;
+  paidAt?: string | null;
+  refundStatus?: 'NONE' | 'PENDING' | 'COMPLETED' | 'FAILED';
+  status: DeliveryStatusType;
+  pickupOtp?: string;
+  deliveryOtp?: string;
+  riderEarning?: number;
+  platformDeliveryFee?: number;
+  liveLocation?: {
+    lat?: number | null;
+    lng?: number | null;
+    heading?: number;
+    speedKmH?: number;
+    updatedAt?: string | null;
+  };
+  estimatedArrivalAt?: string | null;
+  cancellationReason?: string;
+  failureReason?: string;
+  proofNote?: string;
+  statusHistory: Array<{ status: string; note: string; actorRole?: string; createdAt: string }>;
+  createdAt: string;
+}
 
 export interface OrderItem {
   _id: string;
@@ -711,6 +942,20 @@ export interface OrderItem {
     location?: { city?: string };
   };
   buyerId: { _id: string; name: string; location?: { city?: string } };
+  offerId?: string | null;
+  deliveryId?: string | null;
+  negotiatedPriceLocked?: boolean;
+  deliveryMethod?: DeliveryMethodType | '';
+  productSnapshot?: {
+    title?: string;
+    price?: number;
+    originalPrice?: number;
+    image?: string;
+    condition?: string;
+    category?: string;
+    sellerName?: string;
+    locationCity?: string;
+  };
   quantity: number;
   itemPrice: number;
   platformFee: number;

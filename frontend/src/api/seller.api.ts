@@ -794,6 +794,42 @@ export const sellerApi = {
 
   getBuyerOrders: () => apiClient.get<ApiEnvelope<{ orders: OrderItem[] }>>('/orders/buyer'),
 
+  createOrderFromOffer: (
+    offerId: string,
+    payload?: {
+      fullName?: string;
+      line1?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+      phone?: string;
+      idempotencyKey?: string;
+    }
+  ) =>
+    apiClient.post<ApiEnvelope<{ order: OrderItem; idempotent?: boolean }>>(
+      `/orders/from-offer/${offerId}`,
+      payload || {}
+    ),
+
+  selectDeliveryMethod: (
+    orderId: string,
+    payload: {
+      deliveryMethod: 'SWAYYSL_DELIVERY' | 'SELLER_DELIVERY' | 'SELF_PICKUP' | 'MUTUAL_ARRANGEMENT';
+      shippingAddress?: {
+        fullName?: string;
+        line1?: string;
+        city?: string;
+        state?: string;
+        pincode?: string;
+        phone?: string;
+      };
+    }
+  ) =>
+    apiClient.patch<ApiEnvelope<{ order: OrderItem; availableMethods: string[] }>>(
+      `/orders/${orderId}/delivery-method`,
+      payload
+    ),
+
   updateOrderStatus: (
     orderId: string,
     payload: {

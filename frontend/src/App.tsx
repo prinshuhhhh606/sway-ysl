@@ -9,6 +9,7 @@ import { PageRouteSkeleton } from './components/common/SkeletonLoader';
 import { PublicLayout } from './layouts/PublicLayout';
 import { CustomerLayout } from './layouts/CustomerLayout';
 import { SellerLayout } from './layouts/SellerLayout';
+import { RiderLayout } from './layouts/RiderLayout';
 import { AdminLayout } from './layouts/AdminLayout';
 import { SuperAdminLayout } from './layouts/SuperAdminLayout';
 
@@ -37,6 +38,7 @@ const CustomerRecentlyViewedPage = lazy(() => import('./panels/customer/Customer
 const CustomerMessagesPage = lazy(() => import('./panels/customer/CustomerMessagesPage').then((m) => ({ default: m.CustomerMessagesPage })));
 const DealsPage = lazy(() => import('./panels/common/DealsPage').then((m) => ({ default: m.DealsPage })));
 const CustomerOrdersPage = lazy(() => import('./panels/customer/CustomerOrdersPage').then((m) => ({ default: m.CustomerOrdersPage })));
+const CustomerDeliveryPage = lazy(() => import('./panels/customer/CustomerDeliveryPage').then((m) => ({ default: m.CustomerDeliveryPage })));
 const CustomerOffersPage = lazy(() => import('./panels/customer/CustomerOffersPage').then((m) => ({ default: m.CustomerOffersPage })));
 const CustomerNotificationsPage = lazy(() => import('./panels/customer/CustomerNotificationsPage').then((m) => ({ default: m.CustomerNotificationsPage })));
 const CustomerDisputesPage = lazy(() => import('./panels/customer/CustomerDisputesPage').then((m) => ({ default: m.CustomerDisputesPage })));
@@ -57,7 +59,11 @@ const SellerOffersPage = lazy(() => import('./panels/seller/SellerOffersPage').t
 const SellerLeadsPage = lazy(() => import('./panels/seller/SellerLeadsPage').then((m) => ({ default: m.SellerLeadsPage })));
 const SellerMessagesPage = lazy(() => import('./panels/seller/SellerMessagesPage').then((m) => ({ default: m.SellerMessagesPage })));
 const SellerOrdersPage = lazy(() => import('./panels/seller/SellerOrdersPage').then((m) => ({ default: m.SellerOrdersPage })));
+const SellerDeliveriesPage = lazy(() => import('./panels/seller/SellerDeliveriesPage').then((m) => ({ default: m.SellerDeliveriesPage })));
 const SellerPaymentsPage = lazy(() => import('./panels/seller/SellerPaymentsPage').then((m) => ({ default: m.SellerPaymentsPage })));
+const RiderDashboardPage = lazy(() => import('./panels/rider/RiderDashboardPage').then((m) => ({ default: m.RiderDashboardPage })));
+const RiderLoginPage = lazy(() => import('./panels/rider/RiderLoginPage').then((m) => ({ default: m.RiderLoginPage })));
+const RiderRegisterPage = lazy(() => import('./panels/rider/RiderRegisterPage').then((m) => ({ default: m.RiderRegisterPage })));
 const PromoteListingsPage = lazy(() => import('./panels/seller/PromoteListingsPage').then((m) => ({ default: m.PromoteListingsPage })));
 const SellerMarketingPage = lazy(() => import('./panels/seller/SellerMarketingPage').then((m) => ({ default: m.SellerMarketingPage })));
 const SellerStoreSettingsPage = lazy(() => import('./panels/seller/SellerStoreSettingsPage').then((m) => ({ default: m.SellerStoreSettingsPage })));
@@ -130,6 +136,7 @@ export function App() {
                       <Route path="messages" element={<CustomerMessagesPage mode="all" />} />
                       <Route path="seller-chats" element={<CustomerMessagesPage mode="seller-chats" />} />
                       <Route path="orders" element={<CustomerOrdersPage view="orders" />} />
+                      <Route path="delivery" element={<CustomerDeliveryPage />} />
                       <Route path="invoices" element={<CustomerOrdersPage view="invoices" />} />
                       <Route path="offers" element={<CustomerOffersPage />} />
                       <Route path="deals" element={<DealsPage mode="buyer" />} />
@@ -153,7 +160,7 @@ export function App() {
                   <Route path="/seller/reset-password" element={<SellerResetPasswordPage />} />
                   <Route path="/seller/accept-invite" element={<AcceptStaffInvitePage />} />
 
-                  {/* Protected Seller Panel Routes (Requires SELLER role AND APPROVED sellerStatus) */}
+                {/* Protected Seller Panel Routes (Requires SELLER role AND APPROVED sellerStatus) */}
                   <Route element={<ProtectedRoute allowedRoles={['SELLER']} requireApprovedSeller />}>
                   <Route path="/seller" element={<SellerLayout />}>
                     <Route index element={<SellerDashboardPage />} />
@@ -165,6 +172,7 @@ export function App() {
                     <Route path="leads" element={<SellerLeadsPage />} />
                     <Route path="messages" element={<SellerMessagesPage />} />
                     <Route path="orders" element={<SellerOrdersPage />} />
+                    <Route path="deliveries" element={<SellerDeliveriesPage />} />
                     <Route path="payments" element={<SellerPaymentsPage />} />
                     <Route path="promotions" element={<PromoteListingsPage />} />
                     <Route path="marketing" element={<SellerMarketingPage />} />
@@ -177,6 +185,18 @@ export function App() {
                     <Route path="profile" element={<SellerProfilePage />} />
                     <Route path="settings" element={<SellerSettingsPage />} />
                     <Route path="support" element={<SellerSupportPage />} />
+                  </Route>
+                </Route>
+
+                {/* Dedicated Delivery Partner Auth & Onboarding */}
+                <Route path="/rider/login" element={<RiderLoginPage />} />
+                <Route path="/rider/register" element={<RiderRegisterPage />} />
+
+                {/* Delivery Partner / Rider Portal (Unlocks ONLY after Admin Approval + RIDER role) */}
+                <Route element={<ProtectedRoute allowedRoles={['RIDER']} requireApprovedRider />}>
+                  <Route path="/rider" element={<RiderLayout />}>
+                    <Route index element={<RiderDashboardPage />} />
+                    <Route path="vehicle" element={<RiderRegisterPage />} />
                   </Route>
                 </Route>
 

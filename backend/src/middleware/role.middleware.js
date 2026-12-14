@@ -1,7 +1,8 @@
 import { ApiError } from '../utils/ApiError.js';
 import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
 import { SellerVerification } from '../models/SellerVerification.js';
-import { SELLER_STATUSES, USER_ROLES } from '../models/User.js';
+import { DeliveryBoy, RIDER_VERIFICATION_STATUSES } from '../models/DeliveryBoy.js';
+import { RIDER_STATUSES, SELLER_STATUSES, USER_ROLES } from '../models/User.js';
 
 // @desc    Middleware enforcing that authenticated user owns at least one of the specified roles in DB roles[]
 // @layer   Middleware
@@ -147,6 +148,61 @@ export async function requireApprovedSeller(req, _res, next) {
     }
 
     req.sellerProfile = seller;
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}
+
+// @desc    Strictly require BOTH RIDER role in DB AND DeliveryBoy verificationStatus === APPROVED
+// @layer   Middleware
+// @access  Private (Approved Delivery Partner)
+// Ye middleware pending, rejected, ya suspended delivery partners ko Delivery Panel endpoints se 403 block karta hai jab tak Admin approve na kar de.
+export async function requireApprovedRider(req, _res, next) {
+  try {
+    if (!req.user) {
+      return next(new ApiError(401, 'Authentication required'));
+    }
+    if (!req.user.isActive) {
+      return next(new ApiError(403, 'Your account has been suspended'));
+    }
+
+    const rider = await DeliveryBoy.findOne({ userId: req.user._id });
+    if (!rider) {
+      return next(
+        new ApiError(403, 'Delivery partner registration required. Submit KYC and wait for Admin approval.')
+      );
+    }
+
+    if (rider.verificationStatus === RIDER_VERIFICATION_STATUSES.REJECTED) {
+      return next(
+        new ApiError(
+          403,
+          rider.rejectionReason
+            ? `Your delivery partner application was rejected: ${rider.rejectionReason}`
+            : 'Your delivery partner application was rejected by Admin.'
+        )
+      );
+    }
+
+    if (rider.verificationStatus === RIDER_VERIFICATION_STATUSES.SUSPENDED) {
+      return next(new ApiError(403, 'Your delivery partner account is temporarily suspended by Admin.'));
+    }
+
+    if (
+      rider.verificationStatus !== RIDER_VERIFICATION_STATUSES.APPROVED ||
+      !req.user.hasRole(USER_ROLES.RIDER) ||
+      req.user.riderStatus === RIDER_STATUSES.PENDING
+    ) {
+      return next(
+        new ApiError(
+          403,
+          `Delivery partner status is ${rider.verificationStatus}. Delivery panel unlocks only after Admin approval.`
+        )
+      );
+    }
+
+    req.riderProfile = rider;
     return next();
   } catch (err) {
     return next(err);

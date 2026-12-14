@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Handshake, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Check, Handshake, ShoppingBag, X } from 'lucide-react';
 import { dealsApi } from '../../api/deals.api';
+import { sellerApi } from '../../api/seller.api';
 import { useSellerSocket } from '../../context/SellerSocketContext';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { extractApiError } from '../customer/CustomerUi';
@@ -33,9 +35,11 @@ export function DealConversationPanel({
   offers?: OfferItem[];
 }) {
   const { connected, onDealUpdated } = useSellerSocket();
+  const navigate = useNavigate();
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState('');
+  const [proceedingOffer, setProceedingOffer] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [agreedPrice, setAgreedPrice] = useState('');
   const [error, setError] = useState('');
@@ -142,6 +146,21 @@ export function DealConversationPanel({
       !conversation.isBlocked
   );
 
+  const handleProceedToBuy = async () => {
+    if (!acceptedOffer || proceedingOffer) return;
+    setProceedingOffer(true);
+    setError('');
+    try {
+      const res = await sellerApi.createOrderFromOffer(acceptedOffer._id);
+      const orderId = res.data.data.order?._id;
+      navigate(orderId ? `/buyer/delivery?orderId=${orderId}` : '/buyer/delivery');
+    } catch (proceedError) {
+      setError(extractApiError(proceedError, 'Could not initialize order checkout from accepted offer.'));
+    } finally {
+      setProceedingOffer(false);
+    }
+  };
+
   return (
     <section className="border-b border-slate-100 bg-white px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -151,16 +170,33 @@ export function DealConversationPanel({
             Confirm the agreed price explicitly. Chat messages do not confirm a deal.
           </p>
         </div>
-        {canStart && (
-          <button
-            type="button"
-            onClick={openRequestModal}
-            className="customer-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
-          >
-            <Handshake className="h-3.5 w-3.5" />
-            Confirm Deal
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isBuyer && acceptedOffer && (
+            <button
+              type="button"
+              disabled={proceedingOffer}
+              onClick={handleProceedToBuy}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-60"
+            >
+              <ShoppingBag className="h-3.5 w-3.5" />
+              {proceedingOffer
+                ? 'Creating Order...'
+                : `Proceed to Buy (₹${Number(
+                    acceptedOffer.counterPrice || acceptedOffer.offeredPrice
+                  ).toLocaleString('en-IN')})`}
+            </button>
+          )}
+          {canStart && (
+            <button
+              type="button"
+              onClick={openRequestModal}
+              className="customer-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
+            >
+              <Handshake className="h-3.5 w-3.5" />
+              Confirm Deal
+            </button>
+          )}
+        </div>
       </div>
 
       {error && <p role="alert" className="mt-2 text-xs font-medium text-rose-600">{error}</p>}

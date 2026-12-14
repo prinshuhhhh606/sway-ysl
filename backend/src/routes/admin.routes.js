@@ -29,6 +29,10 @@ import { PlatformConfig } from '../models/PlatformConfig.js';
 import { Listing } from '../models/Listing.js';
 import { Deal } from '../models/Deal.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
+import { Delivery, DELIVERY_STATUSES, DELIVERY_PAYMENT_STATUSES } from '../models/Delivery.js';
+import { DeliveryBoy, RIDER_VERIFICATION_STATUSES } from '../models/DeliveryBoy.js';
+import { DeliveryPricing } from '../models/DeliveryPricing.js';
+import { Vehicle } from '../models/Vehicle.js';
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { SupportTicket } from '../models/SupportTicket.js';
 import { SupportMessage } from '../models/SupportMessage.js';
@@ -40,6 +44,8 @@ import * as listingService from '../services/listing.service.js';
 import * as paymentService from '../services/payment.service.js';
 import * as sellerService from '../services/seller.service.js';
 import * as sellerSecurityService from '../services/sellerSecurity.service.js';
+import * as deliveryService from '../services/delivery.service.js';
+import * as deliveryPricingService from '../services/deliveryPricing.service.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { createNotification } from '../services/notification.service.js';
 import { disconnectUserSockets } from '../socket/index.js';
@@ -1641,6 +1647,346 @@ router.put(
       metadata: Object.keys(updates),
     });
     res.status(200).json(new ApiResponse(200, { config }, 'System settings saved'));
+  })
+);
+
+// @desc    List marketplace delivery bookings with filters and admin-scoped serialization
+// @route   GET /api/admin/deliveries
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_ORDERS / MANAGE_USERS)
+// Ye route admin module ke 'listDeliveries' operation se related hai — sabhi delivery bookings filter karke admin panel mein dikhata hai.
+router.get(
+  '/deliveries',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS
+  ),
+  asyncHandler(async (req, res) => {
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
+    const filter = {};
+    if (req.query.status) filter.status = String(req.query.status).toUpperCase();
+    if (req.query.vehicleType) filter.vehicleType = String(req.query.vehicleType).toUpperCase();
+    if (req.query.city) {
+      filter.$or = [
+        { 'pickup.city': new RegExp(String(req.query.city).trim(), 'i') },
+        { 'dropoff.city': new RegExp(String(req.query.city).trim(), 'i') },
+      ];
+    }
+
+    const [deliveries, total, pendingAssignmentCount, inTransitCount, deliveredCount, failedCount] =
+      await Promise.all([
+        Delivery.find(filter)
+          .populate('buyerId', 'name email')
+          .populate('sellerId', 'name email')
+          .populate('listingId', 'title price images location')
+          .populate('orderId', 'orderNumber itemPrice totalAmount status paymentStatus')
+          .populate('riderId', 'fullName vehicleType registrationNumber verificationStatus isOnline')
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit),
+        Delivery.countDocuments(filter),
+        Delivery.countDocuments({ status: DELIVERY_STATUSES.PENDING_ASSIGNMENT }),
+        Delivery.countDocuments({
+          status: {
+            $in: [
+              DELIVERY_STATUSES.RIDER_ASSIGNED,
+              DELIVERY_STATUSES.RIDER_ACCEPTED,
+              DELIVERY_STATUSES.REACHED_PICKUP,
+              DELIVERY_STATUSES.PICKED_UP,
+              DELIVERY_STATUSES.IN_TRANSIT,
+              DELIVERY_STATUSES.REACHED_DESTINATION,
+            ],
+          },
+        }),
+        Delivery.countDocuments({ status: DELIVERY_STATUSES.DELIVERED }),
+        Delivery.countDocuments({ status: DELIVERY_STATUSES.FAILED }),
+      ]);
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          deliveries: deliveries.map((d) => deliveryService.serializeDeliveryForActor(d, 'ADMIN')),
+          summary: {
+            total,
+            pendingAssignmentCount,
+            inTransitCount,
+            deliveredCount,
+            failedCount,
+          },
+          pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+        },
+        'Admin deliveries fetched'
+      )
+    );
+  })
+);
+
+// @desc    Compute delivery module analytics (bookings, revenue, failed deliveries, rider pool health)
+// @route   GET /api/admin/deliveries/analytics
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_ORDERS / VIEW_ANALYTICS)
+// Ye route admin module ke 'getDeliveryAnalytics' operation se related hai — delivery revenue, pending queue aur verified rider availability compile karta hai.
+router.get(
+  '/deliveries/analytics',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS,
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS
+  ),
+  asyncHandler(async (_req, res) => {
+    const [
+      totalBookings,
+      delivered,
+      pendingAssignment,
+      failed,
+      cancelled,
+      revenueAgg,
+      totalRiders,
+      approvedRiders,
+      onlineRiders,
+      pendingRiders,
+    ] = await Promise.all([
+      Delivery.countDocuments(),
+      Delivery.countDocuments({ status: DELIVERY_STATUSES.DELIVERED }),
+      Delivery.countDocuments({ status: DELIVERY_STATUSES.PENDING_ASSIGNMENT }),
+      Delivery.countDocuments({ status: DELIVERY_STATUSES.FAILED }),
+      Delivery.countDocuments({
+        status: { $in: [DELIVERY_STATUSES.CANCELLED, DELIVERY_STATUSES.REFUNDED] },
+      }),
+      Delivery.aggregate([
+        { $match: { paymentStatus: DELIVERY_PAYMENT_STATUSES.PAID } },
+        {
+          $group: {
+            _id: null,
+            deliveryRevenue: { $sum: '$quotation.deliveryTotal' },
+            riderPayouts: { $sum: '$riderEarningAmount' },
+          },
+        },
+      ]),
+      DeliveryBoy.countDocuments(),
+      DeliveryBoy.countDocuments({ verificationStatus: RIDER_VERIFICATION_STATUSES.APPROVED }),
+      DeliveryBoy.countDocuments({
+        verificationStatus: RIDER_VERIFICATION_STATUSES.APPROVED,
+        isOnline: true,
+      }),
+      DeliveryBoy.countDocuments({ verificationStatus: RIDER_VERIFICATION_STATUSES.PENDING }),
+    ]);
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          totalBookings,
+          delivered,
+          pendingAssignment,
+          failed,
+          cancelled,
+          deliveryRevenue: revenueAgg[0]?.deliveryRevenue || 0,
+          riderPayouts: revenueAgg[0]?.riderPayouts || 0,
+          totalRiders,
+          approvedRiders,
+          onlineRiders,
+          pendingRiders,
+        },
+        'Delivery analytics fetched'
+      )
+    );
+  })
+);
+
+// @desc    Manually assign or reassign an eligible verified DeliveryBoy to a booking
+// @route   PATCH /api/admin/deliveries/:id/assign
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_ORDERS / MANAGE_USERS)
+// Ye route admin ko manual rider assignment aur re-assignment ki capability deta hai.
+router.patch(
+  '/deliveries/:id/assign',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS
+  ),
+  asyncHandler(async (req, res) => {
+    const delivery = await deliveryService.adminManualAssignRider(
+      req.params.id,
+      req.user,
+      req.body || {}
+    );
+    res.status(200).json(new ApiResponse(200, { delivery }, 'Rider manually assigned'));
+  })
+);
+
+// @desc    List registered DeliveryBoy accounts and masked KYC status for Admin verification
+// @route   GET /api/admin/riders
+// @access  Private (Admin: MANAGE_DELIVERIES / VERIFY_SELLERS / MANAGE_USERS)
+// Ye route delivery partners aur pending rider applications admin queue mein fetch karta hai.
+router.get(
+  '/riders',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS
+  ),
+  asyncHandler(async (req, res) => {
+    const filter = {};
+    if (req.query.verificationStatus) {
+      filter.verificationStatus = String(req.query.verificationStatus).toUpperCase();
+    }
+    if (req.query.vehicleType) {
+      filter.vehicleType = String(req.query.vehicleType).toUpperCase();
+    }
+    if (req.query.city) {
+      filter.city = new RegExp(String(req.query.city).trim(), 'i');
+    }
+
+    const riders = await DeliveryBoy.find(filter)
+      .populate('userId', 'name email phone status roles')
+      .sort({ createdAt: -1 });
+
+    const sanitized = riders.map((r) => {
+      const obj = r.toObject();
+      obj.isPreRegistrationRequest = !obj.userId;
+      obj.documents = (obj.documents || []).map((doc) => ({
+        documentType: doc.documentType,
+        documentLast4: doc.documentLast4,
+        status: doc.status,
+        uploadedAt: doc.uploadedAt,
+      }));
+      return obj;
+    });
+
+    res.status(200).json(new ApiResponse(200, { riders: sanitized }, 'Riders fetched'));
+  })
+);
+
+// @desc    Approve, reject, or suspend a DeliveryBoy application with audit trail
+// @route   PATCH /api/admin/riders/:id/verify
+// @access  Private (Admin: MANAGE_DELIVERIES / VERIFY_SELLERS / MANAGE_USERS)
+// Ye route rider KYC application ko APPROVED, REJECTED ya SUSPENDED mark karta hai.
+router.patch(
+  '/riders/:id/verify',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS
+  ),
+  asyncHandler(async (req, res) => {
+    const rider = await deliveryService.adminVerifyRider(req.params.id, req.user, req.body || {});
+    res.status(200).json(new ApiResponse(200, { rider }, 'Rider verification status updated'));
+  })
+);
+
+// @desc    Fetch admin delivery vehicle catalog and pricing configuration rules
+// @route   GET /api/admin/delivery-config
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_USERS / MANAGE_CMS)
+// Ye route admin ko saare vehicle categories, base fares, per-KM rates aur serviceable zones dikhata hai.
+router.get(
+  '/delivery-config',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.MANAGE_CMS
+  ),
+  asyncHandler(async (_req, res) => {
+    const data = await deliveryPricingService.getDeliveryConfiguration({
+      includeInactiveVehicles: true,
+    });
+    res.status(200).json(new ApiResponse(200, data, 'Delivery configuration fetched'));
+  })
+);
+
+// @desc    Configure capacity, base fare, per-KM rate, and active cities for a specific delivery vehicle tier
+// @route   PUT /api/admin/delivery-config/vehicles/:type
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_USERS)
+// Ye route kisi vehicle category ke fare, weight limit, dimensions aur supported cities update karta hai.
+router.put(
+  '/delivery-config/vehicles/:type',
+  requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_DELIVERIES, ADMIN_PERMISSIONS.MANAGE_USERS),
+  asyncHandler(async (req, res) => {
+    const typeKey = String(req.params.type || '').toUpperCase();
+    const vehicle = await Vehicle.findOne({ type: typeKey });
+    if (!vehicle) throw new ApiError(404, 'Vehicle category not found');
+
+    const fields = [
+      'name',
+      'description',
+      'maxWeightKg',
+      'maxDistanceKm',
+      'baseFare',
+      'perKmRate',
+      'handlingCharge',
+      'minFare',
+      'taxRate',
+      'estimatedSpeedKmH',
+      'supportedCities',
+      'eligibleCategories',
+      'restrictedCategories',
+      'isActive',
+    ];
+    for (const k of fields) {
+      if (req.body?.[k] !== undefined) vehicle[k] = req.body[k];
+    }
+    if (req.body?.maxDimensionsCm) {
+      vehicle.maxDimensionsCm = {
+        ...vehicle.maxDimensionsCm,
+        ...req.body.maxDimensionsCm,
+      };
+    }
+    await vehicle.save();
+
+    await recordAuditLog({
+      actorId: req.user._id,
+      actorRole: req.user.role,
+      action: 'UPDATE_DELIVERY_VEHICLE_CONFIG',
+      entityType: 'Vehicle',
+      entityId: vehicle._id,
+      metadata: { type: vehicle.type, baseFare: vehicle.baseFare, perKmRate: vehicle.perKmRate },
+    });
+
+    res.status(200).json(new ApiResponse(200, { vehicle }, 'Delivery vehicle config saved'));
+  })
+);
+
+// @desc    Update global delivery serviceability, tax, platform fee, timeout & COD policy
+// @route   PUT /api/admin/delivery-config/pricing
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_USERS)
+// Ye route delivery service zones, taxes, max radius aur rider timeout rules update karta hai.
+router.put(
+  '/delivery-config/pricing',
+  requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_DELIVERIES, ADMIN_PERMISSIONS.MANAGE_USERS),
+  asyncHandler(async (req, res) => {
+    const allowed = [
+      'serviceableCities',
+      'serviceablePincodes',
+      'maxDistanceKm',
+      'riderSearchRadiusKm',
+      'riderAssignmentTimeoutSeconds',
+      'waitingChargePerMinute',
+      'taxRate',
+      'platformDeliveryFeeRate',
+      'otpExpiryMinutes',
+      'otpMaxAttempts',
+      'allowCodDelivery',
+      'enforceServiceableZones',
+    ];
+    const updates = {};
+    for (const k of allowed) {
+      if (req.body?.[k] !== undefined) updates[k] = req.body[k];
+    }
+    const pricingConfig = await DeliveryPricing.findOneAndUpdate(
+      { key: 'GLOBAL' },
+      { $set: { ...updates, updatedBy: req.user._id } },
+      { upsert: true, returnDocument: 'after' }
+    );
+    await recordAuditLog({
+      actorId: req.user._id,
+      actorRole: req.user.role,
+      action: 'UPDATE_DELIVERY_PRICING_CONFIG',
+      entityType: 'DeliveryPricing',
+      entityId: pricingConfig._id,
+      metadata: Object.keys(updates),
+    });
+    res.status(200).json(new ApiResponse(200, { pricingConfig }, 'Delivery pricing configuration saved'));
   })
 );
 

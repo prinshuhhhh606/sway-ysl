@@ -270,8 +270,11 @@ export function Footer() {
               </h3>
               <ul className="mt-3 space-y-2 text-xs text-[var(--color-text-muted)]">
                 <li><Link to="/buyer" className="transition hover:text-[var(--color-primary)]">Customer Panel</Link></li>
+                <li><Link to="/buyer/delivery" className="transition hover:text-[var(--color-primary)]">Book Delivery Vehicle</Link></li>
                 <li><Link to="/seller" className="transition hover:text-[var(--color-primary)]">Seller Panel</Link></li>
                 <li><Link to="/seller/register" className="transition hover:text-[var(--color-primary)]">Seller Register</Link></li>
+                <li><Link to="/rider/login" className="transition hover:text-[var(--color-primary)]">Delivery Partner Login</Link></li>
+                <li><Link to="/rider/register" className="transition hover:text-[var(--color-primary)]">Delivery Partner Register</Link></li>
                 <li><Link to="/admin" className="transition hover:text-[var(--color-primary)]">Admin Panel</Link></li>
                 <li><Link to="/super-admin" className="transition hover:text-[var(--color-primary)]">Super Admin Panel</Link></li>
                 <li><Link to="/login" className="transition hover:text-[var(--color-primary)]">Sign In / Register</Link></li>

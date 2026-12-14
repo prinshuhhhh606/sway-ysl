@@ -323,6 +323,11 @@ export async function createListing(actorUser, payload, sellerTenantId = null) {
     negotiable: payload.priceType === 'Negotiable' || Boolean(payload.negotiable),
     priceType: payload.priceType || (payload.negotiable ? 'Negotiable' : 'Fixed'),
     checkoutEnabled: payload.checkoutEnabled ?? true,
+    shippingWeightKg: payload.shippingWeightKg ?? null,
+    ...(payload.dimensions ? { dimensions: payload.dimensions } : {}),
+    ...(Array.isArray(payload.supportedDeliveryMethods) && payload.supportedDeliveryMethods.length
+      ? { supportedDeliveryMethods: payload.supportedDeliveryMethods }
+      : {}),
     images: normalizeImages(payload.images),
     videoUrl: payload.videoUrl || '',
     location: payload.location,
@@ -879,6 +884,9 @@ export async function updateListing(listingId, sellerTenantId, payload, actorUse
     'negotiable',
     'priceType',
     'checkoutEnabled',
+    'shippingWeightKg',
+    'dimensions',
+    'supportedDeliveryMethods',
     'videoUrl',
     'specifications',
     'sku',

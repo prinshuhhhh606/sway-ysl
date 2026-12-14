@@ -133,3 +133,32 @@ export const failPayment = asyncHandler(async (req, res) => {
   );
   res.status(200).json(new ApiResponse(200, data, 'Order payment failure recorded'));
 });
+
+// @desc    Create a price-locked order in AWAITING_DELIVERY_SELECTION from an ACCEPTED negotiation offer
+// @route   POST /api/orders/from-offer/:offerId
+// @access  Private (Buyer)
+// Ye controller Proceed to Buy flow ke liye accepted offer se price-locked AWAITING_DELIVERY_SELECTION order create karta hai.
+export const createOrderFromOffer = asyncHandler(async (req, res) => {
+  const data = await orderService.createOrderFromAcceptedOffer(
+    req.user,
+    req.params.offerId,
+    req.body || {}
+  );
+  const statusCode = data.idempotent ? 200 : 201;
+  res
+    .status(statusCode)
+    .json(new ApiResponse(statusCode, data, 'Negotiated order ready for delivery selection'));
+});
+
+// @desc    Select delivery method for an order awaiting fulfillment choice
+// @route   PATCH /api/orders/:id/delivery-method
+// @access  Private (Buyer)
+// Ye controller customer dwara choose kiya gaya delivery method (SWAYYSL_DELIVERY, SELLER_DELIVERY, SELF_PICKUP, MUTUAL_ARRANGEMENT) save karta hai.
+export const selectDeliveryMethod = asyncHandler(async (req, res) => {
+  const data = await orderService.selectOrderDeliveryMethod(
+    req.params.id,
+    req.user,
+    req.body || {}
+  );
+  res.status(200).json(new ApiResponse(200, data, 'Order delivery method saved'));
+});

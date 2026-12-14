@@ -3,7 +3,116 @@ import { PromotionPlan, PROMOTION_PLAN_KEYS } from '../models/PromotionPlan.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
 import { CmsContent } from '../models/CmsContent.js';
 import { User, USER_ROLES } from '../models/User.js';
+import { Vehicle, VEHICLE_TYPES } from '../models/Vehicle.js';
+import { DeliveryPricing } from '../models/DeliveryPricing.js';
 import { clearFastCache } from '../utils/fastCache.js';
+
+export const DEFAULT_DELIVERY_VEHICLES = [
+  {
+    type: VEHICLE_TYPES.TWO_WHEELER,
+    name: 'Two-Wheeler',
+    tagline: 'Fast city parcel & gadget delivery',
+    description: 'Ideal for small parcels, mobiles, accessories, books & lightweight packages.',
+    imageUrl: '/images/vehicles/two-wheeler.svg',
+    maxWeightKg: 15,
+    maxDimensionsCm: { length: 45, width: 35, height: 35 },
+    eligibleCategories: [
+      'Mobiles & Tablets',
+      'Electronics',
+      'Computers & Laptops',
+      'Fashion',
+      'Books & Hobbies',
+      'Sports Equipment',
+    ],
+    restrictedCategories: ['Furniture', 'Properties', 'Vehicles'],
+    baseFare: 30,
+    perKmRate: 8,
+    handlingCharge: 0,
+    waitingChargePerMin: 2,
+    taxRate: 0.05,
+    avgSpeedKmH: 30,
+    baseEtaMins: 15,
+    maxDistanceKm: 40,
+    supportedCities: [],
+    isActive: true,
+    sortOrder: 1,
+  },
+  {
+    type: VEHICLE_TYPES.THREE_WHEELER,
+    name: 'Three-Wheeler / Auto',
+    tagline: 'Medium appliances & boxed goods',
+    description: 'Ideal for medium-sized appliances, monitors, chairs, and medium parcels.',
+    imageUrl: '/images/vehicles/three-wheeler.svg',
+    maxWeightKg: 120,
+    maxDimensionsCm: { length: 130, width: 100, height: 110 },
+    eligibleCategories: [
+      'Mobiles & Tablets',
+      'Electronics',
+      'Computers & Laptops',
+      'Home Appliances',
+      'Furniture',
+      'Fashion',
+      'Books & Hobbies',
+      'Sports Equipment',
+    ],
+    restrictedCategories: ['Properties', 'Vehicles'],
+    baseFare: 60,
+    perKmRate: 15,
+    handlingCharge: 25,
+    waitingChargePerMin: 3,
+    taxRate: 0.05,
+    avgSpeedKmH: 25,
+    baseEtaMins: 20,
+    maxDistanceKm: 75,
+    supportedCities: [],
+    isActive: true,
+    sortOrder: 2,
+  },
+  {
+    type: VEHICLE_TYPES.MINI_PICKUP,
+    name: 'Mini Pickup / Loading Vehicle',
+    tagline: 'Refrigerators, washers & home furniture',
+    description: 'Suitable for furniture, refrigerators, washing machines, and larger household goods.',
+    imageUrl: '/images/vehicles/mini-pickup.svg',
+    maxWeightKg: 600,
+    maxDimensionsCm: { length: 220, width: 145, height: 150 },
+    eligibleCategories: ['Furniture', 'Home Appliances', 'Electronics', 'Computers & Laptops', 'Sports Equipment'],
+    restrictedCategories: ['Properties'],
+    baseFare: 150,
+    perKmRate: 25,
+    handlingCharge: 60,
+    waitingChargePerMin: 5,
+    taxRate: 0.05,
+    avgSpeedKmH: 22,
+    baseEtaMins: 30,
+    maxDistanceKm: 120,
+    supportedCities: [],
+    isActive: true,
+    sortOrder: 3,
+  },
+  {
+    type: VEHICLE_TYPES.LARGE_TRANSPORT,
+    name: 'Large Transport Vehicle',
+    tagline: 'Heavy furniture & bulk freight transport',
+    description: 'Built for heavy furniture sets, bulk appliances & large equipment in supported metro zones.',
+    imageUrl: '/images/vehicles/large-transport.svg',
+    maxWeightKg: 1800,
+    maxDimensionsCm: { length: 340, width: 190, height: 195 },
+    eligibleCategories: ['Furniture', 'Home Appliances', 'Vehicles', 'Sports Equipment'],
+    restrictedCategories: [],
+    baseFare: 300,
+    perKmRate: 40,
+    handlingCharge: 120,
+    waitingChargePerMin: 8,
+    taxRate: 0.05,
+    avgSpeedKmH: 20,
+    baseEtaMins: 40,
+    maxDistanceKm: 150,
+    supportedCities: ['Indore', 'Bhopal', 'Mumbai', 'Delhi', 'New Delhi', 'Bengaluru', 'Pune', 'Hyderabad', 'Jaipur', 'Ahmedabad'],
+    isActive: true,
+    sortOrder: 4,
+  },
+];
 
 export const DEFAULT_CMS_PAGES = [
   {
@@ -316,17 +425,21 @@ export async function ensureDefaultCatalog(force = false) {
   if (seededOnce && !force) return;
 
   if (!force) {
-    const [catCount, planCount, cfgCount, cmsCount] = await Promise.all([
+    const [catCount, planCount, cfgCount, cmsCount, vehicleCount, dpCount] = await Promise.all([
       Category.estimatedDocumentCount(),
       PromotionPlan.estimatedDocumentCount(),
       PlatformConfig.estimatedDocumentCount(),
       CmsContent.estimatedDocumentCount(),
+      Vehicle.estimatedDocumentCount(),
+      DeliveryPricing.estimatedDocumentCount(),
     ]);
     if (
       catCount >= DEFAULT_CATEGORIES.length &&
       planCount >= DEFAULT_PROMOTION_PLANS.length &&
       cfgCount >= 1 &&
-      cmsCount >= DEFAULT_CMS_PAGES.length
+      cmsCount >= DEFAULT_CMS_PAGES.length &&
+      vehicleCount >= DEFAULT_DELIVERY_VEHICLES.length &&
+      dpCount >= 1
     ) {
       await ensureBootstrapSuperAdmin();
       seededOnce = true;
@@ -340,6 +453,14 @@ export async function ensureDefaultCatalog(force = false) {
     ),
     ...DEFAULT_PROMOTION_PLANS.map((plan) =>
       PromotionPlan.updateOne({ key: plan.key }, { $setOnInsert: plan }, { upsert: true })
+    ),
+    ...DEFAULT_DELIVERY_VEHICLES.map((vehicle) =>
+      Vehicle.updateOne({ type: vehicle.type }, { $setOnInsert: vehicle }, { upsert: true })
+    ),
+    DeliveryPricing.updateOne(
+      { key: 'GLOBAL' },
+      { $setOnInsert: { key: 'GLOBAL' } },
+      { upsert: true }
     ),
     PlatformConfig.updateOne(
       { key: 'GLOBAL' },

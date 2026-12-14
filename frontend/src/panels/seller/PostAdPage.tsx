@@ -79,6 +79,13 @@ export function PostAdPage() {
   const [originalPrice, setOriginalPrice] = useState('');
   const [priceType, setPriceType] = useState<'Fixed' | 'Negotiable'>('Negotiable');
   const [checkoutEnabled, setCheckoutEnabled] = useState(true);
+  const [shippingWeightKg, setShippingWeightKg] = useState('');
+  const [dimLengthCm, setDimLengthCm] = useState('');
+  const [dimWidthCm, setDimWidthCm] = useState('');
+  const [dimHeightCm, setDimHeightCm] = useState('');
+  const [supportedDeliveryMethods, setSupportedDeliveryMethods] = useState<
+    Array<'SWAYYSL_DELIVERY' | 'SELLER_DELIVERY' | 'SELF_PICKUP' | 'MUTUAL_ARRANGEMENT'>
+  >(['SWAYYSL_DELIVERY', 'SELLER_DELIVERY', 'SELF_PICKUP', 'MUTUAL_ARRANGEMENT']);
   const [sku, setSku] = useState('');
   const [inventoryQuantity, setInventoryQuantity] = useState('1');
   const [lowInventoryThreshold, setLowInventoryThreshold] = useState('1');
@@ -149,6 +156,18 @@ export function PostAdPage() {
           setOriginalPrice(l.originalPrice ? String(l.originalPrice) : '');
           setPriceType(l.priceType || (l.negotiable ? 'Negotiable' : 'Fixed'));
           setCheckoutEnabled(l.checkoutEnabled ?? true);
+          const extra = l as typeof l & {
+            shippingWeightKg?: number | null;
+            dimensions?: { lengthCm?: number | null; widthCm?: number | null; heightCm?: number | null };
+            supportedDeliveryMethods?: Array<'SWAYYSL_DELIVERY' | 'SELLER_DELIVERY' | 'SELF_PICKUP' | 'MUTUAL_ARRANGEMENT'>;
+          };
+          setShippingWeightKg(extra.shippingWeightKg ? String(extra.shippingWeightKg) : '');
+          setDimLengthCm(extra.dimensions?.lengthCm ? String(extra.dimensions.lengthCm) : '');
+          setDimWidthCm(extra.dimensions?.widthCm ? String(extra.dimensions.widthCm) : '');
+          setDimHeightCm(extra.dimensions?.heightCm ? String(extra.dimensions.heightCm) : '');
+          if (Array.isArray(extra.supportedDeliveryMethods) && extra.supportedDeliveryMethods.length > 0) {
+            setSupportedDeliveryMethods(extra.supportedDeliveryMethods);
+          }
           setSku(l.sku || '');
           setInventoryQuantity(String(l.inventoryQuantity ?? 1));
           setLowInventoryThreshold(String(l.lowInventoryThreshold ?? 1));
@@ -485,6 +504,18 @@ export function PostAdPage() {
       negotiable: priceType === 'Negotiable',
       priceType,
       checkoutEnabled,
+      ...(shippingWeightKg ? { shippingWeightKg: Number(shippingWeightKg) } : {}),
+      ...(dimLengthCm || dimWidthCm || dimHeightCm
+        ? {
+            dimensions: {
+              lengthCm: dimLengthCm ? Number(dimLengthCm) : undefined,
+              widthCm: dimWidthCm ? Number(dimWidthCm) : undefined,
+              heightCm: dimHeightCm ? Number(dimHeightCm) : undefined,
+            },
+          }
+        : {}),
+      supportedDeliveryMethods:
+        supportedDeliveryMethods.length > 0 ? supportedDeliveryMethods : ['SWAYYSL_DELIVERY'],
       sku: sku.trim(),
       inventoryQuantity: Math.max(0, Number(inventoryQuantity) || 1),
       lowInventoryThreshold: Math.max(0, Number(lowInventoryThreshold) || 1),
@@ -1011,6 +1042,97 @@ export function PostAdPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="sm:col-span-2 rounded-2xl border border-orange-200 bg-orange-50/40 p-4 space-y-3">
+                <p className="text-sm font-bold text-gray-900">
+                  Delivery &amp; Logistics Eligibility (Vehicle Selection)
+                </p>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700">Weight (kg)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value={shippingWeightKg}
+                      onChange={(e) => setShippingWeightKg(e.target.value)}
+                      placeholder="Auto by category"
+                      className="seller-input mt-1 w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700">Length (cm)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={dimLengthCm}
+                      onChange={(e) => setDimLengthCm(e.target.value)}
+                      placeholder="e.g. 45"
+                      className="seller-input mt-1 w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700">Width (cm)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={dimWidthCm}
+                      onChange={(e) => setDimWidthCm(e.target.value)}
+                      placeholder="e.g. 30"
+                      className="seller-input mt-1 w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700">Height (cm)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={dimHeightCm}
+                      onChange={(e) => setDimHeightCm(e.target.value)}
+                      placeholder="e.g. 25"
+                      className="seller-input mt-1 w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {(
+                    [
+                      ['SWAYYSL_DELIVERY', 'SWAYYSL Delivery'],
+                      ['SELLER_DELIVERY', 'Seller Delivery'],
+                      ['SELF_PICKUP', 'Self Pickup'],
+                      ['MUTUAL_ARRANGEMENT', 'Mutual Arrangement'],
+                    ] as const
+                  ).map(([key, label]) => {
+                    const checked = supportedDeliveryMethods.includes(key);
+                    return (
+                      <label
+                        key={key}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                          checked
+                            ? 'border-orange-500 bg-orange-100 text-orange-800'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSupportedDeliveryMethods((prev) =>
+                              prev.includes(key)
+                                ? prev.length > 1
+                                  ? prev.filter((item) => item !== key)
+                                  : prev
+                                : [...prev, key]
+                            )
+                          }
+                          className="accent-orange-600"
+                        />
+                        {label}
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
 
               <div>

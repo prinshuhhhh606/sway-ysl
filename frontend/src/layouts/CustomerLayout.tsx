@@ -26,12 +26,13 @@ import {
   ShoppingBag,
   Star,
   Store,
+  Truck,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import { authApi } from '../api/auth.api';
 import { useAuth } from '../context/AuthContext';
-import { isApprovedSellerUser } from '../types/auth.types';
+import { isApprovedRiderUser, isApprovedSellerUser } from '../types/auth.types';
 import { SellerSocketProvider, useSellerSocket } from '../context/SellerSocketContext';
 import { SwayyslLogo } from '../components/common/SwayyslLogo';
 import { ThemeToggleButton } from '../components/common/ThemeToggle';
@@ -139,6 +140,7 @@ function CustomerShell() {
       heading: 'Transactions',
       items: [
         { to: '/buyer/orders', label: 'My Orders', icon: ShoppingBag },
+        { to: '/buyer/delivery', label: 'Deliveries & Tracking', icon: Truck },
         { to: '/buyer/invoices', label: 'Invoices', icon: FileText },
       ],
     },
@@ -164,6 +166,16 @@ function CustomerShell() {
         isApprovedSellerUser(user)
           ? { to: '/seller', label: 'Seller Dashboard', icon: Store }
           : { to: '/buyer/become-seller', label: 'Become a Seller', icon: Store },
+        isApprovedRiderUser(user)
+          ? { to: '/rider', label: 'Delivery Partner Panel', icon: Truck }
+          : {
+              to: '/rider/register',
+              label:
+                user?.riderStatus === 'PENDING'
+                  ? 'Rider Approval Pending'
+                  : 'Become Delivery Partner',
+              icon: Truck,
+            },
       ],
     },
   ];

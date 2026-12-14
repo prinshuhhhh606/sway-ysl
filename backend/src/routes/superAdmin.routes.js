@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import * as superAdminController from '../controllers/superAdmin.controller.js';
 import * as superAdminService from '../services/superAdmin.service.js';
+import * as deliveryPricingService from '../services/deliveryPricing.service.js';
+import { DeliveryPricing } from '../models/DeliveryPricing.js';
+import { Vehicle } from '../models/Vehicle.js';
+import { recordAuditLog } from '../services/audit.service.js';
 import { authenticate } from '../middleware/auth.middleware.js';
 import { authorizeRoles } from '../middleware/role.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
@@ -105,6 +109,89 @@ router.put(
   asyncHandler(async (req, res) => {
     const config = await superAdminService.updateSuperAdminPlatformSettings(req.user, req.body);
     res.status(200).json(new ApiResponse(200, { config }, 'Platform settings updated'));
+  })
+);
+
+// @desc    Fetch global Super Admin delivery pricing & vehicle configuration rules
+// @route   GET /api/super-admin/delivery-pricing
+// @access  Private (Super Admin)
+// Ye route super-admin ko global delivery fares, commission aur serviceable zone rules load karta hai.
+router.get(
+  '/delivery-pricing',
+  asyncHandler(async (_req, res) => {
+    const data = await deliveryPricingService.getDeliveryConfiguration({
+      includeInactiveVehicles: true,
+    });
+    res.status(200).json(new ApiResponse(200, data, 'Super Admin delivery pricing fetched'));
+  })
+);
+
+// @desc    Update global platform-wide delivery pricing, commissions, service zones & vehicle fares
+// @route   PUT /api/super-admin/delivery-pricing
+// @access  Private (Super Admin)
+// Ye route super-admin ko global delivery policies, taxes, vehicle tariffs aur service zones update karne deta hai.
+router.put(
+  '/delivery-pricing',
+  asyncHandler(async (req, res) => {
+    const allowed = [
+      'serviceableCities',
+      'serviceablePincodes',
+      'maxDistanceKm',
+      'riderSearchRadiusKm',
+      'riderAssignmentTimeoutSeconds',
+      'waitingChargePerMinute',
+      'taxRate',
+      'platformDeliveryFeeRate',
+      'otpExpiryMinutes',
+      'otpMaxAttempts',
+      'allowCodDelivery',
+      'enforceServiceableZones',
+    ];
+    const updates = {};
+    for (const k of allowed) {
+      if (req.body?.[k] !== undefined) updates[k] = req.body[k];
+    }
+
+    const pricingConfig = await DeliveryPricing.findOneAndUpdate(
+      { key: 'GLOBAL' },
+      { $set: { ...updates, updatedBy: req.user._id } },
+      { upsert: true, returnDocument: 'after' }
+    );
+
+    if (Array.isArray(req.body?.vehicles)) {
+      for (const item of req.body.vehicles) {
+        if (!item?.type) continue;
+        const vUpdates = {};
+        for (const f of [
+          'baseFare',
+          'perKmRate',
+          'handlingCharge',
+          'minFare',
+          'maxWeightKg',
+          'taxRate',
+          'isActive',
+          'supportedCities',
+        ]) {
+          if (item[f] !== undefined) vUpdates[f] = item[f];
+        }
+        if (item.maxDimensionsCm) vUpdates.maxDimensionsCm = item.maxDimensionsCm;
+        await Vehicle.findOneAndUpdate({ type: item.type }, { $set: vUpdates });
+      }
+    }
+
+    await recordAuditLog({
+      actorId: req.user._id,
+      actorRole: req.user.role,
+      action: 'SUPER_ADMIN_UPDATE_DELIVERY_PRICING',
+      entityType: 'DeliveryPricing',
+      entityId: pricingConfig._id,
+      metadata: { updatedPricingKeys: Object.keys(updates) },
+    });
+
+    const latest = await deliveryPricingService.getDeliveryConfiguration({
+      includeInactiveVehicles: true,
+    });
+    res.status(200).json(new ApiResponse(200, latest, 'Global delivery pricing updated'));
   })
 );
 

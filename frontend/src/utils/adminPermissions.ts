@@ -10,6 +10,7 @@ import {
   Scale,
   Settings,
   Store,
+  Truck,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -71,6 +72,13 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     shortLabel: 'Finance',
     icon: Wallet,
     requiredPerms: ['MANAGE_ORDERS_REFUNDS', 'MANAGE_FINANCE', 'VIEW_ANALYTICS', 'READ_ONLY'],
+  },
+  {
+    section: 'deliveries',
+    label: 'Delivery & Riders',
+    shortLabel: 'Deliveries',
+    icon: Truck,
+    requiredPerms: ['MANAGE_DELIVERIES', 'MANAGE_ORDERS_REFUNDS', 'VERIFY_SELLERS', 'MANAGE_USERS', 'READ_ONLY'],
   },
   {
     section: 'disputes',

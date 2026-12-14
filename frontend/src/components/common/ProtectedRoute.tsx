@@ -4,6 +4,7 @@ import { PageRouteSkeleton } from './SkeletonLoader';
 import {
   hasAnyUserRole,
   hasUserRole,
+  isApprovedRiderUser,
   isApprovedSellerUser,
   type UserRole,
 } from '../../types/auth.types';
@@ -11,11 +12,13 @@ import {
 interface ProtectedRouteProps {
   allowedRoles?: UserRole[];
   requireApprovedSeller?: boolean;
+  requireApprovedRider?: boolean;
 }
 
 export function ProtectedRoute({
   allowedRoles,
   requireApprovedSeller = false,
+  requireApprovedRider = false,
 }: ProtectedRouteProps) {
   const { user, isLoading, isAuthenticated } = useAuth();
   const location = useLocation();
@@ -31,9 +34,11 @@ export function ProtectedRoute({
       ? '/super-admin/login'
       : location.pathname.startsWith('/admin')
         ? '/admin/login'
-        : location.pathname.startsWith('/seller')
-          ? '/seller/login'
-          : '/login';
+        : location.pathname.startsWith('/rider')
+          ? '/rider/login'
+          : location.pathname.startsWith('/seller')
+            ? '/seller/login'
+            : '/login';
     return <Navigate to={loginPath} state={{ from: location }} replace />;
   }
 
@@ -57,6 +62,26 @@ export function ProtectedRoute({
     );
   }
 
+  if (requireApprovedRider && !isApprovedRiderUser(user)) {
+    return (
+      <Navigate
+        to="/rider/register"
+        state={{
+          from: location,
+          notice:
+            user.riderStatus === 'PENDING'
+              ? 'Admin approval pending: Delivery panel opens only after Admin approves your vehicle & KYC application.'
+              : user.riderStatus === 'REJECTED'
+                ? 'Access denied: Your delivery partner application was rejected. Review the reason or resubmit below.'
+                : user.riderStatus === 'SUSPENDED'
+                  ? 'Access denied: Your delivery partner account is temporarily suspended by Admin.'
+                  : 'Register as a Delivery Partner and wait for Admin approval to unlock the Delivery Panel.',
+        }}
+        replace
+      />
+    );
+  }
+
   if (allowedRoles && !hasAnyUserRole(user, allowedRoles)) {
     const isAdminOnlyRoute =
       location.pathname.startsWith('/super-admin') ||
@@ -73,6 +98,19 @@ export function ProtectedRoute({
           state={{
             from: location,
             notice: `Please sign in with an authorized account to open ${targetLabel}.`,
+          }}
+          replace
+        />
+      );
+    }
+
+    if (location.pathname.startsWith('/rider') && !isApprovedRiderUser(user)) {
+      return (
+        <Navigate
+          to="/rider/register"
+          state={{
+            from: location,
+            notice: 'Apply as a Delivery Partner and wait for Admin approval to access the Delivery Panel.',
           }}
           replace
         />

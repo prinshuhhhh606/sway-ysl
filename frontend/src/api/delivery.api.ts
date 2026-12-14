@@ -1,0 +1,317 @@
+import { apiClient } from './axiosInstance';
+import type { ApiEnvelope } from '../types/auth.types';
+import type {
+  DeliveryBookingItem,
+  DeliveryBoyItem,
+  DeliveryPricingConfig,
+  DeliveryQuotationResponse,
+  DeliveryVehicleConfig,
+  DeliveryVehicleType,
+  OrderItem,
+} from '../types/seller.types';
+
+export interface AddressLocationPayload {
+  contactName?: string;
+  fullName?: string;
+  phone?: string;
+  addressLine?: string;
+  area?: string;
+  city: string;
+  state?: string;
+  pincode?: string;
+  lat?: number | null;
+  lng?: number | null;
+}
+
+export const deliveryApi = {
+  // Public / Buyer Quotation & Booking
+  getVehiclesAndConfig: () =>
+    apiClient.get<
+      ApiEnvelope<{ vehicles: DeliveryVehicleConfig[]; pricingConfig: DeliveryPricingConfig }>
+    >('/delivery/vehicles'),
+
+  quoteDelivery: (payload: {
+    orderId?: string;
+    listingId?: string;
+    pickup?: Partial<AddressLocationPayload>;
+    dropoff?: Partial<AddressLocationPayload>;
+    waitingMinutes?: number;
+  }) => apiClient.post<ApiEnvelope<DeliveryQuotationResponse>>('/delivery/quote', payload),
+
+  bookDelivery: (payload: {
+    orderId: string;
+    vehicleType: DeliveryVehicleType;
+    pickup?: Partial<AddressLocationPayload>;
+    dropoff: AddressLocationPayload & { addressLine: string };
+    waitingMinutes?: number;
+    paymentMethod?: 'RAZORPAY' | 'COD_DELIVERY';
+    instructions?: string;
+    idempotencyKey?: string;
+  }) =>
+    apiClient.post<
+      ApiEnvelope<{
+        delivery: DeliveryBookingItem;
+        order?: OrderItem;
+        idempotent?: boolean;
+      }>
+    >('/delivery/book', payload),
+
+  initiatePayment: (deliveryId: string) =>
+    apiClient.post<
+      ApiEnvelope<{
+        alreadyPaid?: boolean;
+        razorpayConfigured: boolean;
+        mode: string;
+        message?: string;
+        razorpayKeyId?: string;
+        razorpayOrderId?: string;
+        amount: number;
+        currency: string;
+        deliveryId: string;
+        bookingNumber: string;
+        delivery?: DeliveryBookingItem;
+      }>
+    >(`/delivery/${deliveryId}/payment/initiate`),
+
+  verifyPayment: (
+    deliveryId: string,
+    payload: {
+      razorpayOrderId: string;
+      razorpayPaymentId: string;
+      razorpaySignature: string;
+    }
+  ) =>
+    apiClient.post<
+      ApiEnvelope<{ verified?: boolean; alreadyVerified?: boolean; delivery: DeliveryBookingItem }>
+    >(`/delivery/${deliveryId}/payment/verify`, payload),
+
+  failPayment: (deliveryId: string, reason?: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/payment/fail`,
+      { reason }
+    ),
+
+  cancelBooking: (deliveryId: string, reason?: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/cancel`,
+      { reason }
+    ),
+
+  getMyBookings: () =>
+    apiClient.get<ApiEnvelope<{ deliveries: DeliveryBookingItem[] }>>('/delivery/my-bookings'),
+
+  getDeliveryById: (deliveryId: string) =>
+    apiClient.get<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(`/delivery/${deliveryId}`),
+
+  // Seller Delivery Queue
+  getSellerDeliveries: () =>
+    apiClient.get<ApiEnvelope<{ deliveries: DeliveryBookingItem[] }>>('/delivery/seller/orders'),
+
+  // Rider / Delivery Boy Panel
+  applyRiderPublic: (formOrPayload: FormData | Record<string, unknown>) =>
+    formOrPayload instanceof FormData
+      ? apiClient.post<
+          ApiEnvelope<{
+            application: DeliveryBoyItem;
+          }>
+        >('/delivery/rider/apply', formOrPayload, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        })
+      : apiClient.post<ApiEnvelope<{ application: DeliveryBoyItem }>>(
+          '/delivery/rider/apply',
+          formOrPayload
+        ),
+
+  checkRiderApplicationStatus: (email: string) =>
+    apiClient.post<
+      ApiEnvelope<{
+        status: 'NONE' | 'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
+        rejectionReason?: string;
+        vehicleType?: string;
+        registrationNumber?: string;
+        city?: string;
+      }>
+    >('/delivery/rider/application-status', { email }),
+
+  registerRider: (formOrPayload: FormData | Record<string, unknown>) =>
+    formOrPayload instanceof FormData
+      ? apiClient.post<ApiEnvelope<{ rider: DeliveryBoyItem }>>(
+          '/delivery/rider/register',
+          formOrPayload,
+          { headers: { 'Content-Type': 'multipart/form-data' } }
+        )
+      : apiClient.post<ApiEnvelope<{ rider: DeliveryBoyItem }>>(
+          '/delivery/rider/register',
+          formOrPayload
+        ),
+
+  getRiderProfile: () =>
+    apiClient.get<
+      ApiEnvelope<{
+        rider: DeliveryBoyItem | null;
+        pendingRequests: DeliveryBookingItem[];
+        activeDeliveries: DeliveryBookingItem[];
+        history: DeliveryBookingItem[];
+      }>
+    >('/delivery/rider/profile'),
+
+  getRiderRequests: () =>
+    apiClient.get<
+      ApiEnvelope<{
+        rider: DeliveryBoyItem | null;
+        requests: DeliveryBookingItem[];
+        activeDeliveries: DeliveryBookingItem[];
+        history: DeliveryBookingItem[];
+      }>
+    >('/delivery/rider/requests'),
+
+  toggleRiderAvailability: (payload: {
+    isOnline?: boolean;
+    lat?: number;
+    lng?: number;
+    serviceZones?: string[];
+  }) =>
+    apiClient.patch<ApiEnvelope<{ rider: DeliveryBoyItem }>>(
+      '/delivery/rider/availability',
+      payload
+    ),
+
+  acceptRequest: (deliveryId: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/accept`
+    ),
+
+  rejectRequest: (deliveryId: string, reason?: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/reject`,
+      { reason }
+    ),
+
+  markReachedPickup: (deliveryId: string, payload?: { lat?: number; lng?: number; note?: string }) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/reached-pickup`,
+      payload || {}
+    ),
+
+  confirmPickupOtp: (deliveryId: string, payload: { otp: string; lat?: number; lng?: number }) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/pickup`,
+      payload
+    ),
+
+  markInTransit: (
+    deliveryId: string,
+    payload?: { status?: 'IN_TRANSIT' | 'REACHED_DESTINATION'; lat?: number; lng?: number; note?: string }
+  ) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/transit`,
+      payload || {}
+    ),
+
+  updateLiveLocation: (
+    deliveryId: string,
+    payload: { lat: number; lng: number; heading?: number; speedKmH?: number }
+  ) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/location`,
+      payload
+    ),
+
+  verifyDeliveryOtp: (
+    deliveryId: string,
+    payload: { otp: string; proofNote?: string; lat?: number; lng?: number }
+  ) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/verify-otp`,
+      payload
+    ),
+
+  markFailed: (deliveryId: string, reason: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/fail`,
+      { reason }
+    ),
+
+  // Admin & Super Admin Delivery Console
+  getAdminDeliveries: (params?: { status?: string; vehicleType?: string; city?: string; page?: number }) =>
+    apiClient.get<
+      ApiEnvelope<{
+        deliveries: DeliveryBookingItem[];
+        summary: {
+          total: number;
+          pendingAssignmentCount: number;
+          inTransitCount: number;
+          deliveredCount: number;
+          failedCount: number;
+        };
+      }>
+    >('/admin/deliveries', { params }),
+
+  getAdminDeliveryAnalytics: () =>
+    apiClient.get<
+      ApiEnvelope<{
+        totalBookings: number;
+        delivered: number;
+        pendingAssignment: number;
+        failed: number;
+        cancelled: number;
+        deliveryRevenue: number;
+        riderPayouts: number;
+        totalRiders: number;
+        approvedRiders: number;
+        onlineRiders: number;
+        pendingRiders: number;
+      }>
+    >('/admin/deliveries/analytics'),
+
+  manualAssignRider: (deliveryId: string, riderId: string, reason?: string) =>
+    apiClient.patch<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/admin/deliveries/${deliveryId}/assign`,
+      { riderId, reason }
+    ),
+
+  getAdminRiders: (params?: { verificationStatus?: string; vehicleType?: string; city?: string }) =>
+    apiClient.get<ApiEnvelope<{ riders: DeliveryBoyItem[] }>>('/admin/riders', { params }),
+
+  verifyRiderByAdmin: (
+    riderId: string,
+    decision: 'APPROVED' | 'REJECTED' | 'SUSPENDED',
+    reason?: string
+  ) =>
+    apiClient.patch<ApiEnvelope<{ rider: DeliveryBoyItem }>>(`/admin/riders/${riderId}/verify`, {
+      decision,
+      reason,
+    }),
+
+  getAdminDeliveryConfig: () =>
+    apiClient.get<
+      ApiEnvelope<{ vehicles: DeliveryVehicleConfig[]; pricingConfig: DeliveryPricingConfig }>
+    >('/admin/delivery-config'),
+
+  updateVehicleConfigByAdmin: (
+    vehicleType: DeliveryVehicleType,
+    payload: Partial<DeliveryVehicleConfig>
+  ) =>
+    apiClient.put<ApiEnvelope<{ vehicle: DeliveryVehicleConfig }>>(
+      `/admin/delivery-config/vehicles/${vehicleType}`,
+      payload
+    ),
+
+  updatePricingConfigByAdmin: (payload: Partial<DeliveryPricingConfig>) =>
+    apiClient.put<ApiEnvelope<{ pricingConfig: DeliveryPricingConfig }>>(
+      '/admin/delivery-config/pricing',
+      payload
+    ),
+
+  getSuperAdminDeliveryPricing: () =>
+    apiClient.get<
+      ApiEnvelope<{ vehicles: DeliveryVehicleConfig[]; pricingConfig: DeliveryPricingConfig }>
+    >('/super-admin/delivery-pricing'),
+
+  updateSuperAdminDeliveryPricing: (
+    payload: Partial<DeliveryPricingConfig> & { vehicles?: Partial<DeliveryVehicleConfig>[] }
+  ) =>
+    apiClient.put<
+      ApiEnvelope<{ vehicles: DeliveryVehicleConfig[]; pricingConfig: DeliveryPricingConfig }>
+    >('/super-admin/delivery-pricing', payload),
+};

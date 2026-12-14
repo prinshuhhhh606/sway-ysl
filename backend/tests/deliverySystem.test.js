@@ -1,0 +1,945 @@
+import { after, before, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import request from 'supertest';
+import mongoose from 'mongoose';
+
+process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = 'test_jwt_secret_key_for_delivery_system_suite';
+process.env.JWT_REFRESH_SECRET = 'test_refresh_secret_key_for_delivery_system_suite';
+process.env.RAZORPAY_VERIFY_FETCH = 'false';
+
+const { default: app } = await import('../src/app.js');
+const { env } = await import('../src/config/env.js');
+const { User, USER_ROLES, SELLER_STATUSES } = await import('../src/models/User.js');
+const { Seller, SELLER_APPROVAL_STATUSES } = await import('../src/models/Seller.js');
+const { AdminRole } = await import('../src/models/AdminRole.js');
+const { Listing, LISTING_STATUSES } = await import('../src/models/Listing.js');
+const { Offer } = await import('../src/models/Offer.js');
+const { Order, ORDER_STATUSES } = await import('../src/models/Order.js');
+const { Delivery, DELIVERY_STATUSES, DELIVERY_PAYMENT_STATUSES } = await import('../src/models/Delivery.js');
+const { DeliveryBoy, RIDER_VERIFICATION_STATUSES } = await import('../src/models/DeliveryBoy.js');
+const { DeliveryPricing } = await import('../src/models/DeliveryPricing.js');
+const { Vehicle, VEHICLE_TYPES } = await import('../src/models/Vehicle.js');
+const { Transaction } = await import('../src/models/Transaction.js');
+const { ScheduledJob } = await import('../src/models/ScheduledJob.js');
+const { Notification } = await import('../src/models/Notification.js');
+const { resetSeedCache } = await import('../src/config/seedDefaults.js');
+
+const SYSTEM_MONGOD = 'C:\\Program Files\\MongoDB\\Server\\8.0\\bin\\mongod.exe';
+const TEST_PORT = 27112;
+let mongodProcess = null;
+let tempDbPath = null;
+
+function startLocalMongod(dbPath, port) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(SYSTEM_MONGOD, [
+      '--dbpath',
+      dbPath,
+      '--port',
+      String(port),
+      '--bind_ip',
+      '127.0.0.1',
+      '--quiet',
+    ]);
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for local mongod')), 15000);
+    proc.stdout.on('data', (chunk) => {
+      if (chunk.toString().includes('Waiting for connections')) {
+        clearTimeout(timer);
+        resolve(proc);
+      }
+    });
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+before(async () => {
+  let uri = process.env.TEST_MONGO_URI;
+  if (!uri && fs.existsSync(SYSTEM_MONGOD)) {
+    tempDbPath = fs.mkdtempSync(path.join(os.tmpdir(), 'swayysl-delivery-test-'));
+    mongodProcess = await startLocalMongod(tempDbPath, TEST_PORT);
+    uri = `mongodb://127.0.0.1:${TEST_PORT}/swayysl_delivery_test`;
+  } else if (!uri) {
+    const { MongoMemoryServer } = await import('mongodb-memory-server');
+    const mem = await MongoMemoryServer.create();
+    mongodProcess = { kill: () => mem.stop() };
+    uri = mem.getUri();
+  }
+  await mongoose.connect(uri);
+});
+
+after(async () => {
+  await mongoose.disconnect();
+  if (mongodProcess) {
+    if (typeof mongodProcess.once === 'function') {
+      await new Promise((resolve) => {
+        mongodProcess.once('exit', resolve);
+        mongodProcess.kill('SIGTERM');
+        setTimeout(resolve, 3000);
+      });
+    } else {
+      await mongodProcess.kill();
+    }
+  }
+  if (tempDbPath && fs.existsSync(tempDbPath)) {
+    try {
+      fs.rmSync(tempDbPath, { recursive: true, force: true });
+    } catch {
+      // Ignore Windows cleanup lock
+    }
+  }
+});
+
+beforeEach(async () => {
+  await mongoose.connection.dropDatabase();
+  resetSeedCache();
+});
+
+async function registerAndLoginUser({ name, email, phone }) {
+  const res = await request(app).post('/api/auth/register').send({
+    name,
+    email,
+    phone,
+    password: 'Password123',
+    location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+  });
+  assert.equal(res.status, 201);
+  return {
+    token: res.body.data.accessToken,
+    user: res.body.data.user,
+  };
+}
+
+async function createApprovedSellerAndHeavyListing() {
+  const sellerAuth = await registerAndLoginUser({
+    name: 'Apex Appliance Seller',
+    email: 'seller.delivery@swayysl.in',
+    phone: '+919800001111',
+  });
+  await User.updateOne(
+    { _id: sellerAuth.user.id },
+    {
+      $addToSet: { roles: USER_ROLES.SELLER },
+      $set: { activeRole: USER_ROLES.SELLER, sellerStatus: SELLER_STATUSES.APPROVED },
+    }
+  );
+  await Seller.create({
+    userId: sellerAuth.user.id,
+    displayName: 'Apex Appliance Seller',
+    businessName: 'Apex Electronics',
+    city: 'Indore',
+    state: 'Madhya Pradesh',
+    pincode: '452001',
+    approvalStatus: SELLER_APPROVAL_STATUSES.APPROVED,
+    isActive: true,
+    verifiedBadge: true,
+  });
+
+  const relogin = await request(app)
+    .post('/api/auth/login')
+    .send({ email: 'seller.delivery@swayysl.in', password: 'Password123' });
+  const sellerToken = relogin.body.data.accessToken;
+
+  const listing = await Listing.create({
+    sellerId: sellerAuth.user.id,
+    title: 'Whirlpool 340L Double Door Refrigerator',
+    category: 'Home Appliances',
+    description: 'Mint condition 340L frost-free refrigerator with stabilizer included.',
+    condition: 'Like New',
+    price: 22000,
+    negotiable: true,
+    priceType: 'Negotiable',
+    checkoutEnabled: true,
+    shippingWeightKg: 65,
+    dimensions: { lengthCm: 75, widthCm: 72, heightCm: 165 },
+    supportedDeliveryMethods: ['SWAYYSL_DELIVERY', 'SELF_PICKUP'],
+    inventoryQuantity: 1,
+    location: {
+      state: 'Madhya Pradesh',
+      city: 'Indore',
+      area: 'Vijay Nagar',
+      pincode: '452010',
+      lat: 22.7533,
+      lng: 75.8937,
+    },
+    status: LISTING_STATUSES.ACTIVE,
+  });
+
+  return { sellerToken, sellerUser: sellerAuth.user, listing };
+}
+
+async function setupAdminAndSuperAdmin() {
+  const superAdmin = await User.create({
+    name: 'Super Governor',
+    email: 'super.delivery@swayysl.in',
+    password: 'Password123',
+    role: USER_ROLES.SUPER_ADMIN,
+    roles: [USER_ROLES.SUPER_ADMIN],
+    activeRole: USER_ROLES.SUPER_ADMIN,
+  });
+  const superLogin = await request(app)
+    .post('/api/auth/login')
+    .send({ email: 'super.delivery@swayysl.in', password: 'Password123' });
+
+  const adminUser = await User.create({
+    name: 'Ops Delivery Admin',
+    email: 'admin.delivery@swayysl.in',
+    password: 'Password123',
+    role: USER_ROLES.ADMIN,
+    roles: [USER_ROLES.ADMIN],
+    activeRole: USER_ROLES.ADMIN,
+  });
+  await AdminRole.create({
+    userId: adminUser._id,
+    assignedBy: superAdmin._id,
+    roleTitle: 'Delivery Operations Lead',
+    permissions: ['MANAGE_DELIVERIES', 'MANAGE_ORDERS_REFUNDS', 'VERIFY_SELLERS'],
+  });
+  const adminLogin = await request(app)
+    .post('/api/auth/login')
+    .send({ email: 'admin.delivery@swayysl.in', password: 'Password123' });
+
+  return {
+    superAdmin,
+    superToken: superLogin.body.data.accessToken,
+    adminUser,
+    adminToken: adminLogin.body.data.accessToken,
+  };
+}
+
+describe('SWAYYSL Complete Customer-Controlled Delivery Booking & Assignment System', () => {
+  it('enforces offer-to-order price lock, vehicle weight eligibility, zone checks, Razorpay verification, nearest rider dispatch, reject failover & OTP completion', async () => {
+    const { sellerToken, listing } = await createApprovedSellerAndHeavyListing();
+    const { adminToken, superToken } = await setupAdminAndSuperAdmin();
+
+    const buyerAuth = await registerAndLoginUser({
+      name: 'Rohan Buyer',
+      email: 'rohan.buyer@swayysl.in',
+      phone: '+919800002222',
+    });
+
+    // Public catalog of 4 delivery vehicles is accessible without login
+    const publicVehRes = await request(app).get('/api/delivery/vehicles');
+    assert.equal(publicVehRes.status, 200);
+    assert.equal(publicVehRes.body.data.vehicles.length, 4);
+    const strangerAuth = await registerAndLoginUser({
+      name: 'Stranger User',
+      email: 'stranger.user@swayysl.in',
+      phone: '+919800003333',
+    });
+
+    // 1. Negotiate and accept offer (Rs 19,500)
+    const offerRes = await request(app)
+      .post('/api/offers')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ listingId: listing._id.toString(), offeredPrice: 19500, note: 'Can pick up this week' });
+    assert.equal(offerRes.status, 201);
+    const offerId = offerRes.body.data.offer._id;
+
+    const acceptRes = await request(app)
+      .patch(`/api/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({});
+    assert.equal(acceptRes.status, 200);
+    assert.equal(acceptRes.body.data.offer.status, 'ACCEPTED');
+
+    // Stranger cannot create order from another buyer's offer
+    const hijackRes = await request(app)
+      .post(`/api/orders/from-offer/${offerId}`)
+      .set('Authorization', `Bearer ${strangerAuth.token}`)
+      .send({});
+    assert.equal(hijackRes.status, 403);
+
+    // Buyer clicks "Proceed to Buy" -> locks price & status AWAITING_DELIVERY_SELECTION
+    const procRes1 = await request(app)
+      .post(`/api/orders/from-offer/${offerId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(procRes1.status, 201);
+    const createdOrder = procRes1.body.data.order;
+    assert.equal(createdOrder.status, ORDER_STATUSES.AWAITING_DELIVERY_SELECTION);
+    assert.equal(createdOrder.itemPrice, 19500);
+    assert.equal(createdOrder.negotiatedPriceLocked, true);
+
+    // Duplicate click returns existing order idempotently
+    const procRes2 = await request(app)
+      .post(`/api/orders/from-offer/${offerId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(procRes2.status, 200);
+    assert.equal(procRes2.body.data.idempotent, true);
+    assert.equal(procRes2.body.data.order._id, createdOrder._id);
+
+    // Unsupported delivery method on listing is blocked
+    const badMethodRes = await request(app)
+      .patch(`/api/orders/${createdOrder._id}/delivery-method`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ deliveryMethod: 'SELLER_DELIVERY' });
+    assert.equal(badMethodRes.status, 400);
+
+    // Valid SWAYYSL_DELIVERY selection
+    const methodRes = await request(app)
+      .patch(`/api/orders/${createdOrder._id}/delivery-method`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ deliveryMethod: 'SWAYYSL_DELIVERY' });
+    assert.equal(methodRes.status, 200);
+
+    // 2. Quote Delivery: Heavy 65kg fridge blocks TWO_WHEELER & allows MINI_PICKUP
+    const quoteRes = await request(app)
+      .post('/api/delivery/quote')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        orderId: createdOrder._id,
+        dropoff: {
+          city: 'Indore',
+          state: 'Madhya Pradesh',
+          pincode: '452001',
+          lat: 22.7196,
+          lng: 75.8577,
+        },
+      });
+    assert.equal(quoteRes.status, 200);
+    assert.equal(quoteRes.body.data.serviceable, true);
+    const twoWheelerQuote = quoteRes.body.data.quotes.find((q) => q.vehicleType === 'TWO_WHEELER');
+    const miniPickupQuote = quoteRes.body.data.quotes.find((q) => q.vehicleType === 'MINI_PICKUP');
+    assert.equal(twoWheelerQuote.eligible, false);
+    assert.equal(miniPickupQuote.eligible, true);
+    assert.ok(miniPickupQuote.deliveryTotal >= 150);
+
+    // Out-of-zone city without GPS throws 400; with GPS returns serviceable: false
+    const badCoordRes = await request(app)
+      .post('/api/delivery/quote')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        orderId: createdOrder._id,
+        dropoff: { city: 'Timbuktu', pincode: '999999' },
+      });
+    assert.equal(badCoordRes.status, 400);
+
+    const outZoneRes = await request(app)
+      .post('/api/delivery/quote')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        orderId: createdOrder._id,
+        dropoff: { city: 'Timbuktu', pincode: '999999', lat: 16.7666, lng: -3.0026 },
+      });
+    assert.equal(outZoneRes.status, 200);
+    assert.equal(outZoneRes.body.data.serviceable, false);
+
+    // Booking an ineligible TWO_WHEELER must be rejected by backend
+    const badBookRes = await request(app)
+      .post('/api/delivery/book')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        orderId: createdOrder._id,
+        vehicleType: 'TWO_WHEELER',
+        dropoff: {
+          fullName: 'Rohan Buyer',
+          phone: '9800002222',
+          addressLine: '42 Palasia Main Road',
+          city: 'Indore',
+          pincode: '452001',
+          lat: 22.7196,
+          lng: 75.8577,
+        },
+      });
+    assert.equal(badBookRes.status, 400);
+
+    // 3. Register two Riders (Rider Near @ 0.8km from pickup, Rider Far @ 6km) + test unverified online block
+    const riderNearAuth = await registerAndLoginUser({
+      name: 'Vikram Near Rider',
+      email: 'rider.near@swayysl.in',
+      phone: '+919800004444',
+    });
+    const riderFarAuth = await registerAndLoginUser({
+      name: 'Arjun Far Rider',
+      email: 'rider.far@swayysl.in',
+      phone: '+919800005555',
+    });
+
+    const regNear = await request(app)
+      .post('/api/delivery/rider/register')
+      .set('Authorization', `Bearer ${riderNearAuth.token}`)
+      .send({
+        fullName: 'Vikram Near Rider',
+        phone: '9800004444',
+        city: 'Indore',
+        serviceZones: ['Indore'],
+        vehicleType: 'MINI_PICKUP',
+        vehicleModel: 'Tata Ace Gold',
+        registrationNumber: 'MP09TT1111',
+        maxWeightKg: 800,
+        documentType: 'DRIVING_LICENSE',
+        documentNumber: 'MP0920250001111',
+        lat: 22.751,
+        lng: 75.892,
+      });
+    assert.equal(regNear.status, 201);
+
+    // Unverified rider must NOT get RIDER role yet and is blocked from rider panel/operational routes until Admin approves
+    const pendingRiderUser = await User.findById(riderNearAuth.user.id);
+    assert.equal(pendingRiderUser.roles.includes(USER_ROLES.RIDER), false);
+    assert.equal(pendingRiderUser.riderStatus, 'PENDING');
+
+    const blockedRequests = await request(app)
+      .get('/api/delivery/rider/requests')
+      .set('Authorization', `Bearer ${riderNearAuth.token}`);
+    assert.equal(blockedRequests.status, 403);
+
+    const blockedOnline = await request(app)
+      .patch('/api/delivery/rider/availability')
+      .set('Authorization', `Bearer ${riderNearAuth.token}`)
+      .send({ isOnline: true });
+    assert.equal(blockedOnline.status, 403);
+
+    const regFar = await request(app)
+      .post('/api/delivery/rider/register')
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({
+        fullName: 'Arjun Far Rider',
+        phone: '9800005555',
+        city: 'Indore',
+        serviceZones: ['Indore'],
+        vehicleType: 'MINI_PICKUP',
+        vehicleModel: 'Mahindra Jeeto',
+        registrationNumber: 'MP09TT2222',
+        maxWeightKg: 800,
+        documentType: 'DRIVING_LICENSE',
+        documentNumber: 'MP0920250002222',
+        lat: 22.7,
+        lng: 75.82,
+      });
+    assert.equal(regFar.status, 201);
+
+    // Admin approves both riders -> ONLY NOW is RIDER role granted cleanly
+    const approveNear = await request(app)
+      .patch(`/api/admin/riders/${regNear.body.data.rider._id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'APPROVED' });
+    assert.equal(approveNear.status, 200);
+
+    const approvedNearUser = await User.findById(riderNearAuth.user.id);
+    assert.equal(approvedNearUser.roles.includes(USER_ROLES.RIDER), true);
+    assert.equal(approvedNearUser.riderStatus, 'APPROVED');
+
+    const approveFar = await request(app)
+      .patch(`/api/admin/riders/${regFar.body.data.rider._id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'APPROVED' });
+    assert.equal(approveFar.status, 200);
+
+    await request(app)
+      .patch('/api/delivery/rider/availability')
+      .set('Authorization', `Bearer ${riderNearAuth.token}`)
+      .send({ isOnline: true, lat: 22.751, lng: 75.892 });
+    await request(app)
+      .patch('/api/delivery/rider/availability')
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({ isOnline: true, lat: 22.7, lng: 75.82 });
+
+    // 4. Book valid MINI_PICKUP -> Payment pending (NO rider assigned yet!)
+    const bookRes = await request(app)
+      .post('/api/delivery/book')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        orderId: createdOrder._id,
+        vehicleType: 'MINI_PICKUP',
+        dropoff: {
+          fullName: 'Rohan Buyer',
+          phone: '9800002222',
+          addressLine: '42 Palasia Main Road',
+          city: 'Indore',
+          pincode: '452001',
+          lat: 22.7196,
+          lng: 75.8577,
+        },
+        instructions: 'Call 10 mins prior',
+        idempotencyKey: `key-${createdOrder._id}`,
+      });
+    assert.equal(bookRes.status, 201);
+    const deliveryId = bookRes.body.data.delivery._id;
+    assert.equal(bookRes.body.data.delivery.status, DELIVERY_STATUSES.PAYMENT_PENDING);
+    assert.equal(bookRes.body.data.delivery.riderId, null);
+
+    // Duplicate booking idempotency returns same booking
+    const dupBookRes = await request(app)
+      .post('/api/delivery/book')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        orderId: createdOrder._id,
+        vehicleType: 'MINI_PICKUP',
+        dropoff: {
+          fullName: 'Rohan Buyer',
+          phone: '9800002222',
+          addressLine: '42 Palasia Main Road',
+          city: 'Indore',
+          pincode: '452001',
+          lat: 22.7196,
+          lng: 75.8577,
+        },
+        idempotencyKey: `key-${createdOrder._id}`,
+      });
+    assert.equal(dupBookRes.status, 200);
+    assert.equal(dupBookRes.body.data.idempotent, true);
+
+    // 5. Razorpay Checkout Init & Signature Verification
+    const prevKey = env.razorpayKeyId;
+    const prevSecret = env.razorpayKeySecret;
+    const prevFetch = globalThis.fetch;
+    env.razorpayKeyId = 'rzp_test_del_key';
+    env.razorpayKeySecret = 'rzp_test_del_secret';
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ id: 'order_rzp_del_999', status: 'created' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    let initData;
+    try {
+      const initRes = await request(app)
+        .post(`/api/delivery/${deliveryId}/payment/initiate`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({});
+      assert.equal(initRes.status, 200);
+      initData = initRes.body.data;
+      assert.equal(initData.razorpayOrderId, 'order_rzp_del_999');
+
+      // Invalid signature rejected
+      const badVerify = await request(app)
+        .post(`/api/delivery/${deliveryId}/payment/verify`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({
+          razorpayOrderId: 'order_rzp_del_999',
+          razorpayPaymentId: 'pay_rzp_del_888',
+          razorpaySignature: '0'.repeat(64),
+        });
+      assert.equal(badVerify.status, 400);
+
+      // Valid HMAC triggers dispatch to Nearest Rider (Vikram Near Rider) in RIDER_ASSIGNED state
+      const validSig = crypto
+        .createHmac('sha256', env.razorpayKeySecret)
+        .update('order_rzp_del_999|pay_rzp_del_888')
+        .digest('hex');
+      const verifyRes = await request(app)
+        .post(`/api/delivery/${deliveryId}/payment/verify`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({
+          razorpayOrderId: 'order_rzp_del_999',
+          razorpayPaymentId: 'pay_rzp_del_888',
+          razorpaySignature: validSig,
+        });
+      assert.equal(verifyRes.status, 200);
+      assert.equal(verifyRes.body.data.delivery.paymentStatus, DELIVERY_PAYMENT_STATUSES.PAID);
+      assert.equal(verifyRes.body.data.delivery.status, DELIVERY_STATUSES.RIDER_ASSIGNED);
+      assert.equal(
+        verifyRes.body.data.delivery.riderUserId.toString(),
+        riderNearAuth.user.id
+      );
+    } finally {
+      env.razorpayKeyId = prevKey;
+      env.razorpayKeySecret = prevSecret;
+      globalThis.fetch = prevFetch;
+    }
+
+    // 6. Nearest rider rejects -> auto-reassigned to Far Rider; unrelated rider blocked from stealing accept
+    const stealRes = await request(app)
+      .post(`/api/delivery/${deliveryId}/accept`)
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({});
+    assert.equal(stealRes.status, 409);
+
+    const rejRes = await request(app)
+      .post(`/api/delivery/${deliveryId}/reject`)
+      .set('Authorization', `Bearer ${riderNearAuth.token}`)
+      .send({ reason: 'Flat tire' });
+    assert.equal(rejRes.status, 200);
+    assert.equal(rejRes.body.data.delivery.riderUserId.toString(), riderFarAuth.user.id);
+
+    // Assigned Far Rider accepts -> status RIDER_ACCEPTED, Seller sees Pickup OTP, Buyer does NOT see Pickup OTP
+    const accRes = await request(app)
+      .post(`/api/delivery/${deliveryId}/accept`)
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({});
+    assert.equal(accRes.status, 200);
+    assert.equal(accRes.body.data.delivery.status, DELIVERY_STATUSES.RIDER_ACCEPTED);
+
+    // Stranger IDOR blocked
+    const idorRes = await request(app)
+      .get(`/api/delivery/${deliveryId}`)
+      .set('Authorization', `Bearer ${strangerAuth.token}`);
+    assert.equal(idorRes.status, 403);
+
+    const sellerDelRes = await request(app)
+      .get('/api/delivery/seller/orders')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(sellerDelRes.status, 200);
+    const sellerView = sellerDelRes.body.data.deliveries.find((d) => d._id === deliveryId);
+    assert.ok(sellerView.pickupOtp, 'Seller must receive Pickup OTP after rider acceptance');
+    assert.equal(sellerView.deliveryOtp, undefined, 'Seller must never see Customer Delivery OTP');
+
+    const buyerViewBeforePickup = await request(app)
+      .get(`/api/delivery/${deliveryId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`);
+    assert.equal(buyerViewBeforePickup.body.data.delivery.pickupOtp, undefined, 'Buyer must never see Pickup OTP');
+
+    // 7. Reached pickup -> wrong OTP rejected -> valid Pickup OTP marks PICKED_UP & generates Delivery OTP
+    await request(app)
+      .post(`/api/delivery/${deliveryId}/reached-pickup`)
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({ lat: 22.753, lng: 75.893 });
+
+    const wrongPickupOtp = await request(app)
+      .post(`/api/delivery/${deliveryId}/pickup`)
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({ otp: '000000' });
+    assert.equal(wrongPickupOtp.status, 400);
+
+    const goodPickupOtp = await request(app)
+      .post(`/api/delivery/${deliveryId}/pickup`)
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({ otp: sellerView.pickupOtp, lat: 22.753, lng: 75.893 });
+    assert.equal(goodPickupOtp.status, 200);
+    assert.equal(goodPickupOtp.body.data.delivery.status, DELIVERY_STATUSES.PICKED_UP);
+
+    // Transit + GPS tracking update
+    const transitRes = await request(app)
+      .post(`/api/delivery/${deliveryId}/transit`)
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({ status: 'IN_TRANSIT', lat: 22.735, lng: 75.875, speedKmH: 32 });
+    assert.equal(transitRes.status, 200);
+    assert.equal(transitRes.body.data.delivery.status, DELIVERY_STATUSES.IN_TRANSIT);
+
+    // Buyer now sees doorstep Delivery OTP
+    const buyerViewAfterPickup = await request(app)
+      .get(`/api/delivery/${deliveryId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`);
+    const buyerOtp = buyerViewAfterPickup.body.data.delivery.deliveryOtp;
+    assert.ok(buyerOtp, 'Buyer must receive Delivery OTP after pickup handover');
+
+    // Complete with Delivery OTP -> settles rider earnings & marks Listing SOLD
+    const completeRes = await request(app)
+      .post(`/api/delivery/${deliveryId}/verify-otp`)
+      .set('Authorization', `Bearer ${riderFarAuth.token}`)
+      .send({ otp: buyerOtp, proofNote: 'Delivered safely upstairs' });
+    assert.equal(completeRes.status, 200);
+    assert.equal(completeRes.body.data.delivery.status, DELIVERY_STATUSES.DELIVERED);
+    assert.ok(completeRes.body.data.delivery.riderEarningAmount > 0);
+    assert.ok(completeRes.body.data.delivery.riderEarning > 0);
+
+    const finalListing = await Listing.findById(listing._id);
+    const finalOrder = await Order.findById(createdOrder._id);
+    const finalRider = await DeliveryBoy.findById(regFar.body.data.rider._id);
+    assert.equal(finalListing.status, LISTING_STATUSES.SOLD);
+    assert.equal(finalOrder.status, ORDER_STATUSES.DELIVERED);
+    assert.equal(finalRider.isAvailable, true);
+    assert.equal(finalRider.activeDeliveryId, null);
+    assert.ok(finalRider.totalEarnings > 0);
+
+    // Super Admin global delivery pricing governance check + buyer 403 block
+    const blockedSuperCfg = await request(app)
+      .put('/api/super-admin/delivery-pricing')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ platformDeliveryFeeRate: 0.2 });
+    assert.equal(blockedSuperCfg.status, 403);
+
+    const superCfg = await request(app)
+      .put('/api/super-admin/delivery-pricing')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({ platformDeliveryFeeRate: 0.12, allowCodDelivery: false });
+    assert.equal(superCfg.status, 200);
+    assert.equal(superCfg.body.data.pricingConfig.platformDeliveryFeeRate, 0.12);
+  });
+
+  it('queues PENDING_ASSIGNMENT when no riders are online, supports Admin manual assignment, cancellation refund & webhook reconciliation', async () => {
+    const { sellerUser, listing } = await createApprovedSellerAndHeavyListing();
+    const { adminToken } = await setupAdminAndSuperAdmin();
+    const buyerAuth = await registerAndLoginUser({
+      name: 'Neha Buyer',
+      email: 'neha.buyer@swayysl.in',
+      phone: '+919800006666',
+    });
+
+    const offer = await Offer.create({
+      listingId: listing._id,
+      sellerId: sellerUser.id,
+      buyerId: buyerAuth.user.id,
+      originalListingPrice: 22000,
+      offeredPrice: 20000,
+      status: 'ACCEPTED',
+      expiresAt: new Date(Date.now() + 86400000),
+    });
+
+    const ordRes = await request(app)
+      .post(`/api/orders/from-offer/${offer._id}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(ordRes.status, 201);
+    const orderId = ordRes.body.data.order._id;
+
+    const bookRes = await request(app)
+      .post('/api/delivery/book')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        orderId,
+        vehicleType: 'LARGE_TRANSPORT',
+        dropoff: {
+          fullName: 'Neha Buyer',
+          phone: '9800006666',
+          addressLine: '18 MG Road',
+          city: 'Indore',
+          pincode: '452001',
+          lat: 22.7196,
+          lng: 75.8577,
+        },
+      });
+    assert.equal(bookRes.status, 201);
+    const deliveryId = bookRes.body.data.delivery._id;
+
+    // Pay via Razorpay with NO online riders available -> stays PENDING_ASSIGNMENT cleanly
+    const prevKey = env.razorpayKeyId;
+    const prevSecret = env.razorpayKeySecret;
+    const prevWh = env.razorpayWebhookSecret;
+    const prevFetch = globalThis.fetch;
+    env.razorpayKeyId = 'rzp_test_queue_key';
+    env.razorpayKeySecret = 'rzp_test_queue_secret';
+    env.razorpayWebhookSecret = 'whsec_delivery_test_secret';
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/refunds')) {
+        return new Response(JSON.stringify({ id: 'rfnd_del_123', status: 'created' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ id: 'order_rzp_queue_1', status: 'created' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    try {
+      await request(app)
+        .post(`/api/delivery/${deliveryId}/payment/initiate`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({});
+      const sig = crypto
+        .createHmac('sha256', env.razorpayKeySecret)
+        .update('order_rzp_queue_1|pay_rzp_queue_1')
+        .digest('hex');
+      const paidRes = await request(app)
+        .post(`/api/delivery/${deliveryId}/payment/verify`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({
+          razorpayOrderId: 'order_rzp_queue_1',
+          razorpayPaymentId: 'pay_rzp_queue_1',
+          razorpaySignature: sig,
+        });
+      assert.equal(paidRes.status, 200);
+      assert.equal(paidRes.body.data.delivery.status, DELIVERY_STATUSES.PENDING_ASSIGNMENT);
+      assert.equal(paidRes.body.data.delivery.riderId, null);
+
+      // Register & verify offline/manual rider, then Admin assigns manually
+      const riderAuth = await registerAndLoginUser({
+        name: 'Karan Cargo',
+        email: 'karan.cargo@swayysl.in',
+        phone: '+919800007777',
+      });
+      const rReg = await request(app)
+        .post('/api/delivery/rider/register')
+        .set('Authorization', `Bearer ${riderAuth.token}`)
+        .send({
+          fullName: 'Karan Cargo',
+          phone: '9800007777',
+          city: 'Indore',
+          serviceZones: ['Indore'],
+          vehicleType: 'LARGE_TRANSPORT',
+          registrationNumber: 'MP09HV9999',
+          maxWeightKg: 2500,
+        });
+      await request(app)
+        .patch(`/api/admin/riders/${rReg.body.data.rider._id}/verify`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ decision: 'APPROVED' });
+
+      const manualAssign = await request(app)
+        .patch(`/api/admin/deliveries/${deliveryId}/assign`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ riderId: rReg.body.data.rider._id, reason: 'Manual urgent allocation' });
+      assert.equal(manualAssign.status, 200);
+      assert.equal(manualAssign.body.data.delivery.status, DELIVERY_STATUSES.RIDER_ASSIGNED);
+
+      // Buyer cancels before pickup -> REFUND_PENDING + Transaction + Webhook marks REFUNDED
+      const cancelRes = await request(app)
+        .post(`/api/delivery/${deliveryId}/cancel`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({ reason: 'Changed schedule' });
+      assert.equal(cancelRes.status, 200);
+      assert.equal(cancelRes.body.data.delivery.status, DELIVERY_STATUSES.REFUND_PENDING);
+
+      const refundEvt = {
+        event: 'refund.processed',
+        payload: {
+          refund: {
+            entity: {
+              id: 'rfnd_del_123',
+              payment_id: 'pay_rzp_queue_1',
+              order_id: 'order_rzp_queue_1',
+              amount: Math.round(cancelRes.body.data.delivery.paidAmount * 100),
+            },
+          },
+        },
+      };
+      const rawRefund = JSON.stringify(refundEvt);
+      const whSig = crypto
+        .createHmac('sha256', env.razorpayWebhookSecret)
+        .update(rawRefund)
+        .digest('hex');
+      const whRes = await request(app)
+        .post('/api/payments/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', whSig)
+        .send(rawRefund);
+      assert.equal(whRes.status, 200);
+      assert.equal(whRes.body.data.processed, true);
+
+      const finalDelivery = await Delivery.findById(deliveryId);
+      assert.equal(finalDelivery.status, DELIVERY_STATUSES.REFUNDED);
+      assert.equal(finalDelivery.paymentStatus, DELIVERY_PAYMENT_STATUSES.REFUNDED);
+      assert.equal(finalDelivery.refundStatus, 'COMPLETED');
+    } finally {
+      env.razorpayKeyId = prevKey;
+      env.razorpayKeySecret = prevSecret;
+      env.razorpayWebhookSecret = prevWh;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('requires Admin approval before registering a new public Delivery Partner account and notifies Admin immediately', async () => {
+    const { adminUser, superAdmin, adminToken } = await setupAdminAndSuperAdmin();
+
+    // 1. Public rider submits registration request (NO User created yet!)
+    const applyRes = await request(app)
+      .post('/api/delivery/rider/apply')
+      .send({
+        fullName: 'Darshan Courier',
+        email: 'darshan.rider@swayysl.in',
+        password: 'DarshanPassword123',
+        phone: '+919822223333',
+        city: 'Indore',
+        state: 'Madhya Pradesh',
+        pincode: '452001',
+        serviceZones: ['Indore'],
+        vehicleType: 'TWO_WHEELER',
+        vehicleModel: 'Honda Activa 6G',
+        registrationNumber: 'MP09SC4455',
+        maxWeightKg: 15,
+        lat: 22.7196,
+        lng: 75.8577,
+      });
+    assert.equal(applyRes.status, 201);
+    const appDoc = applyRes.body.data.application;
+    assert.equal(appDoc.verificationStatus, RIDER_VERIFICATION_STATUSES.PENDING);
+    assert.equal(appDoc.pendingPasswordHash, undefined);
+
+    // Ensure NO User document was created prior to Admin approval
+    const noUserYet = await User.findOne({ email: 'darshan.rider@swayysl.in' });
+    assert.equal(noUserYet, null);
+
+    // Ensure Admin & SuperAdmin received notifications about the request
+    const adminNotifications = await Notification.find({
+      userId: { $in: [adminUser._id, superAdmin._id] },
+    }).lean();
+    assert.ok(adminNotifications.length >= 2);
+    assert.ok(adminNotifications.some((n) => /Darshan Courier/i.test(n.body)));
+
+    // 2. Login must FAIL while request is pending Admin approval
+    const blockedLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'darshan.rider@swayysl.in', password: 'DarshanPassword123' });
+    assert.equal(blockedLogin.status, 401);
+
+    // Status lookup returns PENDING cleanly
+    const pendingStatusRes = await request(app)
+      .post('/api/delivery/rider/application-status')
+      .send({ email: 'darshan.rider@swayysl.in' });
+    assert.equal(pendingStatusRes.status, 200);
+    assert.equal(pendingStatusRes.body.data.status, RIDER_VERIFICATION_STATUSES.PENDING);
+
+    // 3. Admin views pre-registration request queue without leaking password hashes
+    const adminListRes = await request(app)
+      .get('/api/admin/riders')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminListRes.status, 200);
+    const foundApp = adminListRes.body.data.riders.find((r) => String(r._id) === String(appDoc._id));
+    assert.ok(foundApp);
+    assert.equal(foundApp.isPreRegistrationRequest, true);
+    assert.equal(foundApp.pendingPasswordHash, undefined);
+
+    // 4. Rejecting a pre-registration request leaves User unregistered and surfaces reason
+    const rejectApplyRes = await request(app)
+      .post('/api/delivery/rider/apply')
+      .send({
+        fullName: 'Ravi Rejected',
+        email: 'ravi.reject@swayysl.in',
+        password: 'RaviPassword123',
+        phone: '+919811110000',
+        city: 'Indore',
+        serviceZones: ['Indore'],
+        vehicleType: 'TWO_WHEELER',
+        registrationNumber: 'MP09RJ0001',
+        maxWeightKg: 15,
+      });
+    assert.equal(rejectApplyRes.status, 201);
+    const rejectId = rejectApplyRes.body.data.application._id;
+
+    const rejectRes = await request(app)
+      .patch(`/api/admin/riders/${rejectId}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'REJECTED', reason: 'Unclear driving license' });
+    assert.equal(rejectRes.status, 200);
+    assert.equal(await User.findOne({ email: 'ravi.reject@swayysl.in' }), null);
+
+    const rejectedStatusRes = await request(app)
+      .post('/api/delivery/rider/application-status')
+      .send({ email: 'ravi.reject@swayysl.in' });
+    assert.equal(rejectedStatusRes.status, 200);
+    assert.equal(rejectedStatusRes.body.data.status, RIDER_VERIFICATION_STATUSES.REJECTED);
+    assert.equal(rejectedStatusRes.body.data.rejectionReason, 'Unclear driving license');
+
+    // 5. Admin approves Darshan -> provisions User (BUYER + RIDER), clears pending hash, allows login & /rider/requests
+    const approveRes = await request(app)
+      .patch(`/api/admin/riders/${appDoc._id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'APPROVED' });
+    assert.equal(approveRes.status, 200);
+    assert.equal(approveRes.body.data.rider.verificationStatus, RIDER_VERIFICATION_STATUSES.APPROVED);
+
+    const createdUser = await User.findOne({ email: 'darshan.rider@swayysl.in' });
+    assert.ok(createdUser);
+    assert.ok(createdUser.roles.includes(USER_ROLES.BUYER));
+    assert.ok(createdUser.roles.includes(USER_ROLES.RIDER));
+    assert.equal(createdUser.riderStatus, 'APPROVED');
+
+    const updatedApp = await DeliveryBoy.findById(appDoc._id).select('+pendingPasswordHash');
+    assert.equal(String(updatedApp.userId), String(createdUser._id));
+    assert.equal(updatedApp.pendingPasswordHash, '');
+
+    // 6. Darshan can now sign in with submitted credentials and open Rider Panel APIs
+    const loginRes = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'darshan.rider@swayysl.in', password: 'DarshanPassword123' });
+    assert.equal(loginRes.status, 200);
+    assert.ok(loginRes.body.data.accessToken);
+
+    const riderRequestsRes = await request(app)
+      .get('/api/delivery/rider/requests')
+      .set('Authorization', `Bearer ${loginRes.body.data.accessToken}`);
+    assert.equal(riderRequestsRes.status, 200);
+  });
+});

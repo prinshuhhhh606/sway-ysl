@@ -36,6 +36,25 @@ export const createListingSchema = z.object({
     negotiable: z.boolean().optional().default(false),
     priceType: z.enum(PRICE_TYPES).optional().default('Fixed'),
     checkoutEnabled: z.boolean().optional().default(true),
+    shippingWeightKg: z.coerce.number().min(0).max(10000).nullable().optional(),
+    dimensions: z
+      .object({
+        lengthCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+        widthCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+        heightCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+      })
+      .optional(),
+    supportedDeliveryMethods: z
+      .array(
+        z.enum([
+          'SWAYYSL_DELIVERY',
+          'SELLER_DELIVERY',
+          'SELF_PICKUP',
+          'MUTUAL_ARRANGEMENT',
+        ])
+      )
+      .min(1)
+      .optional(),
     images: z.array(imageItemSchema).max(10, 'Maximum 10 images allowed').optional().default([]),
     videoUrl: z.string().trim().max(600).optional().default(''),
     location: z.object({
@@ -85,6 +104,25 @@ export const updateListingSchema = z.object({
     negotiable: z.boolean().optional(),
     priceType: z.enum(PRICE_TYPES).optional(),
     checkoutEnabled: z.boolean().optional(),
+    shippingWeightKg: z.coerce.number().min(0).max(10000).nullable().optional(),
+    dimensions: z
+      .object({
+        lengthCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+        widthCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+        heightCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+      })
+      .optional(),
+    supportedDeliveryMethods: z
+      .array(
+        z.enum([
+          'SWAYYSL_DELIVERY',
+          'SELLER_DELIVERY',
+          'SELF_PICKUP',
+          'MUTUAL_ARRANGEMENT',
+        ])
+      )
+      .min(1)
+      .optional(),
     images: z.array(imageItemSchema).max(10).optional(),
     videoUrl: z.string().trim().max(600).optional(),
     location: z
@@ -134,6 +172,24 @@ export const autoDraftSchema = z.object({
     negotiable: z.boolean().optional().default(false),
     priceType: z.enum(PRICE_TYPES).optional().default('Fixed'),
     checkoutEnabled: z.boolean().optional().default(true),
+    shippingWeightKg: z.coerce.number().min(0).max(10000).nullable().optional(),
+    dimensions: z
+      .object({
+        lengthCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+        widthCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+        heightCm: z.coerce.number().min(0).max(2000).nullable().optional(),
+      })
+      .optional(),
+    supportedDeliveryMethods: z
+      .array(
+        z.enum([
+          'SWAYYSL_DELIVERY',
+          'SELLER_DELIVERY',
+          'SELF_PICKUP',
+          'MUTUAL_ARRANGEMENT',
+        ])
+      )
+      .optional(),
     images: z.array(imageItemSchema).max(10).optional(),
     videoUrl: z.string().trim().max(600).optional(),
     location: z

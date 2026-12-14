@@ -166,6 +166,17 @@ const listingSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: {},
     },
+    shippingWeightKg: { type: Number, min: 0, default: null },
+    dimensions: {
+      lengthCm: { type: Number, min: 0, default: null },
+      widthCm: { type: Number, min: 0, default: null },
+      heightCm: { type: Number, min: 0, default: null },
+    },
+    supportedDeliveryMethods: {
+      type: [String],
+      enum: ['SWAYYSL_DELIVERY', 'SELLER_DELIVERY', 'SELF_PICKUP', 'MUTUAL_ARRANGEMENT'],
+      default: () => ['SWAYYSL_DELIVERY', 'SELLER_DELIVERY', 'SELF_PICKUP', 'MUTUAL_ARRANGEMENT'],
+    },
     sku: { type: String, trim: true, default: '', maxlength: 64, index: true },
     inventoryQuantity: { type: Number, default: 1, min: 0 },
     reservedQuantity: { type: Number, default: 0, min: 0 },

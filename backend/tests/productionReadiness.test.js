@@ -15,6 +15,7 @@ process.env.JWT_SECRET = 'test_jwt_secret_key_for_prod_readiness_verification';
 process.env.JWT_REFRESH_SECRET = 'test_refresh_secret_key_for_prod_readiness_verification';
 
 const { default: app } = await import('../src/app.js');
+const { SWAYYSL_BACKEND_API_CATALOG } = await import('../src/all-apis/allProjectApis.js');
 const { initSocket } = await import('../src/socket/index.js');
 const { env } = await import('../src/config/env.js');
 const { clearRefreshCookie, setRefreshCookie } = await import('../src/utils/cookies.js');
@@ -1160,6 +1161,14 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     assert.equal(catalogRes.status, 200);
     assert.ok(catalogRes.body.totalModules >= 24);
     assert.ok(catalogRes.body.totalEndpoints >= 100);
+    const expectedEndpoints = SWAYYSL_BACKEND_API_CATALOG.flatMap((entry) =>
+      entry.endpoints.map((endpoint) => `${entry.prefix}:${endpoint}`)
+    );
+    const returnedEndpoints = catalogRes.body.modules.flatMap((entry) =>
+      entry.endpoints.map((endpoint) => `${entry.prefix.replace('/api', '')}:${endpoint}`)
+    );
+    assert.equal(catalogRes.body.totalEndpoints, expectedEndpoints.length);
+    assert.deepEqual(returnedEndpoints, expectedEndpoints);
 
     const hit1 = await request(app).get('/api/listings/public');
     assert.equal(hit1.status, 200);

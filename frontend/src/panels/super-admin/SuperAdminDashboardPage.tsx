@@ -8,12 +8,15 @@ import {
   EyeOff,
   Lock,
   ShieldCheck,
+  Truck,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { superAdminApi, type PlatformOverview } from '../../api/superAdmin.api';
+import { deliveryApi } from '../../api/delivery.api';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
 import type { AdminAccount, AdminPermission, AuditLogItem } from '../../types/auth.types';
+import type { DeliveryPricingConfig, DeliveryVehicleConfig } from '../../types/seller.types';
 
 const createAdminFormSchema = z.object({
   name: z
@@ -52,6 +55,7 @@ const ALL_PERMISSIONS: AdminPermission[] = [
   'MANAGE_DISPUTES',
   'MANAGE_CMS',
   'MANAGE_FINANCE',
+  'MANAGE_DELIVERIES',
   'VIEW_ANALYTICS',
   'VIEW_SECURITY',
   'READ_ONLY',
@@ -69,7 +73,11 @@ export function SuperAdminDashboardPage() {
     securityLogs: AuditLogItem[];
   }>({ rolePresets: {}, suspendedUsers: [], highRiskSellers: [], recentSuspiciousSessions: [], securityLogs: [] });
 
-  const [tab, setTab] = useState<'staff' | 'security' | 'audit'>('staff');
+  const [tab, setTab] = useState<'staff' | 'delivery' | 'security' | 'audit'>('staff');
+  const [deliveryPricing, setDeliveryPricing] = useState<DeliveryPricingConfig | null>(null);
+  const [deliveryVehicles, setDeliveryVehicles] = useState<DeliveryVehicleConfig[]>([]);
+  const [deliveryCitiesText, setDeliveryCitiesText] = useState('');
+  const [savingDeliveryCfg, setSavingDeliveryCfg] = useState(false);
   const [logActionFilter, setLogActionFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -98,16 +106,22 @@ export function SuperAdminDashboardPage() {
     setLoading(true);
     setError('');
     try {
-      const [ovRes, admRes, logRes, secRes] = await Promise.all([
+      const [ovRes, admRes, logRes, secRes, delRes] = await Promise.all([
         superAdminApi.getOverview(),
         superAdminApi.getAdmins(),
         superAdminApi.getAuditLogs(1, 25, { action: logActionFilter }),
         superAdminApi.getSecurityCenter().catch(() => null),
+        deliveryApi.getSuperAdminDeliveryPricing().catch(() => null),
       ]);
       setOverview(ovRes.data.data);
       setAdmins(admRes.data.data.admins);
       setLogs(logRes.data.data.items);
       if (secRes?.data?.data) setSecurity(secRes.data.data);
+      if (delRes?.data?.data) {
+        setDeliveryPricing(delRes.data.data.pricingConfig);
+        setDeliveryVehicles(delRes.data.data.vehicles || []);
+        setDeliveryCitiesText((delRes.data.data.pricingConfig?.serviceableCities || []).join(', '));
+      }
     } catch {
       setError('Failed to load Super Admin platform data.');
     } finally {
@@ -279,6 +293,7 @@ export function SuperAdminDashboardPage() {
         {(
           [
             ['staff', 'Enterprise Staff & RBAC Permissions'],
+            ['delivery', 'Global Delivery Pricing & Fleet'],
             ['security', 'Security Center & Threats'],
             ['audit', 'Immutable Audit Trail'],
           ] as const
@@ -464,6 +479,180 @@ export function SuperAdminDashboardPage() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {tab === 'delivery' && deliveryPricing && (
+        <div className="market-card p-6 space-y-5 text-xs">
+          <div className="flex items-center gap-2">
+            <Truck className="h-5 w-5 text-orange-600" />
+            <div>
+              <h2 className="font-serif-display text-lg font-bold">
+                Platform-Wide Delivery Pricing &amp; Commission Rules
+              </h2>
+              <p className="text-[var(--color-text-muted)]">
+                Configure global serviceable cities, platform delivery commission, taxes, COD rules, and fleet tariffs.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <label className="block">
+              Serviceable Cities (comma-separated)
+              <input
+                value={deliveryCitiesText}
+                onChange={(e) => setDeliveryCitiesText(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+              />
+            </label>
+            <label className="block">
+              Platform Delivery Commission (0.15 = 15%)
+              <input
+                type="number"
+                step="0.01"
+                value={deliveryPricing.platformDeliveryFeeRate}
+                onChange={(e) =>
+                  setDeliveryPricing((p) =>
+                    p ? { ...p, platformDeliveryFeeRate: Number(e.target.value) } : p
+                  )
+                }
+                className="mt-1 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+              />
+            </label>
+            <label className="block">
+              Global Tax Rate (0.05 = 5%)
+              <input
+                type="number"
+                step="0.01"
+                value={deliveryPricing.taxRate}
+                onChange={(e) =>
+                  setDeliveryPricing((p) => (p ? { ...p, taxRate: Number(e.target.value) } : p))
+                }
+                className="mt-1 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+              />
+            </label>
+            <label className="block">
+              Max Distance KM
+              <input
+                type="number"
+                value={deliveryPricing.maxDistanceKm}
+                onChange={(e) =>
+                  setDeliveryPricing((p) => (p ? { ...p, maxDistanceKm: Number(e.target.value) } : p))
+                }
+                className="mt-1 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+              />
+            </label>
+            <label className="block">
+              Rider Dispatch Timeout (s)
+              <input
+                type="number"
+                value={deliveryPricing.riderAssignmentTimeoutSeconds}
+                onChange={(e) =>
+                  setDeliveryPricing((p) =>
+                    p ? { ...p, riderAssignmentTimeoutSeconds: Number(e.target.value) } : p
+                  )
+                }
+                className="mt-1 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+              />
+            </label>
+            <label className="flex items-center gap-2 pt-5 font-semibold">
+              <input
+                type="checkbox"
+                checked={deliveryPricing.allowCodDelivery}
+                onChange={(e) =>
+                  setDeliveryPricing((p) =>
+                    p ? { ...p, allowCodDelivery: e.target.checked } : p
+                  )
+                }
+                className="accent-orange-600"
+              />
+              Allow COD Delivery Bookings
+            </label>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            {deliveryVehicles.map((v, idx) => (
+              <div key={v.type} className="rounded-xl border border-[var(--color-border)] p-3.5 space-y-2">
+                <p className="font-bold">{v.name}</p>
+                <div className="grid grid-cols-3 gap-2">
+                  <label>
+                    Base ₹
+                    <input
+                      type="number"
+                      value={v.baseFare}
+                      onChange={(e) =>
+                        setDeliveryVehicles((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, baseFare: Number(e.target.value) } : item
+                          )
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1"
+                    />
+                  </label>
+                  <label>
+                    Per KM ₹
+                    <input
+                      type="number"
+                      value={v.perKmRate}
+                      onChange={(e) =>
+                        setDeliveryVehicles((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, perKmRate: Number(e.target.value) } : item
+                          )
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1"
+                    />
+                  </label>
+                  <label>
+                    Max KG
+                    <input
+                      type="number"
+                      value={v.maxWeightKg}
+                      onChange={(e) =>
+                        setDeliveryVehicles((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, maxWeightKg: Number(e.target.value) } : item
+                          )
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1"
+                    />
+                  </label>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={savingDeliveryCfg}
+            onClick={async () => {
+              setSavingDeliveryCfg(true);
+              setError('');
+              setSuccess('');
+              try {
+                await deliveryApi.updateSuperAdminDeliveryPricing({
+                  ...deliveryPricing,
+                  serviceableCities: deliveryCitiesText
+                    .split(',')
+                    .map((c) => c.trim())
+                    .filter(Boolean),
+                  vehicles: deliveryVehicles,
+                });
+                setSuccess('Global delivery pricing & fleet rules updated.');
+                await loadAll();
+              } catch {
+                setError('Could not save Super Admin delivery pricing.');
+              } finally {
+                setSavingDeliveryCfg(false);
+              }
+            }}
+            className="btn-primary rounded-full px-5 py-2 font-bold disabled:opacity-60"
+          >
+            {savingDeliveryCfg ? 'Saving Global Delivery Pricing...' : 'Save Global Delivery Policy'}
+          </button>
         </div>
       )}
 

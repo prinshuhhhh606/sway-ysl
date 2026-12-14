@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
+import {
+  Delivery,
+  DELIVERY_PAYMENT_STATUSES,
+  DELIVERY_STATUSES,
+} from '../models/Delivery.js';
 import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
 import { Promotion, PROMOTION_STATUSES } from '../models/Promotion.js';
 import { PromotionPlan } from '../models/PromotionPlan.js';
@@ -329,7 +334,7 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
     return { verified: true, eventType, processed: false };
   }
 
-  // Locate linked order or promotion transaction idempotently
+  // Locate linked order, promotion or delivery transaction idempotently
   let tx = null;
   if (eventType.startsWith('refund.')) {
     if (providerRefundId) {
@@ -338,14 +343,14 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
     if (!tx && providerPaymentId) {
       tx = await Transaction.findOne({
         providerPaymentId,
-        type: TRANSACTION_TYPES.REFUND,
+        type: { $in: [TRANSACTION_TYPES.REFUND, TRANSACTION_TYPES.DELIVERY_REFUND] },
       });
     }
   } else {
     if (providerPaymentId) {
       tx = await Transaction.findOne({
         providerPaymentId,
-        type: TRANSACTION_TYPES.ORDER_PAYMENT,
+        type: { $in: [TRANSACTION_TYPES.ORDER_PAYMENT, TRANSACTION_TYPES.DELIVERY_PAYMENT] },
       });
     }
     if (!tx && providerOrderId) {
@@ -421,6 +426,52 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
               link: '/seller/orders',
               metadata: { orderId: ord._id },
             });
+          }
+        }
+      }
+      if (tx.deliveryId) {
+        const deliv = await Delivery.findById(tx.deliveryId);
+        if (deliv && deliv.paymentStatus !== DELIVERY_PAYMENT_STATUSES.PAID && deliv.paymentStatus !== DELIVERY_PAYMENT_STATUSES.REFUNDED) {
+          const orderDoc = await Order.findById(deliv.orderId);
+          const paidAmount =
+            orderDoc?.paymentStatus === PAYMENT_STATUSES.PAID
+              ? deliv.quotation.deliveryTotal
+              : deliv.quotation.grandTotal;
+          const updatedDeliv = await Delivery.findOneAndUpdate(
+            { _id: deliv._id, paymentStatus: { $ne: DELIVERY_PAYMENT_STATUSES.PAID } },
+            {
+              $set: {
+                paymentStatus: DELIVERY_PAYMENT_STATUSES.PAID,
+                razorpayPaymentId: providerPaymentId,
+                paidAmount,
+                paidAt: new Date(),
+                status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+              },
+              $push: {
+                statusHistory: {
+                  status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+                  note: `Webhook verified delivery payment (${providerPaymentId})`,
+                  actorRole: 'SYSTEM',
+                  createdAt: new Date(),
+                },
+              },
+            },
+            { returnDocument: 'after' }
+          );
+          if (updatedDeliv) {
+            await Order.updateOne(
+              { _id: deliv.orderId, paymentStatus: { $ne: PAYMENT_STATUSES.PAID } },
+              {
+                $set: {
+                  paymentStatus: PAYMENT_STATUSES.PAID,
+                  paymentMethod: 'RAZORPAY',
+                  paymentReference: providerPaymentId,
+                  status: ORDER_STATUSES.CONFIRMED,
+                },
+              }
+            );
+            const { dispatchDeliveryToNextRider } = await import('./deliveryAssignment.service.js');
+            await dispatchDeliveryToNextRider(deliv._id);
           }
         }
       }
@@ -530,6 +581,75 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
           });
         }
       }
+      if (tx.deliveryId) {
+        await Delivery.findOneAndUpdate(
+          {
+            _id: tx.deliveryId,
+            paymentStatus: { $ne: DELIVERY_PAYMENT_STATUSES.PAID },
+          },
+          {
+            $set: {
+              paymentStatus: DELIVERY_PAYMENT_STATUSES.FAILED,
+              status: DELIVERY_STATUSES.FAILED,
+              failureReason: 'Razorpay delivery payment failed',
+            },
+            $push: {
+              statusHistory: {
+                status: DELIVERY_STATUSES.FAILED,
+                note: 'Webhook reported delivery payment failure; no rider assigned',
+                actorRole: 'SYSTEM',
+                createdAt: new Date(),
+              },
+            },
+          }
+        );
+      }
+    }
+    return { verified: true, eventType, processed: true };
+  }
+
+  if (eventType === 'refund.processed' && tx?.deliveryId) {
+    if (tx.status === TRANSACTION_STATUSES.COMPLETED) {
+      return { verified: true, eventType, processed: true, idempotent: true };
+    }
+    const refundAmount = Number(refundEntity.amount || 0) / 100;
+    tx.status = TRANSACTION_STATUSES.COMPLETED;
+    tx.grossAmount = refundAmount || tx.grossAmount;
+    tx.netAmount = -(refundAmount || tx.grossAmount);
+    tx.providerPaymentId = providerPaymentId || tx.providerPaymentId;
+    tx.providerRefundId = providerRefundId || tx.providerRefundId;
+    await tx.save();
+
+    const deliv = await Delivery.findByIdAndUpdate(
+      tx.deliveryId,
+      {
+        $set: {
+          status: DELIVERY_STATUSES.REFUNDED,
+          paymentStatus: DELIVERY_PAYMENT_STATUSES.REFUNDED,
+          refundStatus: 'COMPLETED',
+          refundReference: providerRefundId || undefined,
+        },
+        $push: {
+          statusHistory: {
+            status: DELIVERY_STATUSES.REFUNDED,
+            note: `Razorpay delivery refund completed (${providerRefundId})`,
+            actorRole: 'SYSTEM',
+            createdAt: new Date(),
+          },
+        },
+      },
+      { returnDocument: 'after' }
+    );
+    if (deliv) {
+      await createNotification({
+        userId: deliv.buyerId,
+        type: NOTIFICATION_TYPES.DELIVERY_CANCELLED,
+        category: 'DELIVERY',
+        title: `Delivery refund completed (${deliv.bookingNumber})`,
+        body: `₹${(refundAmount || tx.grossAmount).toLocaleString('en-IN')} has been refunded.`,
+        link: `/buyer/delivery?booking=${deliv._id}`,
+        metadata: { deliveryId: deliv._id, refundId: providerRefundId },
+      });
     }
     return { verified: true, eventType, processed: true };
   }

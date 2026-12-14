@@ -19,8 +19,10 @@ import {
   Star,
   Store,
   Tag,
+  Truck,
   X,
 } from 'lucide-react';
+import { deliveryApi } from '../../api/delivery.api';
 import { sellerApi } from '../../api/seller.api';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { useAuth } from '../../context/AuthContext';
@@ -30,7 +32,11 @@ import { ProductCard } from '../../components/public/ProductCard';
 import { ListingDetailSkeleton } from '../../components/common/SkeletonLoader';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { usePageMeta } from '../../utils/usePageMeta';
-import type { ListingItem } from '../../types/seller.types';
+import type {
+  DeliveryVehicleConfig,
+  DeliveryVehicleType,
+  ListingItem,
+} from '../../types/seller.types';
 
 export function ListingDetailPage() {
   const { id } = useParams();
@@ -56,6 +62,9 @@ export function ListingDetailPage() {
   const [sendingEnquiry, setSendingEnquiry] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'UPI_ESCROW' | 'RAZORPAY'>('COD');
+  const [deliveryVehicles, setDeliveryVehicles] = useState<DeliveryVehicleConfig[]>([]);
+  const [preferredVehicle, setPreferredVehicle] = useState<DeliveryVehicleType>('TWO_WHEELER');
+  const [lastPlacedOrderId, setLastPlacedOrderId] = useState('');
   const [feedback, setFeedback] = useState('');
 
   // Offer state
@@ -93,6 +102,17 @@ export function ListingDetailPage() {
         setIsOwner(d.isOwner);
         setIsFavourited(d.isFavourited);
         setOfferPrice(String(Math.round(d.listing.price * 0.9)));
+        deliveryApi
+          .getVehiclesAndConfig()
+          .then((vRes) => {
+            const vList = vRes.data.data.vehicles || [];
+            setDeliveryVehicles(vList);
+            const itemWeight = Number((d.listing as { shippingWeightKg?: number | null }).shippingWeightKg || 0);
+            const firstFit =
+              vList.find((v) => !itemWeight || v.maxWeightKg >= itemWeight) || vList[0];
+            if (firstFit) setPreferredVehicle(firstFit.type);
+          })
+          .catch(() => {});
         marketplaceApi
           .getSimilarListings(id)
           .then((sim) =>
@@ -201,7 +221,7 @@ export function ListingDetailPage() {
     }
   };
 
-  const handlePlaceOrder = async () => {
+  const handlePlaceOrder = async (redirectToDelivery = false) => {
     if (!isAuthenticated) {
       navigate('/login');
       return;
@@ -215,8 +235,14 @@ export function ListingDetailPage() {
         paymentMethod,
         ...(appliedCoupon ? { couponCode: appliedCoupon.code } : {}),
       });
+      const createdOrder = res.data.data.order;
+      setLastPlacedOrderId(createdOrder._id);
+      if (redirectToDelivery) {
+        navigate(`/buyer/delivery?orderId=${createdOrder._id}&vehicle=${preferredVehicle}`);
+        return;
+      }
       setFeedback(
-        `Order ${res.data.data.order.orderNumber} placed (${paymentMethod === 'COD' ? 'Pay on Delivery / Pickup' : 'Payment Pending Verification'})! View in Buyer Hub.`
+        `Order ${createdOrder.orderNumber} placed (${paymentMethod === 'COD' ? 'Pay on Delivery / Pickup' : 'Payment Pending Verification'})! You can choose your SWAYYSL delivery vehicle now.`
       );
     } catch (err: unknown) {
       const msg =
@@ -343,8 +369,16 @@ export function ListingDetailPage() {
         </div>
       )}
       {feedback && (
-        <div className="mt-4 rounded-xl border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-4 py-3 text-sm text-[var(--color-success-text)]">
-          {feedback}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-4 py-3 text-sm text-[var(--color-success-text)]">
+          <span>{feedback}</span>
+          {lastPlacedOrderId && (
+            <Link
+              to={`/buyer/delivery?orderId=${lastPlacedOrderId}&vehicle=${preferredVehicle}`}
+              className="inline-flex items-center gap-1.5 rounded-full bg-orange-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-orange-700"
+            >
+              <Truck className="h-3.5 w-3.5" /> Choose Gadi &amp; Book Delivery -&gt;
+            </Link>
+          )}
         </div>
       )}
 
@@ -574,12 +608,70 @@ export function ListingDetailPage() {
                     <button
                       type="button"
                       disabled={placingOrder}
-                      onClick={handlePlaceOrder}
+                      onClick={() => handlePlaceOrder(false)}
                       className="btn-soft inline-flex w-full items-center justify-center gap-2 rounded-full py-2.5 text-sm font-semibold"
                     >
                       <ShoppingBag className="h-4 w-4 text-[var(--color-primary)]" />
                       <span>{placingOrder ? 'Placing Order...' : 'Place Order via Platform Checkout'}</span>
                     </button>
+
+                    {deliveryVehicles.length > 0 && (
+                      <div className="mt-3 rounded-2xl border border-orange-200/80 bg-orange-50/40 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                            <Truck className="h-3.5 w-3.5 text-orange-600" />
+                            SWAYYSL Delivery · Choose Your Vehicle
+                          </p>
+                          <span className="text-[10px] font-bold text-orange-700">Gadi Passand Karein</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {deliveryVehicles.map((v) => {
+                            const itemWeight = Number(listing.shippingWeightKg || 0);
+                            const fitsWeight = !itemWeight || v.maxWeightKg >= itemWeight;
+                            const active = preferredVehicle === v.type;
+                            return (
+                              <button
+                                key={v.type}
+                                type="button"
+                                disabled={!fitsWeight}
+                                onClick={() => setPreferredVehicle(v.type)}
+                                className={`rounded-xl border p-2 text-left transition ${
+                                  !fitsWeight
+                                    ? 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-50'
+                                    : active
+                                      ? 'border-orange-600 bg-white ring-2 ring-orange-500/20'
+                                      : 'border-slate-200 bg-white/80 hover:border-orange-300'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2">
+                                  <img
+                                    src={v.imageUrl}
+                                    alt={v.name}
+                                    className="h-8 w-11 rounded bg-orange-50 object-contain p-0.5"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="truncate text-[11px] font-bold text-slate-900">{v.name}</p>
+                                    <p className="text-[10px] text-slate-500">
+                                      ₹{v.baseFare} + ₹{v.perKmRate}/km · {v.maxWeightKg}kg
+                                    </p>
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={placingOrder}
+                          onClick={() => handlePlaceOrder(true)}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-orange-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-60"
+                        >
+                          <Truck className="h-3.5 w-3.5" />
+                          Order &amp; Book{' '}
+                          {deliveryVehicles.find((v) => v.type === preferredVehicle)?.name || 'Vehicle'} Delivery
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </>

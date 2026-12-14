@@ -6,6 +6,24 @@ import { useAuth } from './AuthContext';
 import { getSocketBaseUrl } from '../utils/mediaUrl';
 import type { MessageItem, NotificationItem } from '../types/seller.types';
 
+export interface LogisticsDeliveryEvent {
+  eventType: 'delivery:updated' | 'delivery:location' | 'delivery:request';
+  deliveryId: string;
+  status?: string;
+  bookingNumber?: string;
+  pickupCity?: string;
+  dropoffCity?: string;
+  vehicleType?: string;
+  liveLocation?: {
+    lat?: number | null;
+    lng?: number | null;
+    heading?: number;
+    speedKmH?: number;
+    updatedAt?: string | null;
+  };
+  estimatedArrivalAt?: string | null;
+}
+
 interface DeliveryUpdate {
   conversationId: string;
   messageId: string;
@@ -42,6 +60,7 @@ interface SellerSocketContextValue {
   onIncomingMessage: (cb: (msg: MessageItem) => void) => () => void;
   onIncomingNotification: (cb: (notif: NotificationItem) => void) => () => void;
   onDeliveryUpdated: (cb: (u: DeliveryUpdate) => void) => () => void;
+  onLogisticsDeliveryUpdated: (cb: (e: LogisticsDeliveryEvent) => void) => () => void;
   onPinUpdated: (cb: (u: PinUpdate) => void) => () => void;
   onOfferUpdated: (cb: (u: { offerId: string; status: string }) => void) => () => void;
   onDealUpdated: (cb: (u: DealUpdate) => void) => () => void;
@@ -92,6 +111,7 @@ export function SellerSocketProvider({
   const msgListenersRef = useRef<Set<(msg: MessageItem) => void>>(new Set());
   const notifListenersRef = useRef<Set<(notif: NotificationItem) => void>>(new Set());
   const deliveryListenersRef = useRef<Set<(u: DeliveryUpdate) => void>>(new Set());
+  const logisticsDeliveryListenersRef = useRef<Set<(e: LogisticsDeliveryEvent) => void>>(new Set());
   const pinListenersRef = useRef<Set<(u: PinUpdate) => void>>(new Set());
   const offerListenersRef = useRef<Set<(u: { offerId: string; status: string }) => void>>(
     new Set()
@@ -181,6 +201,29 @@ export function SellerSocketProvider({
         deliveryListenersRef.current.forEach((cb) => cb(update));
       });
 
+      const forwardLogistics =
+        (eventType: LogisticsDeliveryEvent['eventType']) =>
+        (payload: Record<string, unknown>) => {
+          const ev: LogisticsDeliveryEvent = {
+            eventType,
+            deliveryId: String(payload?.deliveryId || ''),
+            status: payload?.status ? String(payload.status) : undefined,
+            bookingNumber: payload?.bookingNumber ? String(payload.bookingNumber) : undefined,
+            pickupCity: payload?.pickupCity ? String(payload.pickupCity) : undefined,
+            dropoffCity: payload?.dropoffCity ? String(payload.dropoffCity) : undefined,
+            vehicleType: payload?.vehicleType ? String(payload.vehicleType) : undefined,
+            liveLocation: payload?.liveLocation as LogisticsDeliveryEvent['liveLocation'],
+            estimatedArrivalAt: payload?.estimatedArrivalAt
+              ? String(payload.estimatedArrivalAt)
+              : undefined,
+          };
+          logisticsDeliveryListenersRef.current.forEach((cb) => cb(ev));
+        };
+
+      sock.on('delivery:updated', forwardLogistics('delivery:updated'));
+      sock.on('delivery:location', forwardLogistics('delivery:location'));
+      sock.on('delivery:request', forwardLogistics('delivery:request'));
+
       sock.on('message:pinned', (update: PinUpdate) => {
         pinListenersRef.current.forEach((cb) => cb(update));
       });
@@ -256,6 +299,13 @@ export function SellerSocketProvider({
     };
   }, []);
 
+  const onLogisticsDeliveryUpdated = useCallback((cb: (e: LogisticsDeliveryEvent) => void) => {
+    logisticsDeliveryListenersRef.current.add(cb);
+    return () => {
+      logisticsDeliveryListenersRef.current.delete(cb);
+    };
+  }, []);
+
   return (
     <SellerSocketContext.Provider
       value={{
@@ -275,6 +325,7 @@ export function SellerSocketProvider({
         onPinUpdated,
         onOfferUpdated,
         onDealUpdated,
+        onLogisticsDeliveryUpdated,
       }}
     >
       {children}

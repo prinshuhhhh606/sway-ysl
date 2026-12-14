@@ -23,6 +23,7 @@ import aiRoutes from '../routes/ai.routes.js';
 import staffRoutes from '../routes/staff.routes.js';
 import savedSearchRoutes from '../routes/savedSearch.routes.js';
 import customerRoutes from '../routes/customer.routes.js';
+import deliveryRoutes from '../routes/delivery.routes.js';
 import publicRoutes from '../routes/public.routes.js';
 import { getFastCacheStats } from '../utils/fastCache.js';
 
@@ -31,7 +32,7 @@ import { getFastCacheStats } from '../utils/fastCache.js';
  * Keeping all route registrations and sub-path summaries in one central file
  * while preserving modular route handlers across `backend/src/routes/`.
  */
-export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
+const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
  {
   prefix: '/health',
   module: 'system',
@@ -217,8 +218,10 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'GET /api/orders/seller',
       'GET /api/orders/buyer',
       'POST /api/orders/listing/:listingId',
+      'POST /api/orders/from-offer/:offerId',
       'GET /api/orders/:id',
       'GET /api/orders/:id/invoice',
+      'PATCH /api/orders/:id/delivery-method',
       'PATCH /api/orders/:id/status',
       'POST /api/orders/:id/payment/initiate',
       'POST /api/orders/:id/payment/verify',
@@ -486,7 +489,59 @@ export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze([
       'POST /api/public/subscribe',
     ],
   },
+  {
+    name: 'Delivery Booking, Dispatch & Rider Panel',
+    prefix: '/delivery',
+    router: deliveryRoutes,
+    endpoints: [
+      'GET /api/delivery/vehicles',
+      'POST /api/delivery/rider/apply',
+      'POST /api/delivery/rider/application-status',
+      'POST /api/delivery/quote',
+      'POST /api/delivery/book',
+      'GET /api/delivery/my-bookings',
+      'GET /api/delivery/seller/orders',
+      'GET /api/delivery/rider/profile',
+      'GET /api/delivery/rider/requests',
+      'POST /api/delivery/rider/register',
+      'PATCH /api/delivery/rider/availability',
+      'GET /api/delivery/:id',
+      'POST /api/delivery/:id/payment/initiate',
+      'POST /api/delivery/:id/payment/verify',
+      'POST /api/delivery/:id/payment/fail',
+      'POST /api/delivery/:id/cancel',
+      'POST /api/delivery/:id/accept',
+      'POST /api/delivery/:id/reject',
+      'POST /api/delivery/:id/reached-pickup',
+      'POST /api/delivery/:id/pickup',
+      'POST /api/delivery/:id/transit',
+      'POST /api/delivery/:id/location',
+      'POST /api/delivery/:id/verify-otp',
+      'POST /api/delivery/:id/fail',
+    ],
+  },
 ]);
+
+function deriveRouterEndpoints(prefix, router) {
+  return (router.stack || [])
+    .filter((layer) => layer.route)
+    .map((layer) => {
+      const method = Object.keys(layer.route.methods)[0].toUpperCase();
+      const routePath = layer.route.path === '/' ? '' : layer.route.path;
+      return `${method} /api${prefix}${routePath}`;
+    });
+}
+
+// Keep the public catalog synchronized with the actual Express routers instead of
+// maintaining a second, manually updated endpoint list.
+export const SWAYYSL_BACKEND_API_CATALOG = Object.freeze(
+  SWAYYSL_BACKEND_API_CATALOG_ENTRIES.map((entry) => ({
+    ...entry,
+    endpoints: entry.router
+      ? deriveRouterEndpoints(entry.prefix, entry.router)
+      : entry.endpoints,
+  }))
+);
 
 
 // @desc    Mount all SWAYYSL backend feature routers, health probe, cache metrics, and endpoint catalog

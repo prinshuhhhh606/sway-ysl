@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 // @access  Internal (Order Workflow)
 // Ye constants Order model ke 'order status enum' operation se related hai — checkout payment se lekar shipping, delivery, cancel aur refund tak ke order states define karta hai.
 export const ORDER_STATUSES = Object.freeze({
+  AWAITING_DELIVERY_SELECTION: 'AWAITING_DELIVERY_SELECTION',
   PENDING_PAYMENT: 'PENDING_PAYMENT',
   NEW: 'NEW',
   CONFIRMED: 'CONFIRMED',
@@ -78,6 +79,19 @@ const orderSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Offer',
       default: null,
+      index: true,
+    },
+    deliveryId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Delivery',
+      default: null,
+      index: true,
+    },
+    negotiatedPriceLocked: { type: Boolean, default: false },
+    deliveryMethod: {
+      type: String,
+      enum: ['', 'SWAYYSL_DELIVERY', 'SELLER_DELIVERY', 'SELF_PICKUP', 'MUTUAL_ARRANGEMENT'],
+      default: '',
     },
     productSnapshot: {
       title: { type: String, trim: true, default: '' },

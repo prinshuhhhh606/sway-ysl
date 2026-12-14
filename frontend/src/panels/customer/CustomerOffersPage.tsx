@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Check, Handshake, MessageSquare, Package, Plus, Undo2, X } from 'lucide-react';
+import { Check, Handshake, MessageSquare, Package, Plus, ShoppingBag, Undo2, X } from 'lucide-react';
 import { sellerApi } from '../../api/seller.api';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { useSellerSocket } from '../../context/SellerSocketContext';
@@ -54,6 +54,7 @@ export function CustomerOffersPage() {
     kind: 'accept' | 'reject' | 'withdraw';
   } | null>(null);
   const [processing, setProcessing] = useState(false);
+  const [busyId, setBusyId] = useState('');
 
   const loadOffers = useCallback(async () => {
     setError('');
@@ -308,6 +309,28 @@ export function CustomerOffersPage() {
                         Decline
                       </button>
                     </>
+                  )}
+                  {offer.status === 'ACCEPTED' && (
+                    <button
+                      type="button"
+                      disabled={busyId === offer._id}
+                      onClick={async () => {
+                        setBusyId(offer._id);
+                        try {
+                          const res = await sellerApi.createOrderFromOffer(offer._id);
+                          const ordId = res.data.data.order?._id;
+                          pushToast('Negotiated price locked! Select delivery method next.');
+                          navigate(ordId ? `/buyer/delivery?orderId=${ordId}` : '/buyer/delivery');
+                        } catch (err) {
+                          pushToast(extractApiError(err, 'Could not proceed to delivery booking.'), 'error');
+                        } finally {
+                          setBusyId('');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-60"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" /> Proceed to Buy
+                    </button>
                   )}
                   {offer.status === 'PENDING' && (
                     <button

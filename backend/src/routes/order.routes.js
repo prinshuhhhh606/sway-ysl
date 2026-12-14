@@ -98,6 +98,48 @@ router.post(
   orderController.createOrder
 );
 
+// @desc    Create price-locked order in AWAITING_DELIVERY_SELECTION from an accepted negotiation offer
+// @route   POST /api/orders/from-offer/:offerId
+// @access  Private (Buyer)
+// Ye route Proceed to Buy button se accepted offer ke locked price par order create karta hai.
+router.post(
+  '/from-offer/:offerId',
+  authorizeRoles(USER_ROLES.BUYER),
+  orderController.createOrderFromOffer
+);
+
+// @desc    Select delivery method on an order before booking or direct arrangement
+// @route   PATCH /api/orders/:id/delivery-method
+// @access  Private (Buyer)
+// Ye route order par delivery method (SWAYYSL Delivery, Seller Delivery, Self Pickup, Mutual) update karta hai.
+router.patch(
+  '/:id/delivery-method',
+  authorizeRoles(USER_ROLES.BUYER),
+  validate(
+    z.object({
+      body: z.object({
+        deliveryMethod: z.enum([
+          'SWAYYSL_DELIVERY',
+          'SELLER_DELIVERY',
+          'SELF_PICKUP',
+          'MUTUAL_ARRANGEMENT',
+        ]),
+        shippingAddress: z
+          .object({
+            fullName: z.string().trim().max(120).optional(),
+            line1: z.string().trim().max(260).optional(),
+            city: z.string().trim().max(80).optional(),
+            state: z.string().trim().max(80).optional(),
+            pincode: z.string().trim().max(12).optional(),
+            phone: z.string().trim().max(24).optional(),
+          })
+          .optional(),
+      }),
+    })
+  ),
+  orderController.selectDeliveryMethod
+);
+
 // @desc    Get detailed order information for authorized participant or admin
 // @route   GET /api/orders/:id
 // @access  Private (Buyer / Seller / Admin / Super Admin)

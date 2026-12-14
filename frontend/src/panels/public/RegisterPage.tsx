@@ -163,6 +163,16 @@ export function RegisterPage() {
             Sign In
           </Link>
         </p>
+
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-3 border-t border-[var(--color-border)] pt-4 text-xs">
+          <Link to="/rider/register" className="font-semibold text-orange-600 hover:underline">
+            Register as Delivery Boy (With Vehicle)
+          </Link>
+          <span className="text-[var(--color-text-subtle)]">·</span>
+          <Link to="/rider/login" className="font-semibold text-orange-600 hover:underline">
+            Delivery Partner Login
+          </Link>
+        </div>
       </div>
     </div>
   );

@@ -30,12 +30,13 @@ import {
   ShoppingBag,
   Sparkles,
   Store,
+  Truck,
   User as UserIcon,
   UserPlus,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { getUserRoles, hasAnyUserRole, hasUserRole, isApprovedSellerUser } from '../../types/auth.types';
+import { getUserRoles, hasAnyUserRole, hasUserRole, isApprovedRiderUser, isApprovedSellerUser } from '../../types/auth.types';
 import { useCompare } from '../../context/CompareContext';
 import { useWishlist } from '../../context/WishlistContext';
 import { sellerApi } from '../../api/seller.api';
@@ -85,6 +86,20 @@ const SELL_MENU_ITEMS = [
     to: '/sell/help',
     description: 'Get assistance with seller onboarding and account management.',
     icon: CircleHelp,
+    primary: false,
+  },
+  {
+    title: 'Delivery Partner Login',
+    to: '/rider/login',
+    description: 'Sign in as a SWAYYSL rider to accept deliveries & verify OTPs.',
+    icon: Truck,
+    primary: false,
+  },
+  {
+    title: 'Register as Delivery Boy',
+    to: '/rider/register',
+    description: 'Join with your Bike, Auto, Mini Pickup, or Cargo vehicle.',
+    icon: UserPlus,
     primary: false,
   },
 ] as const;
@@ -590,6 +605,25 @@ export function Navbar() {
                           className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
                         >
                           <Bell className="h-3.5 w-3.5" /> Saved Searches &amp; Alerts
+                        </Link>
+                        <Link
+                          to="/buyer/delivery"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
+                        >
+                          <ShoppingBag className="h-3.5 w-3.5 text-orange-600" /> My Deliveries &amp; Tracking
+                        </Link>
+                        <Link
+                          to={isApprovedRiderUser(user) ? '/rider' : '/rider/register'}
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
+                        >
+                          <Compass className="h-3.5 w-3.5 text-orange-600" />{' '}
+                          {isApprovedRiderUser(user)
+                            ? 'Delivery Partner Portal'
+                            : user?.riderStatus === 'PENDING'
+                              ? 'Rider Status (Pending)'
+                              : 'Become Delivery Partner'}
                         </Link>
                         {hasUserRole(user, 'BUYER') || !hasAnyUserRole(user, ['ADMIN', 'SUPER_ADMIN']) ? (
                           <div className="my-1 border-y border-[var(--color-border)]/70 py-1.5">
@@ -1161,6 +1195,12 @@ export function Navbar() {
                   </Link>
                   <Link to="/register" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold">
                     Create Account
+                  </Link>
+                  <Link to="/rider/login" onClick={() => setMobileOpen(false)} className="rounded-xl border border-orange-200 bg-orange-50 p-2.5 font-semibold text-orange-700">
+                    Delivery Boy Login
+                  </Link>
+                  <Link to="/rider/register" onClick={() => setMobileOpen(false)} className="rounded-xl border border-orange-200 bg-orange-50 p-2.5 font-semibold text-orange-700">
+                    Rider Register
                   </Link>
                 </>
               )}

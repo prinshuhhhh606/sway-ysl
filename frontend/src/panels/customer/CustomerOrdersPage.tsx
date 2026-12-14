@@ -335,6 +335,19 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
                 {/* Actions */}
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex flex-wrap items-center gap-2">
+                    {!['CANCELLED', 'REJECTED', 'REFUNDED', 'DELIVERED'].includes(order.status) && (
+                      <Link
+                        to={
+                          order.deliveryId
+                            ? `/buyer/delivery?booking=${order.deliveryId}`
+                            : `/buyer/delivery?orderId=${order._id}`
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-orange-700"
+                      >
+                        <Truck className="h-3.5 w-3.5" />
+                        {order.deliveryId ? 'Track SWAYYSL Delivery' : 'Choose Gadi & Book Delivery'}
+                      </Link>
+                    )}
                     <button
                       type="button"
                       onClick={() => openInvoice(order._id)}

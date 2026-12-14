@@ -11,7 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { isApprovedSellerUser, type SellerAccountStatus } from '../../types/auth.types';
+import { isApprovedRiderUser, isApprovedSellerUser, type SellerAccountStatus } from '../../types/auth.types';
 
 export function getSellerStatusMeta(status?: SellerAccountStatus): {
   status: SellerAccountStatus;
@@ -289,6 +289,16 @@ export function RoleSwitcher({
               {user.sellerStatus && user.sellerStatus !== 'NOT_APPLIED'
                 ? 'View Seller Application'
                 : 'Become a Seller'}
+            </Link>
+            <Link
+              to={isApprovedRiderUser(user) ? '/rider' : '/rider/register'}
+              className="btn-soft inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold"
+            >
+              {isApprovedRiderUser(user)
+                ? 'Delivery Partner Portal'
+                : user.riderStatus === 'PENDING'
+                  ? 'Rider Approval Pending'
+                  : 'Become Delivery Partner'}
             </Link>
           </>
         )}

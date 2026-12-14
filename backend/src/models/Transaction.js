@@ -6,6 +6,9 @@ import mongoose from 'mongoose';
 // Ye constants Transaction model ke 'ledger transaction types enum' operation se related hai — order payment, platform fee, seller payout, refund aur promotion spend types define karta hai.
 export const TRANSACTION_TYPES = Object.freeze({
   ORDER_PAYMENT: 'ORDER_PAYMENT',
+  DELIVERY_PAYMENT: 'DELIVERY_PAYMENT',
+  DELIVERY_REFUND: 'DELIVERY_REFUND',
+  RIDER_EARNING: 'RIDER_EARNING',
   PLATFORM_FEE: 'PLATFORM_FEE',
   PAYOUT: 'PAYOUT',
   REFUND: 'REFUND',
@@ -36,6 +39,7 @@ const transactionSchema = new mongoose.Schema(
       index: true,
     },
     orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null },
+    deliveryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Delivery', default: null, index: true },
     promotionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Promotion', default: null },
     type: {
       type: String,

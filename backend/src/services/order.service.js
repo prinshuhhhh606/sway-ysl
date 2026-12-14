@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
+import { DELIVERY_METHODS } from '../models/Delivery.js';
 import { Deal, DEAL_STATUSES } from '../models/Deal.js';
 import { Listing, LISTING_STATUSES, INVENTORY_STATUSES } from '../models/Listing.js';
 import { Offer, OFFER_STATUSES } from '../models/Offer.js';
@@ -22,6 +23,7 @@ import { initiateOrderRefund } from './payment.service.js';
 import { emitAdminEvent, emitToUser } from '../socket/index.js';
 
 const ALLOWED_SELLER_TRANSITIONS = {
+  [ORDER_STATUSES.AWAITING_DELIVERY_SELECTION]: [ORDER_STATUSES.CANCELLED],
   [ORDER_STATUSES.PENDING_PAYMENT]: [ORDER_STATUSES.CONFIRMED, ORDER_STATUSES.CANCELLED],
   [ORDER_STATUSES.NEW]: [
     ORDER_STATUSES.CONFIRMED,
@@ -1028,6 +1030,7 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
     throw new ApiError(403, 'Not authorized');
   }
   if (![
+    ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
     ORDER_STATUSES.PENDING_PAYMENT,
     ORDER_STATUSES.NEW,
     ORDER_STATUSES.CONFIRMED,
@@ -1120,5 +1123,334 @@ export async function generateOrderInvoice(orderId, userId, userRole, sellerTena
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus,
     orderStatus: order.status,
+  };
+}
+
+// @desc    Create a price-locked order in AWAITING_DELIVERY_SELECTION from an ACCEPTED negotiation offer
+// @layer   Service
+// @access  Private (Offer Buyer)
+// Ye function order service ke 'createOrderFromAcceptedOffer' operation se related hai — buyer ke Proceed to Buy click par negotiated price lock karke AWAITING_DELIVERY_SELECTION order banata hai.
+export async function createOrderFromAcceptedOffer(buyerUser, offerId, payload = {}) {
+  if (!mongoose.Types.ObjectId.isValid(offerId)) {
+    throw new ApiError(400, 'Invalid accepted offer ID');
+  }
+
+  const offer = await Offer.findById(offerId);
+  if (!offer) throw new ApiError(404, 'Accepted offer not found');
+  if (offer.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to create an order for this offer');
+  }
+  if (offer.status !== OFFER_STATUSES.ACCEPTED) {
+    throw new ApiError(400, `Only ACCEPTED offers can proceed to order (current status: ${offer.status})`);
+  }
+
+  const listing = await Listing.findById(offer.listingId);
+  if (!listing) throw new ApiError(404, 'Listing associated with offer not found');
+
+  const existingOrder = await Order.findOne({
+    offerId: offer._id,
+    buyerId: buyerUser._id,
+    status: { $nin: [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED] },
+  });
+  if (existingOrder) {
+    return { order: existingOrder, listing, offer, idempotent: true };
+  }
+
+  if (listing.sellerId.toString() === buyerUser._id.toString()) {
+    throw new ApiError(400, 'Sellers cannot purchase their own listing');
+  }
+  if (![LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED].includes(listing.status)) {
+    throw new ApiError(400, `Listing is currently ${listing.status} and unavailable for purchase`);
+  }
+
+  const sellerProfile = await Seller.findOne({ userId: listing.sellerId }).select(
+    'displayName businessName approvalStatus suspensionStatus isActive city state'
+  );
+  if (
+    !sellerProfile ||
+    sellerProfile.isActive === false ||
+    sellerProfile.suspensionStatus === 'SUSPENDED' ||
+    sellerProfile.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
+  ) {
+    throw new ApiError(400, 'Seller account is not approved or currently suspended');
+  }
+
+  const quantity = Math.max(1, Number(offer.quantity || 1));
+  const unitPrice = Math.max(1, Number(offer.counterPrice || offer.offeredPrice));
+  const itemPrice = unitPrice * quantity;
+
+  const conflictingOrder = await Order.findOne({
+    listingId: listing._id,
+    offerId: { $ne: offer._id },
+    status: {
+      $in: [
+        ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+        ORDER_STATUSES.PENDING_PAYMENT,
+        ORDER_STATUSES.CONFIRMED,
+        ORDER_STATUSES.ACCEPTED,
+        ORDER_STATUSES.PROCESSING,
+        ORDER_STATUSES.SHIPPED,
+        ORDER_STATUSES.OUT_FOR_DELIVERY,
+        ORDER_STATUSES.DELIVERED,
+      ],
+    },
+  });
+  if (conflictingOrder && Number(listing.inventoryQuantity || 1) <= 1) {
+    throw new ApiError(409, 'Another order is already active for this single-item listing');
+  }
+
+  let claimedReservation = await Reservation.findOneAndUpdate(
+    {
+      offerId: offer._id,
+      buyerId: buyerUser._id,
+      status: RESERVATION_STATUSES.ACTIVE,
+    },
+    { $set: { status: RESERVATION_STATUSES.CONVERTED } },
+    { returnDocument: 'after' }
+  );
+  if (!claimedReservation) {
+    claimedReservation = await Reservation.findOneAndUpdate(
+      {
+        listingId: listing._id,
+        buyerId: buyerUser._id,
+        status: RESERVATION_STATUSES.ACTIVE,
+        expiresAt: { $gt: new Date() },
+      },
+      { $set: { status: RESERVATION_STATUSES.CONVERTED } },
+      { returnDocument: 'after' }
+    );
+  }
+
+  let updatedListing = null;
+  try {
+    if (claimedReservation) {
+      updatedListing = await Listing.findOneAndUpdate(
+        {
+          _id: listing._id,
+          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+          inventoryQuantity: { $gte: quantity },
+        },
+        {
+          $inc: {
+            inventoryQuantity: -quantity,
+            reservedQuantity: -(claimedReservation.quantity || quantity),
+          },
+        },
+        { returnDocument: 'after' }
+      );
+      if (updatedListing && updatedListing.reservedQuantity < 0) {
+        updatedListing.reservedQuantity = 0;
+        await updatedListing.save();
+      }
+    } else {
+      updatedListing = await Listing.findOneAndUpdate(
+        {
+          _id: listing._id,
+          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+          inventoryQuantity: { $gte: quantity },
+        },
+        { $inc: { inventoryQuantity: -quantity } },
+        { returnDocument: 'after' }
+      );
+    }
+
+    if (!updatedListing) {
+      throw new ApiError(409, 'Listing inventory is no longer available for this accepted offer');
+    }
+
+    if (updatedListing.inventoryQuantity <= 0) {
+      updatedListing.inventoryStatus = INVENTORY_STATUSES.OUT_OF_STOCK;
+      await updatedListing.save();
+    }
+
+    const commissionRate = await getCommissionRate();
+    const platformFee = Math.round(itemPrice * commissionRate);
+    const sellerUserDoc = await User.findById(listing.sellerId).select('name');
+    const coverImg =
+      listing.images?.find((im) => im.isCover)?.url || listing.images?.[0]?.url || '';
+    const orderNumber = `ORD-${Date.now().toString().slice(-6)}-${crypto
+      .randomBytes(2)
+      .toString('hex')
+      .toUpperCase()}`;
+
+    const order = await Order.create({
+      orderNumber,
+      listingId: listing._id,
+      sellerId: listing.sellerId,
+      buyerId: buyerUser._id,
+      offerId: offer._id,
+      negotiatedPriceLocked: true,
+      productSnapshot: {
+        title: listing.title,
+        price: unitPrice,
+        originalPrice: listing.price,
+        image: coverImg,
+        condition: listing.condition || 'Good',
+        category: listing.category || '',
+        sellerName:
+          sellerProfile.businessName ||
+          sellerProfile.displayName ||
+          sellerUserDoc?.name ||
+          'SWAYYSL Seller',
+        locationCity: listing.location?.city || '',
+      },
+      quantity,
+      itemPrice,
+      discountAmount: Math.max(0, Number(listing.price || unitPrice) * quantity - itemPrice),
+      deliveryCharges: 0,
+      taxAmount: 0,
+      platformFee,
+      totalAmount: itemPrice,
+      deliveryMode: 'LOCAL_PICKUP',
+      deliveryMethod: '',
+      status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+      paymentStatus: PAYMENT_STATUSES.PENDING,
+      paymentMethod: 'COD',
+      idempotencyKey: payload.idempotencyKey || `offer:${offer._id.toString()}`,
+      shippingAddress: {
+        fullName: payload.fullName || buyerUser.name,
+        line1: payload.line1 || buyerUser.location?.area || buyerUser.location?.city || 'Awaiting Delivery Confirmation',
+        city: payload.city || buyerUser.location?.city || listing.location?.city || '',
+        state: payload.state || buyerUser.location?.state || listing.location?.state || '',
+        pincode: payload.pincode || buyerUser.location?.pincode || listing.location?.pincode || '',
+        maskedPhone: maskPhone(payload.phone || buyerUser.phone || ''),
+      },
+      statusHistory: [
+        {
+          status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+          note: `Order created from accepted offer at locked price ₹${itemPrice.toLocaleString('en-IN')}. Awaiting customer delivery method selection.`,
+          actorId: buyerUser._id,
+          updatedAt: new Date(),
+        },
+      ],
+    });
+
+    await upsertBuyerLead({
+      sellerId: listing.sellerId,
+      buyerId: buyerUser._id,
+      listingId: listing._id,
+      source: 'OFFER',
+      status: 'CONVERTED',
+      priority: 'HIGH',
+    });
+
+    await createNotification({
+      userId: listing.sellerId,
+      type: NOTIFICATION_TYPES.NEW_ORDER,
+      category: 'ORDERS',
+      title: `Negotiated order created (${orderNumber})`,
+      body: `${buyerUser.name} locked ₹${itemPrice.toLocaleString('en-IN')} for "${listing.title}" and is selecting delivery.`,
+      link: '/seller/deliveries',
+      metadata: { orderId: order._id, offerId: offer._id },
+    });
+
+    emitToUser(listing.sellerId, 'deal:updated', {
+      orderId: order._id.toString(),
+      offerId: offer._id.toString(),
+      status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+    });
+
+    return { order, listing: updatedListing, offer, idempotent: false };
+  } catch (err) {
+    if (claimedReservation) {
+      await Reservation.updateOne(
+        { _id: claimedReservation._id },
+        { $set: { status: RESERVATION_STATUSES.ACTIVE } }
+      ).catch(() => {});
+    }
+    if (updatedListing) {
+      await Listing.updateOne(
+        { _id: listing._id },
+        {
+          $inc: {
+            inventoryQuantity: quantity,
+            ...(claimedReservation ? { reservedQuantity: claimedReservation.quantity || quantity } : {}),
+          },
+          $set: {
+            inventoryStatus: claimedReservation ? INVENTORY_STATUSES.RESERVED : INVENTORY_STATUSES.AVAILABLE,
+          },
+        }
+      ).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+// @desc    Save customer delivery method selection (SWAYYSL Delivery / Seller Delivery / Self Pickup / Mutual Arrangement)
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function buyer ko eligible delivery method choose karne deta hai aur SWAYYSL_DELIVERY chhodkar baaki modes par order confirm karta hai.
+export async function selectOrderDeliveryMethod(orderId, buyerUser, payload = {}) {
+  const order = await Order.findById(orderId);
+  if (!order) throw new ApiError(404, 'Order not found');
+  if (order.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to update delivery method on this order');
+  }
+  if (
+    [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED, ORDER_STATUSES.DELIVERED].includes(
+      order.status
+    )
+  ) {
+    throw new ApiError(400, `Cannot change delivery method when order is ${order.status}`);
+  }
+
+  const method = String(payload.deliveryMethod || '').toUpperCase();
+  if (!Object.values(DELIVERY_METHODS).includes(method)) {
+    throw new ApiError(400, 'Invalid delivery method selected');
+  }
+
+  const listing = await Listing.findById(order.listingId);
+  if (
+    listing &&
+    Array.isArray(listing.supportedDeliveryMethods) &&
+    listing.supportedDeliveryMethods.length > 0 &&
+    !listing.supportedDeliveryMethods.includes(method)
+  ) {
+    throw new ApiError(400, `${method} is not supported for this listing`);
+  }
+
+  order.deliveryMethod = method;
+  if (method === DELIVERY_METHODS.SELF_PICKUP) {
+    order.deliveryMode = 'LOCAL_PICKUP';
+  }
+  if (payload.shippingAddress) {
+    order.shippingAddress = {
+      ...order.shippingAddress,
+      fullName: payload.shippingAddress.fullName || order.shippingAddress?.fullName || buyerUser.name,
+      line1: payload.shippingAddress.line1 || order.shippingAddress?.line1 || '',
+      city: payload.shippingAddress.city || order.shippingAddress?.city || '',
+      state: payload.shippingAddress.state || order.shippingAddress?.state || '',
+      pincode: payload.shippingAddress.pincode || order.shippingAddress?.pincode || '',
+      maskedPhone: payload.shippingAddress.phone
+        ? maskPhone(payload.shippingAddress.phone)
+        : order.shippingAddress?.maskedPhone || '',
+    };
+  }
+
+  if (method !== DELIVERY_METHODS.SWAYYSL_DELIVERY && order.status === ORDER_STATUSES.AWAITING_DELIVERY_SELECTION) {
+    order.status = ORDER_STATUSES.CONFIRMED;
+  }
+
+  order.statusHistory.push({
+    status: order.status,
+    note: `Customer selected delivery method: ${method}`,
+    actorId: buyerUser._id,
+    updatedAt: new Date(),
+  });
+  await order.save();
+
+  await createNotification({
+    userId: order.sellerId,
+    type: NOTIFICATION_TYPES.NEW_ORDER,
+    category: 'DELIVERY',
+    title: `Delivery method chosen for ${order.orderNumber}`,
+    body: `${buyerUser.name} selected ${method.replace(/_/g, ' ')}.`,
+    link: '/seller/deliveries',
+    metadata: { orderId: order._id, deliveryMethod: method },
+  });
+
+  return {
+    order,
+    availableMethods: listing?.supportedDeliveryMethods || Object.values(DELIVERY_METHODS),
   };
 }

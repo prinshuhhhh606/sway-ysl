@@ -180,6 +180,42 @@ export function initSocket(server) {
       }
     });
 
+    // @desc    Join an authorized live delivery tracking room for real-time GPS & milestone updates
+    // @layer   Socket Event Handler
+    // @access  Private (Delivery Buyer / Seller / Assigned Rider / Admin)
+    // Ye handler delivery participant ya admin verify hone par hi live delivery tracking room join karwata hai.
+    socket.on('delivery:join', async (deliveryId) => {
+      try {
+        if (!deliveryId || !mongoose.Types.ObjectId.isValid(deliveryId)) return;
+        const [{ Delivery }, { USER_ROLES }] = await Promise.all([
+          import('../models/Delivery.js'),
+          import('../models/User.js'),
+        ]);
+        const delivery = await Delivery.findById(deliveryId).select('buyerId sellerId riderUserId');
+        if (!delivery) return;
+        const isAdmin = (userRoles || []).some((r) => [USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN].includes(r));
+        const isParticipant =
+          delivery.buyerId?.toString() === userId ||
+          delivery.sellerId?.toString() === userId ||
+          delivery.riderUserId?.toString() === userId;
+        if (isAdmin || isParticipant) {
+          socket.join(`delivery:${deliveryId}`);
+        }
+      } catch (err) {
+        logger.warn('Failed delivery room join', { error: err.message });
+      }
+    });
+
+    // @desc    Leave a live delivery tracking room
+    // @layer   Socket Event Handler
+    // @access  Private
+    // Ye handler delivery tracking room se socket disconnect/leave karwata hai.
+    socket.on('delivery:leave', (deliveryId) => {
+      if (deliveryId) {
+        socket.leave(`delivery:${deliveryId}`);
+      }
+    });
+
     // @desc    Relay real-time typing indicator to other conversation participant after access check
     // @layer   Socket Event Handler
     // @access  Private (Conversation Participant)
@@ -273,6 +309,15 @@ export function disconnectUserSockets(userId, reason = 'SESSION_REVOKED') {
 export function emitToUser(userId, event, payload) {
   if (!ioInstance || !userId) return;
   ioInstance.to(`user:${userId.toString()}`).emit(event, payload);
+}
+
+// @desc    Broadcast live GPS tracking or status event to an authorized delivery room
+// @layer   Socket Emitter
+// @access  Internal
+// Ye helper delivery room subscribers (buyer, seller, assigned rider, admin) ko real-time updates bhejta hai.
+export function emitToDelivery(deliveryId, event, payload) {
+  if (!ioInstance || !deliveryId) return;
+  ioInstance.to(`delivery:${deliveryId.toString()}`).emit(event, payload);
 }
 
 // @desc    Emit a real-time Socket.IO event to seller owner and authorized staff tenant room

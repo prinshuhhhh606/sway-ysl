@@ -1,4 +1,4 @@
-export type UserRole = 'BUYER' | 'SELLER' | 'ADMIN' | 'SUPER_ADMIN';
+export type UserRole = 'BUYER' | 'SELLER' | 'RIDER' | 'ADMIN' | 'SUPER_ADMIN';
 
 export type SellerAccountStatus =
   | 'NOT_APPLIED'
@@ -7,6 +7,13 @@ export type SellerAccountStatus =
   | 'REJECTED'
   | 'SUSPENDED'
   | 'BLOCKED';
+
+export type RiderAccountStatus =
+  | 'NOT_APPLIED'
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'SUSPENDED';
 
 export function getUserRoles(user?: { roles?: UserRole[]; role?: string } | null): UserRole[] {
   if (!user) return [];
@@ -24,6 +31,13 @@ export function isApprovedSellerUser(
 ): boolean {
   if (!user) return false;
   return hasUserRole(user, 'SELLER') && user.sellerStatus === 'APPROVED';
+}
+
+export function isApprovedRiderUser(
+  user?: { roles?: UserRole[]; role?: string; riderStatus?: RiderAccountStatus } | null
+): boolean {
+  if (!user) return false;
+  return hasUserRole(user, 'RIDER') && user.riderStatus === 'APPROVED';
 }
 
 export function hasUserRole(
@@ -55,6 +69,7 @@ export type AdminPermission =
   | 'MANAGE_DISPUTES'
   | 'MANAGE_CMS'
   | 'MANAGE_FINANCE'
+  | 'MANAGE_DELIVERIES'
   | 'VIEW_ANALYTICS'
   | 'VIEW_SECURITY'
   | 'READ_ONLY';
@@ -96,6 +111,7 @@ export interface User {
   role?: UserRole;
   activeRole?: UserRole;
   sellerStatus?: SellerAccountStatus;
+  riderStatus?: RiderAccountStatus;
   profileImage?: string;
   location?: UserLocation;
   preferredLocation?: PreferredLocation;

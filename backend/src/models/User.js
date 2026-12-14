@@ -8,6 +8,7 @@ import bcrypt from 'bcryptjs';
 export const USER_ROLES = Object.freeze({
   BUYER: 'BUYER',
   SELLER: 'SELLER',
+  RIDER: 'RIDER',
   ADMIN: 'ADMIN',
   SUPER_ADMIN: 'SUPER_ADMIN',
 });
@@ -25,8 +26,21 @@ export const SELLER_STATUSES = Object.freeze({
   BLOCKED: 'BLOCKED',
 });
 
+// @desc    Delivery Partner / Rider Onboarding & Approval Statuses Enum
+// @layer   Model / Constants
+// @access  Internal (Unified Rider Lifecycle)
+// Ye constants User model ke 'rider status enum' operation se related hai — Admin approval se pehle RIDER access lock rakhne ke liye states define karta hai.
+export const RIDER_STATUSES = Object.freeze({
+  NOT_APPLIED: 'NOT_APPLIED',
+  PENDING: 'PENDING',
+  APPROVED: 'APPROVED',
+  REJECTED: 'REJECTED',
+  SUSPENDED: 'SUSPENDED',
+});
+
 const ROLE_ORDER = [
   USER_ROLES.BUYER,
+  USER_ROLES.RIDER,
   USER_ROLES.SELLER,
   USER_ROLES.ADMIN,
   USER_ROLES.SUPER_ADMIN,
@@ -36,6 +50,7 @@ const PRIVILEGE_ORDER = [
   USER_ROLES.SUPER_ADMIN,
   USER_ROLES.ADMIN,
   USER_ROLES.SELLER,
+  USER_ROLES.RIDER,
   USER_ROLES.BUYER,
 ];
 
@@ -109,11 +124,16 @@ export function resolveSafeActiveRole(rolesInput, requestedActiveRole, sellerSta
   ) {
     return USER_ROLES.SELLER;
   }
+  if (requestedActiveRole === USER_ROLES.RIDER && effective.includes(USER_ROLES.RIDER)) {
+    return USER_ROLES.RIDER;
+  }
   if (requestedActiveRole === USER_ROLES.BUYER && effective.includes(USER_ROLES.BUYER)) {
     return USER_ROLES.BUYER;
   }
   if (effective.includes(USER_ROLES.SUPER_ADMIN)) return USER_ROLES.SUPER_ADMIN;
   if (effective.includes(USER_ROLES.ADMIN)) return USER_ROLES.ADMIN;
+  if (effective.includes(USER_ROLES.BUYER)) return USER_ROLES.BUYER;
+  if (effective.includes(USER_ROLES.RIDER)) return USER_ROLES.RIDER;
   return USER_ROLES.BUYER;
 }
 
@@ -193,6 +213,12 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: Object.values(SELLER_STATUSES),
       default: SELLER_STATUSES.NOT_APPLIED,
+      index: true,
+    },
+    riderStatus: {
+      type: String,
+      enum: Object.values(RIDER_STATUSES),
+      default: RIDER_STATUSES.NOT_APPLIED,
       index: true,
     },
     profileImage: {
@@ -313,6 +339,7 @@ userSchema.pre('validate', function syncMultiRoles() {
   }
   this.role = getPrimaryRole(this.roles, this.role);
   this.sellerStatus = this.sellerStatus || SELLER_STATUSES.NOT_APPLIED;
+  this.riderStatus = this.riderStatus || RIDER_STATUSES.NOT_APPLIED;
   this.activeRole = resolveSafeActiveRole(this.roles, this.activeRole, this.sellerStatus);
 });
 
@@ -321,7 +348,7 @@ userSchema.pre('validate', function syncMultiRoles() {
 // @access  Internal (Password Security)
 // Ye hook User model ke 'bcrypt password hashing' operation se related hai — password field change hone par 12-round bcrypt salt se password hash karta hai.
 userSchema.pre('save', async function hashPassword() {
-  if (!this.isModified('password')) return;
+  if (!this.isModified('password') || this._passwordPreHashed) return;
   const salt = await bcrypt.genSalt(12);
   this.password = await bcrypt.hash(this.password, salt);
 });
@@ -366,6 +393,7 @@ userSchema.methods.hasAnyRole = function hasAnyRole(...targetRoles) {
 userSchema.methods.toPublicProfile = function toPublicProfile() {
   const effectiveRoles = this.getEffectiveRoles();
   const sellerStatus = this.sellerStatus || SELLER_STATUSES.NOT_APPLIED;
+  const riderStatus = this.riderStatus || RIDER_STATUSES.NOT_APPLIED;
   const activeRole = resolveSafeActiveRole(effectiveRoles, this.activeRole, sellerStatus);
   return {
     id: this._id,
@@ -376,6 +404,7 @@ userSchema.methods.toPublicProfile = function toPublicProfile() {
     role: getPrimaryRole(effectiveRoles),
     activeRole,
     sellerStatus,
+    riderStatus,
     profileImage: this.profileImage,
     location: this.location,
     preferredLocation: this.preferredLocation,
