@@ -83,22 +83,26 @@ export function SellerSettingsPage() {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
 
   const loadSettings = async () => {
-    const [profRes, secRes] = await Promise.all([
-      sellerApi.getProfile(),
-      sellerApi.getSecurityCenter().catch(() => null),
-    ]);
-    const { seller: s, providers: p } = profRes.data.data;
-    setSeller(s);
-    setProviders(p || {});
-    setEmailPrefs(s.emailPreferences);
-    setNotifPrefs(s.notificationPreferences);
-    setPrivacy(s.privacySettings);
+    try {
+      const [profRes, secRes] = await Promise.all([
+        sellerApi.getProfile(),
+        sellerApi.getSecurityCenter().catch(() => null),
+      ]);
+      const { seller: s, providers: p } = profRes.data.data;
+      setSeller(s);
+      setProviders(p || {});
+      setEmailPrefs(s.emailPreferences);
+      setNotifPrefs(s.notificationPreferences);
+      setPrivacy(s.privacySettings);
 
-    if (secRes?.data?.data) {
-      setSessions(secRes.data.data.sessions || []);
-      setTwoFaEnabled(Boolean(secRes.data.data.verification?.twoFactorEnabled));
-      const catPrefs = (secRes.data.data.notificationPreferences as { categories?: typeof notifCategories })?.categories;
-      if (catPrefs) setNotifCategories(catPrefs);
+      if (secRes?.data?.data) {
+        setSessions(secRes.data.data.sessions || []);
+        setTwoFaEnabled(Boolean(secRes.data.data.verification?.twoFactorEnabled));
+        const catPrefs = (secRes.data.data.notificationPreferences as { categories?: typeof notifCategories })?.categories;
+        if (catPrefs) setNotifCategories(catPrefs);
+      }
+    } catch {
+      setError('Could not load security and verification settings.');
     }
   };
 
@@ -201,6 +205,36 @@ export function SellerSettingsPage() {
     }
   };
 
+  const handleSendPhoneOtp = async () => {
+    setError('');
+    try {
+      await sellerApi.sendPhoneOtp();
+      setFeedback('Verification OTP sent to your registered mobile number.');
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not send SMS OTP.'
+      );
+    }
+  };
+
+  const handleVerifyPhoneOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!seller?.phone || !phoneOtp.trim()) return;
+    setError('');
+    try {
+      await sellerApi.verifyPhoneOtp({ phone: seller.phone, otp: phoneOtp.trim() });
+      setPhoneOtp('');
+      setFeedback('Mobile number verified!');
+      await Promise.all([loadSettings(), refreshUser()]);
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Invalid mobile OTP.'
+      );
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -220,27 +254,42 @@ export function SellerSettingsPage() {
   };
 
   const handleRevokeSession = async (sessionId: string) => {
-    await sellerApi.revokeSession(sessionId);
-    setFeedback('Device session revoked.');
-    await loadSettings();
+    setError('');
+    try {
+      await sellerApi.revokeSession(sessionId);
+      setFeedback('Device session revoked.');
+      await loadSettings();
+    } catch {
+      setError('Could not revoke device session.');
+    }
   };
 
   const handleFraudSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await sellerApi.submitFraudReport({
-      targetType: fraudType,
-      targetId: fraudTargetId.trim() || 'UNSPECIFIED',
-      reason: fraudReason,
-    });
-    setFraudTargetId('');
-    setFraudReason('');
-    setFeedback('Fraud / trust report submitted cleanly.');
+    setError('');
+    try {
+      await sellerApi.submitFraudReport({
+        targetType: fraudType,
+        targetId: fraudTargetId.trim() || 'UNSPECIFIED',
+        reason: fraudReason,
+      });
+      setFraudTargetId('');
+      setFraudReason('');
+      setFeedback('Fraud / trust report submitted cleanly.');
+    } catch {
+      setError('Could not submit fraud report.');
+    }
   };
 
   const handleUnblock = async (userId: string) => {
-    await sellerApi.unblockUser(userId);
-    setFeedback('User unblocked.');
-    await loadSettings();
+    setError('');
+    try {
+      await sellerApi.unblockUser(userId);
+      setFeedback('User unblocked.');
+      await loadSettings();
+    } catch {
+      setError('Could not unblock user.');
+    }
   };
 
   const handleDeleteAccount = async (e: React.FormEvent) => {
@@ -338,22 +387,27 @@ export function SellerSettingsPage() {
             </span>
           </div>
           {providers.smsConfigured ? (
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={phoneOtp}
-                onChange={(e) => setPhoneOtp(e.target.value)}
-                placeholder="Mobile OTP"
-                className="seller-input flex-1 rounded-xl px-3 py-2 text-xs"
-              />
+            <form onSubmit={handleVerifyPhoneOtp} className="space-y-2">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={phoneOtp}
+                  onChange={(e) => setPhoneOtp(e.target.value)}
+                  placeholder="Mobile OTP"
+                  className="seller-input flex-1 rounded-xl px-3 py-2 text-xs"
+                />
+                <button type="submit" className="seller-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold">
+                  Verify
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => sellerApi.sendPhoneOtp()}
-                className="seller-btn-secondary rounded-xl px-3 py-2 text-xs font-semibold"
+                onClick={handleSendPhoneOtp}
+                className="text-xs font-semibold text-orange-600 hover:underline"
               >
-                Send SMS
+                Send / Resend SMS OTP
               </button>
-            </div>
+            </form>
           ) : (
             <p className="text-xs text-slate-500">
               Requires backend <code>SMS_PROVIDER</code> configuration.

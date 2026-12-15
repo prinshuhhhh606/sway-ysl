@@ -159,7 +159,7 @@ export function BuyerDashboardPage() {
           <Link to="/saved-searches" className="btn-soft inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold">
             <Search className="h-3.5 w-3.5 text-[var(--color-primary)]" /> Saved Searches
           </Link>
-          <Link to="/seller" className="btn-soft inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold">
+          <Link to="/become-seller" className="btn-soft inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold">
             <PlusCircle className="h-3.5 w-3.5 text-emerald-600" /> Seller Studio
           </Link>
           <Link to="/voice-assistant" className="btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold">

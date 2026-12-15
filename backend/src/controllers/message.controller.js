@@ -3,6 +3,7 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
 import * as messageService from '../services/message.service.js';
 import { persistValidatedUpload } from '../middleware/upload.middleware.js';
+import { ACTIVE_PANELS } from '../models/User.js';
 
 // @desc    Start New Buyer-Seller Listing Enquiry or Open Existing Conversation Thread
 // @route   POST /api/listings/:id/enquire
@@ -22,7 +23,10 @@ export const startEnquiry = asyncHandler(async (req, res) => {
 // @access  Private (Authenticated User)
 // Ye function message controller ke 'get conversations' operation se related hai — user ke saare active/archived chats, unread counts aur online status list karta hai.
 export const getConversations = asyncHandler(async (req, res) => {
-  const conversations = await messageService.listConversations(req.user._id, req.query);
+  const conversations = await messageService.listConversations(req.user._id, {
+    ...req.query,
+    role: req.activePanel === ACTIVE_PANELS.SELLER ? 'seller' : 'buyer',
+  });
   res.status(200).json(new ApiResponse(200, { conversations }, 'Conversations fetched'));
 });
 
@@ -44,7 +48,7 @@ export const getMessages = asyncHandler(async (req, res) => {
 // @access  Private (Conversation Participants Only)
 // Ye function message controller ke 'post message' operation se related hai — block check aur anti-scam scan ke baad message DB mein save karke Socket.IO par real-time emit karta hai.
 export const postMessage = asyncHandler(async (req, res) => {
-  const data = await messageService.sendMessage(req.user, req.body);
+  const data = await messageService.sendMessage(req.user, req.body, req.activePanel);
   res.status(201).json(new ApiResponse(201, data, 'Message sent'));
 });
 

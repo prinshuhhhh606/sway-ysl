@@ -8,6 +8,7 @@ import {
 } from '../models/SellerStaff.js';
 import { SellerVerification } from '../models/SellerVerification.js';
 import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
+import { requirePermission } from './panel.middleware.js';
 export { requireApprovedSeller } from './role.middleware.js';
 
 export const ALL_SELLER_PERMISSIONS = Object.values(STAFF_PERMISSIONS);
@@ -81,27 +82,7 @@ export async function resolveSellerTenant(req, _res, next) {
 // @access  Private (Seller Owner / Permitted Staff)
 // Ye middleware function sellerTenant module ke 'requireStaffPermission' operation se related hai — store owner ko allow karta hai aur staff ke assigned permissions[] verify karta hai.
 export function requireStaffPermission(...requiredPermissions) {
-  // @desc    Evaluate sellerStaffRole owner bypass or granted staff permissions array
-  // @layer   Express Middleware Handler
-  // @access  Internal
-  // Ye handler check karta hai ki acting staff user ke paas required module permission maujood hai.
-  return (req, _res, next) => {
-    if (!req.user) {
-      return next(new ApiError(401, 'Authentication required'));
-    }
-    const role = req.sellerStaffRole || STAFF_ROLES.OWNER;
-    if (role === STAFF_ROLES.OWNER) {
-      return next();
-    }
-    const granted = req.sellerPermissions || [];
-    const allowed = requiredPermissions.some((p) => granted.includes(p));
-    if (!allowed) {
-      return next(
-        new ApiError(403, `Missing required seller permission: ${requiredPermissions.join(' or ')}`)
-      );
-    }
-    return next();
-  };
+  return requirePermission(...requiredPermissions);
 }
 
 // @desc    Block write mutations when the target seller tenant is currently suspended

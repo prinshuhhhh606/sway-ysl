@@ -31,6 +31,7 @@ export function getAccessToken() {
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
+  timeout: 25000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -40,6 +41,7 @@ const FAST_CACHEABLE_PREFIXES = [
   '/listings/public',
   '/listings/discover',
   '/listings/compare',
+  '/delivery/vehicles',
   '/categories',
   '/public/settings',
   '/public/cms',
@@ -131,6 +133,9 @@ apiClient.interceptors.response.use(
           })
           .catch(() => {
             setAccessToken(null);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('swayysl:session-expired'));
+            }
             return null;
           })
           .finally(() => {

@@ -10,6 +10,11 @@ import {
 import { validate } from '../middleware/validate.middleware.js';
 import { USER_ROLES } from '../models/User.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
+import {
+  requireCustomerPanel,
+  requirePanelRole,
+  requireSellerPanel,
+} from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Require authenticated active account and resolve seller tenant for offer endpoints
@@ -54,7 +59,13 @@ const extendReservationSchema = z.object({
 // @route   POST /api/offers
 // @access  Private (Buyer)
 // Ye route offer module ke 'createOffer' operation se related hai — buyer ki initial price offer create karta hai.
-router.post('/', authorizeRoles(USER_ROLES.BUYER), validate(createOfferSchema), offerController.createOffer);
+router.post(
+  '/',
+  requireCustomerPanel,
+  authorizeRoles(USER_ROLES.BUYER),
+  validate(createOfferSchema),
+  offerController.createOffer
+);
 
 // @desc    List offers received by the seller tenant
 // @route   GET /api/offers/seller
@@ -62,6 +73,7 @@ router.post('/', authorizeRoles(USER_ROLES.BUYER), validate(createOfferSchema), 
 // Ye route offer module ke 'getSellerOffers' operation se related hai — seller ko aayi saari price offers return karta hai.
 router.get(
   '/seller',
+  requireSellerPanel,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_OFFERS),
   offerController.getSellerOffers
@@ -71,7 +83,12 @@ router.get(
 // @route   GET /api/offers/buyer
 // @access  Private (Buyer)
 // Ye route offer module ke 'getBuyerOffers' operation se related hai — buyer ki bheji gayi offers aur counter-offers laata hai.
-router.get('/buyer', authorizeRoles(USER_ROLES.BUYER), offerController.getBuyerOffers);
+router.get(
+  '/buyer',
+  requireCustomerPanel,
+  authorizeRoles(USER_ROLES.BUYER),
+  offerController.getBuyerOffers
+);
 
 // @desc    List active inventory reservations managed by seller
 // @route   GET /api/offers/reservations/seller
@@ -79,6 +96,7 @@ router.get('/buyer', authorizeRoles(USER_ROLES.BUYER), offerController.getBuyerO
 // Ye route offer module ke 'getSellerReservations' operation se related hai — seller ki held/reserved listings list karta hai.
 router.get(
   '/reservations/seller',
+  requireSellerPanel,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_OFFERS, STAFF_PERMISSIONS.MANAGE_LISTINGS),
   offerController.getSellerReservations
@@ -90,6 +108,7 @@ router.get(
 // Ye route offer module ke 'reserveListing' operation se related hai — seller ko listing temporarily reserve karne deta hai.
 router.post(
   '/listings/:listingId/reserve',
+  requireSellerPanel,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_OFFERS, STAFF_PERMISSIONS.MANAGE_LISTINGS),
   offerController.reserveListing
@@ -101,6 +120,7 @@ router.post(
 // Ye route offer module ke 'releaseReservation' operation se related hai — hold ki gayi reservation release karta hai.
 router.patch(
   '/reservations/:reservationId/release',
+  requireSellerPanel,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_OFFERS, STAFF_PERMISSIONS.MANAGE_LISTINGS),
   offerController.releaseReservation
@@ -111,6 +131,7 @@ router.patch(
 // @access  Private (Reservation Seller / Buyer)
 router.patch(
   '/reservations/:reservationId/extend',
+  requirePanelRole,
   validate(extendReservationSchema),
   offerController.extendReservation
 );
@@ -119,19 +140,34 @@ router.patch(
 // @route   GET /api/offers/:id
 // @access  Private (Buyer / Seller Participant)
 // Ye route offer module ke 'getOfferById' operation se related hai — ek specific offer aur uski negotiation history laata hai.
-router.get('/:id', authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER), offerController.getOfferById);
+router.get(
+  '/:id',
+  requirePanelRole,
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
+  offerController.getOfferById
+);
 
 // @desc    Accept current offer/counter-offer price agreement
 // @route   PATCH /api/offers/:id/accept
 // @access  Private (Counterparty Buyer / Seller)
 // Ye route offer module ke 'acceptOffer' operation se related hai — offer price ko accept karta hai (bina product automatically SOLD mark kiye).
-router.patch('/:id/accept', authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER), offerController.acceptOffer);
+router.patch(
+  '/:id/accept',
+  requirePanelRole,
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
+  offerController.acceptOffer
+);
 
 // @desc    Reject an offer or counter-offer
 // @route   PATCH /api/offers/:id/reject
 // @access  Private (Counterparty Buyer / Seller)
 // Ye route offer module ke 'rejectOffer' operation se related hai — pending offer ko REJECTED mark karta hai.
-router.patch('/:id/reject', authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER), offerController.rejectOffer);
+router.patch(
+  '/:id/reject',
+  requirePanelRole,
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
+  offerController.rejectOffer
+);
 
 // @desc    Reply with a counter-offer price in two-way negotiation
 // @route   PATCH /api/offers/:id/counter
@@ -139,6 +175,7 @@ router.patch('/:id/reject', authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
 // Ye route offer module ke 'counterOffer' operation se related hai — previous offer ko COUNTERED karke naya counter-offer record banata hai.
 router.patch(
   '/:id/counter',
+  requirePanelRole,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
   validate(counterOfferSchema),
   offerController.counterOffer
@@ -148,12 +185,22 @@ router.patch(
 // @route   PATCH /api/offers/:id/withdraw
 // @access  Private (Buyer)
 // Ye route offer module ke 'withdrawOffer' operation se related hai — buyer ko apna pending offer wapas lene deta hai.
-router.patch('/:id/withdraw', authorizeRoles(USER_ROLES.BUYER), offerController.withdrawOffer);
+router.patch(
+  '/:id/withdraw',
+  requireCustomerPanel,
+  authorizeRoles(USER_ROLES.BUYER),
+  offerController.withdrawOffer
+);
 
 // @desc    Cancel a pending buyer offer (alias of withdraw)
 // @route   PATCH /api/offers/:id/cancel
 // @access  Private (Buyer)
 // Ye route offer module ke 'withdrawOffer' operation se related hai — '/cancel' alias ke through buyer ka offer cancel karta hai.
-router.patch('/:id/cancel', authorizeRoles(USER_ROLES.BUYER), offerController.withdrawOffer);
+router.patch(
+  '/:id/cancel',
+  requireCustomerPanel,
+  authorizeRoles(USER_ROLES.BUYER),
+  offerController.withdrawOffer
+);
 
 export default router;

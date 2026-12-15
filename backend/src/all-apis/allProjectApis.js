@@ -24,6 +24,7 @@ import staffRoutes from '../routes/staff.routes.js';
 import savedSearchRoutes from '../routes/savedSearch.routes.js';
 import customerRoutes from '../routes/customer.routes.js';
 import deliveryRoutes from '../routes/delivery.routes.js';
+import deliveryRequestRoutes from '../routes/deliveryRequest.routes.js';
 import publicRoutes from '../routes/public.routes.js';
 import { getFastCacheStats } from '../utils/fastCache.js';
 
@@ -85,6 +86,8 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
       'GET /api/super-admin/reports',
       'GET /api/super-admin/revenue-analytics',
       'PUT /api/super-admin/platform-settings',
+      'GET /api/super-admin/delivery-pricing',
+      'PUT /api/super-admin/delivery-pricing',
     ],
   },
   {
@@ -149,6 +152,7 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
     module: 'listing.routes.js',
     router: listingRoutes,
     endpoints: [
+      'GET /api/listings',
       'GET /api/listings/public',
       'POST /api/listings/voice-parse',
       'GET /api/listings/discover',
@@ -219,6 +223,7 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
       'GET /api/orders/buyer',
       'POST /api/orders/listing/:listingId',
       'POST /api/orders/from-offer/:offerId',
+      'POST /api/orders/from-deal/:dealId',
       'GET /api/orders/:id',
       'GET /api/orders/:id/invoice',
       'PATCH /api/orders/:id/delivery-method',
@@ -252,9 +257,30 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
     router: paymentRoutes,
     endpoints: [
       'POST /api/payments/razorpay/webhook',
+      'POST /api/payments/webhook',
+      'POST /api/payments/create-order',
+      'POST /api/payments/verify',
+      'POST /api/payments/fail',
+      'GET /api/payments/my',
       'GET /api/payments/seller',
       'GET /api/payments/earnings',
       'POST /api/payments/payout-request',
+      'GET /api/payments/:paymentId',
+    ],
+  },
+  {
+    prefix: '/delivery-requests',
+    module: 'deliveryRequest.routes.js',
+    router: deliveryRequestRoutes,
+    endpoints: [
+      'POST /api/delivery-requests',
+      'GET /api/delivery-requests/my',
+      'GET /api/delivery-requests/seller',
+      'GET /api/delivery-requests/:id',
+      'PATCH /api/delivery-requests/:id/confirm',
+      'PATCH /api/delivery-requests/:id/accept',
+      'PATCH /api/delivery-requests/:id/reject',
+      'PATCH /api/delivery-requests/:id/verify-otp',
     ],
   },
   {
@@ -328,8 +354,15 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
       'PATCH /api/admin/listings/:id/moderate',
       'PATCH /api/admin/listings/:id/feature',
       'GET /api/admin/sellers',
+      'GET /api/admin/seller-applications',
+      'GET /api/admin/sellers/:id',
+      'PATCH /api/admin/sellers/:id/approve',
+      'PATCH /api/admin/sellers/:id/reject',
+      'PATCH /api/admin/sellers/:id/reactivate',
       'PATCH /api/admin/sellers/:userId/verify',
+      'PATCH /api/admin/sellers/:userId/approval',
       'PATCH /api/admin/sellers/:userId/suspend',
+      'GET /api/admin/sellers/:userId/kyc-document',
       'PATCH /api/admin/stores/:userId/featured',
       'GET /api/admin/categories',
       'POST /api/admin/categories',
@@ -364,6 +397,15 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
       'GET /api/admin/support-tickets/:id',
       'POST /api/admin/support-tickets/:id/reply',
       'PATCH /api/admin/support-tickets/:id',
+      'GET /api/admin/deliveries',
+      'GET /api/admin/deliveries/analytics',
+      'PATCH /api/admin/deliveries/:id/assign',
+      'GET /api/admin/riders',
+      'PATCH /api/admin/riders/:id/verify',
+      'GET /api/admin/riders/:id/kyc-document',
+      'GET /api/admin/delivery-config',
+      'PUT /api/admin/delivery-config/vehicles/:type',
+      'PUT /api/admin/delivery-config/pricing',
     ],
   },
   {
@@ -383,6 +425,7 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
       'PATCH /api/offers/:id/reject',
       'PATCH /api/offers/:id/counter',
       'PATCH /api/offers/:id/withdraw',
+      'PATCH /api/offers/:id/cancel',
     ],
   },
   {

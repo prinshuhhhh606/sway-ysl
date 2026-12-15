@@ -8,6 +8,11 @@ import { validate } from '../middleware/validate.middleware.js';
 import { DEAL_METHODS } from '../models/Deal.js';
 import { USER_ROLES } from '../models/User.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
+import {
+  requireCustomerPanel,
+  requirePanelRole,
+  requireSellerPanel,
+} from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Require authenticated active user and resolve seller tenant context for all deal routes
@@ -63,7 +68,12 @@ const confirmDealSchema = z.object({
 // @route   GET /api/deals/buyer
 // @access  Private (Buyer)
 // Ye route deal module ke 'getBuyerDeals' operation se related hai — customer ke sabhi direct deals aur unka completion status fetch karta hai.
-router.get('/buyer', authorizeRoles(USER_ROLES.BUYER), dealController.getBuyerDeals);
+router.get(
+  '/buyer',
+  requireCustomerPanel,
+  authorizeRoles(USER_ROLES.BUYER),
+  dealController.getBuyerDeals
+);
 
 // @desc    Fetch all direct deals received as Seller
 // @route   GET /api/deals/seller
@@ -71,6 +81,7 @@ router.get('/buyer', authorizeRoles(USER_ROLES.BUYER), dealController.getBuyerDe
 // Ye route deal module ke 'getSellerDeals' operation se related hai — approved seller ke offline direct deals list karta hai.
 router.get(
   '/seller',
+  requireSellerPanel,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_ORDERS, STAFF_PERMISSIONS.MANAGE_OFFERS),
   dealController.getSellerDeals
@@ -82,6 +93,7 @@ router.get(
 // Ye route deal module ke 'getConversationDeals' operation se related hai — chat thread ke saath linked deals laata hai.
 router.get(
   '/conversation/:conversationId',
+  requirePanelRole,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
   dealController.getConversationDeals
 );
@@ -92,6 +104,7 @@ router.get(
 // Ye route deal module ke 'createDeal' operation se related hai — agreed price aur meetup method ke saath direct deal propose karta hai.
 router.post(
   '/',
+  requirePanelRole,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
   validate(createDealSchema),
   dealController.createDeal
@@ -103,7 +116,8 @@ router.post(
 // Ye route deal module ke 'getDeal' operation se related hai — single direct deal ki complete timeline aur status return karta hai.
 router.get(
   '/:id',
-  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
+  requirePanelRole,
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
   dealController.getDeal
 );
 
@@ -113,9 +127,19 @@ router.get(
 // Ye route deal module ke 'acceptDeal' operation se related hai — counterparty ke approval ke saath deal terms lock karta hai.
 router.patch(
   '/:id/accept',
+  requirePanelRole,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
   validate(dealResponseSchema),
   dealController.acceptDeal
+);
+
+router.patch(
+  '/:id/seller-confirm',
+  requireSellerPanel,
+  requireApprovedSeller,
+  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_ORDERS, STAFF_PERMISSIONS.MANAGE_OFFERS),
+  validate(dealResponseSchema),
+  dealController.confirmSellerDeal
 );
 
 // @desc    Reject a proposed direct deal with optional reason
@@ -124,6 +148,7 @@ router.patch(
 // Ye route deal module ke 'rejectDeal' operation se related hai — direct deal proposal ko decline aur close karta hai.
 router.patch(
   '/:id/reject',
+  requirePanelRole,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
   validate(dealResponseSchema),
   dealController.rejectDeal
@@ -135,6 +160,7 @@ router.patch(
 // Ye route deal module ke 'confirmDeal' operation se related hai — ek party ki deal confirmation record karta hai aur dono confirm hone par listing SOLD mark karta hai.
 router.patch(
   '/:id/confirm',
+  requirePanelRole,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
   validate(confirmDealSchema),
   dealController.confirmDeal
@@ -146,6 +172,7 @@ router.patch(
 // Ye route deal module ke 'cancelDeal' operation se related hai — complete hone se pehle direct deal ko cancel karta hai.
 router.patch(
   '/:id/cancel',
+  requirePanelRole,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
   validate(dealResponseSchema),
   dealController.cancelDeal

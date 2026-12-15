@@ -21,10 +21,16 @@ export const dealsApi = {
     listingId: string;
     conversationId: string;
     finalAgreedPrice: number;
+    offerId?: string;
   }) => apiClient.post<ApiEnvelope<{ deal: DealItem }>>('/deals', payload),
 
   acceptDeal: (dealId: string, agreedPrice: number) =>
     apiClient.patch<ApiEnvelope<{ deal: DealItem }>>(`/deals/${dealId}/accept`, {
+      agreedPrice,
+    }),
+
+  confirmSellerDeal: (dealId: string, agreedPrice: number) =>
+    apiClient.patch<ApiEnvelope<{ deal: DealItem }>>(`/deals/${dealId}/seller-confirm`, {
       agreedPrice,
     }),
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Calendar,
   Download,
@@ -321,12 +322,12 @@ export function SellerLeadsPage() {
 
             {selectedLead.conversationId?._id && (
               <div className="mt-4 border-t border-slate-100 pt-3 text-right">
-                <a
-                  href="/seller/messages"
+                <Link
+                  to={`/seller/messages?conversation=${selectedLead.conversationId._id}`}
                   className="inline-flex items-center gap-1 text-xs font-bold text-orange-600"
                 >
                   <MessageSquare className="h-3.5 w-3.5" /> Open Buyer Chat
-                </a>
+                </Link>
               </div>
             )}
           </div>

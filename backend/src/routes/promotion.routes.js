@@ -11,6 +11,7 @@ import { validate } from '../middleware/validate.middleware.js';
 import { PROMOTION_PLAN_KEYS } from '../models/PromotionPlan.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
 import { fastPublicCache } from '../utils/fastCache.js';
+import { requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 
@@ -60,6 +61,7 @@ router.get(
 router.use(
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_PROMOTIONS)

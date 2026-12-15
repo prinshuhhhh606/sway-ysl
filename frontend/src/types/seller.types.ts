@@ -171,6 +171,8 @@ export interface OfferItem {
   };
   sellerId: string | { _id: string; name: string; profileImage?: string };
   buyerId: { _id: string; name: string; profileImage?: string; location?: { city?: string } };
+  offerId?: string | null;
+  orderId?: string | null;
   conversationId?: string | null;
   originalListingPrice: number;
   offeredPrice: number;
@@ -607,6 +609,7 @@ export interface ConversationItem {
     images: ListingImage[];
     status: ListingStatus;
     negotiable?: boolean;
+    sellerId?: string;
     location?: { city?: string };
   };
   roleInConversation: 'seller' | 'buyer';
@@ -630,7 +633,13 @@ export interface ConversationItem {
 }
 
 export type DealStatus =
+  | 'NEGOTIATING'
   | 'PENDING_CONFIRMATION'
+  | 'SELLER_CONFIRMED'
+  | 'CUSTOMER_PROCEEDING'
+  | 'ORDER_CREATED'
+  | 'PAYMENT_PENDING'
+  | 'PAYMENT_CONFIRMED'
   | 'CONFIRMED'
   | 'REJECTED'
   | 'CANCELLED'
@@ -654,6 +663,8 @@ export interface DealItem {
   sellerId: string | { _id: string; name: string; profileImage?: string };
   initiatedBy: string;
   initiatedByRole?: 'BUYER' | 'SELLER';
+  offerId?: string | null;
+  orderId?: string | null;
   conversationId?: string | null;
   finalAgreedPrice: number;
   currency: 'INR';
@@ -662,6 +673,9 @@ export interface DealItem {
   expiresAt?: string | null;
   buyerConfirmedAt?: string | null;
   sellerConfirmedAt?: string | null;
+  confirmedBy?: string | null;
+  confirmedAt?: string | null;
+  agreedPrice?: number | null;
   buyerCompletedAt?: string | null;
   sellerCompletedAt?: string | null;
   rejectionReason?: string;
@@ -701,6 +715,7 @@ export type OrderStatus =
   | 'ACCEPTED'
   | 'REJECTED'
   | 'PROCESSING'
+  | 'READY_FOR_PICKUP'
   | 'SHIPPED'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
@@ -764,7 +779,8 @@ export interface DeliveryPricingConfig {
   key: string;
   serviceableCities: string[];
   serviceablePincodes: string[];
-  maxDistanceKm: number;
+  maxServiceDistanceKm: number;
+  maxDistanceKm?: number;
   riderSearchRadiusKm: number;
   riderAssignmentTimeoutSeconds: number;
   waitingChargePerMinute: number;
@@ -783,6 +799,7 @@ export interface VehicleQuotationOption {
   imageUrl: string;
   maxWeightKg: number;
   maxDimensionsCm: { length: number; width: number; height: number };
+  deliverySpeed?: 'STANDARD' | 'EXPRESS';
   eligible: boolean;
   ineligibleReason?: string;
   distanceKm: number;
@@ -790,6 +807,7 @@ export interface VehicleQuotationOption {
   baseFare: number;
   distanceCharge: number;
   handlingCharge: number;
+  expressSurcharge?: number;
   waitingCharge: number;
   taxAmount: number;
   deliveryTotal: number;
@@ -943,9 +961,16 @@ export interface OrderItem {
   };
   buyerId: { _id: string; name: string; location?: { city?: string } };
   offerId?: string | null;
+  dealId?: string | null;
   deliveryId?: string | null;
+  deliveryRequestId?: string | null;
   negotiatedPriceLocked?: boolean;
   deliveryMethod?: DeliveryMethodType | '';
+  checkoutConfirmedAt?: string | null;
+  checkoutSummary?: CheckoutSummaryData;
+  deliveryCharges?: number;
+  taxAmount?: number;
+  discountAmount?: number;
   productSnapshot?: {
     title?: string;
     price?: number;
@@ -990,6 +1015,108 @@ export interface OrderItem {
   returnReason?: string;
   statusHistory: Array<{ status: string; note: string; updatedAt: string }>;
   createdAt: string;
+}
+
+export interface CheckoutSummaryData {
+  productPrice: number;
+  deliveryCharges: number;
+  taxAmount: number;
+  discountAmount: number;
+  platformFee: number;
+  totalPayable: number;
+  chargesApprovedByBuyer: boolean;
+  deliveryRequestStatus?: string;
+  confirmedAt?: string | null;
+}
+
+export type DeliveryRequestStatusType =
+  | 'REQUESTED'
+  | 'PENDING_SELLER_CONFIRMATION'
+  | 'PENDING_ASSIGNMENT'
+  | 'ACCEPTED'
+  | 'ASSIGNED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export interface DeliveryRequestItem {
+  _id: string;
+  orderReference: string;
+  orderId: string | { _id: string; orderNumber?: string; status?: string; paymentStatus?: string; totalAmount?: number; itemPrice?: number };
+  dealId?: string | null;
+  listingId: string | { _id: string; title: string; price?: number; images?: ListingImage[]; location?: { city?: string } };
+  buyerId: string | { _id: string; name?: string; location?: { city?: string } };
+  sellerId: string | { _id: string; name?: string; location?: { city?: string } };
+  deliveryMethod: DeliveryMethodType;
+  deliverySpeed?: 'STANDARD' | 'EXPRESS';
+  vehicleCategory?: DeliveryVehicleType | null;
+  pickupAddress?: { fullName?: string; phone?: string; addressLine?: string; city?: string; state?: string; postalCode?: string };
+  deliveryAddress?: { fullName?: string; phone?: string; addressLine?: string; city?: string; state?: string; postalCode?: string };
+  distanceKm?: number;
+  serviceable?: boolean;
+  deliveryCharge: number;
+  sellerProposedCharge?: number | null;
+  taxAmount?: number;
+  handlingFee?: number;
+  chargeApprovalStatus?: 'NOT_REQUIRED' | 'PENDING_BUYER_APPROVAL' | 'APPROVED' | 'REJECTED';
+  estimatedDeliveryAt?: string | null;
+  deliveryStatus: DeliveryRequestStatusType;
+  assignedDeliveryPartnerId?: DeliveryBoyItem | string | null;
+  deliveryBookingId?: string | null;
+  pickupSchedule?: { preferredDate?: string; timeSlot?: string; notes?: string; confirmedAt?: string | null };
+  mutualArrangement?: { meetingLocation?: string; proposedDate?: string; proposedTime?: string; lastProposedBy?: 'BUYER' | 'SELLER' | null; notes?: string; confirmedAt?: string | null };
+  pickupOtp?: string;
+  pickupOtpVerifiedAt?: string | null;
+  rejectionReason?: string;
+  cancellationReason?: string;
+  buyerConfirmation?: { confirmed: boolean; confirmedAt?: string | null; note?: string };
+  sellerConfirmation?: { confirmed: boolean; confirmedAt?: string | null; note?: string };
+  statusHistory?: Array<{ status: string; role?: string; note?: string; timestamp: string }>;
+  createdAt: string;
+}
+
+export type PaymentRecordStatus = 'CREATED' | 'PENDING' | 'SUCCESS' | 'FAILED' | 'REFUNDED';
+
+export interface PaymentRecordItem {
+  _id: string;
+  paymentNumber: string;
+  orderId: string | { _id: string; orderNumber?: string; status?: string; deliveryMethod?: string; totalAmount?: number; paymentStatus?: string };
+  listingId?: string | { _id: string; title: string; price?: number; images?: ListingImage[] };
+  buyerId?: string | { _id: string; name?: string; email?: string };
+  sellerId?: string | { _id: string; name?: string; email?: string };
+  attemptNumber: number;
+  amount: number;
+  currency: string;
+  method: string;
+  status: PaymentRecordStatus;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  failureCode?: string;
+  failureReason?: string;
+  paidAt?: string | null;
+  failedAt?: string | null;
+  refundedAt?: string | null;
+  refundAmount?: number;
+  createdAt: string;
+}
+
+export interface OrderTrackingStage {
+  key: string;
+  label: string;
+  completed: boolean;
+  state: 'completed' | 'active' | 'pending';
+}
+
+export interface OrderTrackingResponse {
+  order: OrderItem;
+  deliveryMethod: DeliveryMethodType;
+  deliveryRequest: DeliveryRequestItem | null;
+  deliveryBooking: DeliveryBookingItem | null;
+  payments: PaymentRecordItem[];
+  latestPayment: PaymentRecordItem | null;
+  pickupOtpForBuyer?: string;
+  riderDeliveryOtpForBuyer?: string;
+  courierPickupOtpForSeller?: string;
+  timeline: OrderTrackingStage[];
 }
 
 export interface InvoiceData {

@@ -186,7 +186,7 @@ export function SellerRegisterPage() {
       await sellerApi.verifyEmailOtp({ email: otpStepEmail, otp: otpCode.trim() });
       setOtpSuccess('Email verified! Redirecting to Seller Studio...');
       await refreshUser().catch(() => null);
-      setTimeout(() => navigate('/seller', { replace: true }), 800);
+      setTimeout(() => navigate('/buyer', { replace: true }), 800);
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -364,41 +364,6 @@ export function SellerRegisterPage() {
                       className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
                     />
                   </div>
-                  <div>
-                    <label className="block text-sm font-semibold text-gray-800">Store Name</label>
-                    <input
-                      type="text"
-                      {...register('storeName')}
-                      placeholder="e.g. Prince Fashion Store"
-                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-semibold text-gray-800">Business Type</label>
-                    <select
-                      {...register('businessType')}
-                      defaultValue="INDIVIDUAL"
-                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
-                    >
-                      <option value="INDIVIDUAL">Individual Seller</option>
-                      <option value="PROPRIETORSHIP">Sole Proprietorship</option>
-                      <option value="PARTNERSHIP">Partnership</option>
-                      <option value="LLP">LLP</option>
-                      <option value="PRIVATE_LIMITED">Private Limited</option>
-                    </select>
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-sm font-semibold text-gray-800">Business Address (Optional)</label>
-                    <input
-                      type="text"
-                      {...register('businessAddressLine')}
-                      placeholder="Street, Building or Market Area"
-                      className="seller-input mt-1 w-full rounded-xl px-3.5 py-2.5 text-sm"
-                    />
-                  </div>
-
                   <div>
                     <label className="block text-sm font-semibold text-gray-800">City</label>
                     <input
@@ -763,7 +728,7 @@ export function SellerRegisterPage() {
 
                 <button
                   type="button"
-                  onClick={() => navigate('/seller', { replace: true })}
+                  onClick={() => navigate('/buyer', { replace: true })}
                   className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-gray-800"
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />

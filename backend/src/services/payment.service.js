@@ -1,11 +1,16 @@
+import mongoose from 'mongoose';
 import crypto from 'node:crypto';
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
 import {
   Delivery,
+  DELIVERY_METHODS,
   DELIVERY_PAYMENT_STATUSES,
   DELIVERY_STATUSES,
 } from '../models/Delivery.js';
+import { Payment, PAYMENT_RECORD_STATUSES } from '../models/Payment.js';
+import { DeliveryRequest, DELIVERY_REQUEST_STATUSES } from '../models/DeliveryRequest.js';
+import { Deal, DEAL_STATUSES } from '../models/Deal.js';
 import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
 import { Promotion, PROMOTION_STATUSES } from '../models/Promotion.js';
 import { PromotionPlan } from '../models/PromotionPlan.js';
@@ -18,6 +23,10 @@ import { env } from '../config/env.js';
 import { ensureDefaultCatalog } from '../config/seedDefaults.js';
 import { createNotification } from './notification.service.js';
 import { recordAuditLog } from './audit.service.js';
+import { enqueueScheduledJob } from './jobQueue.service.js';
+import { emitAdminEvent, emitToUser } from '../socket/index.js';
+import { buildDeliveryQuotations } from './deliveryPricing.service.js';
+import { generateNumericOtp, hashOtp } from '../utils/otpCrypto.js';
 
 // @desc    Sign fallback promotion checkout payload using server HMAC when Razorpay is unconfigured
 // @layer   Service Security Helper
@@ -199,6 +208,8 @@ export async function listSellerTransactions(userId, query = {}) {
   const filter = { sellerId: userId };
   if (type !== 'ALL' && Object.values(TRANSACTION_TYPES).includes(type)) {
     filter.type = type;
+  } else {
+    filter.type = { $ne: TRANSACTION_TYPES.RIDER_EARNING };
   }
   if (status !== 'ALL' && Object.values(TRANSACTION_STATUSES).includes(status)) {
     filter.status = status;
@@ -290,7 +301,7 @@ export async function verifyRazorpayWebhookSignature(rawBodyString, signature) {
   if (!env.razorpayWebhookSecret) {
     throw new ApiError(400, 'Razorpay webhook secret is not configured');
   }
-  if (!signature) {
+  if (!signature || typeof signature !== 'string') {
     throw new ApiError(400, 'Missing Razorpay webhook signature');
   }
   const expected = crypto
@@ -329,9 +340,22 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
   const providerRefundId = refundEntity.id || '';
   const providerOrderId = paymentEntity.order_id || refundEntity.order_id || '';
   const providerPaymentId = paymentEntity.id || refundEntity.payment_id || '';
+  const webhookEventId =
+    event?.id || `${eventType}:${providerPaymentId || providerOrderId || providerRefundId}`;
 
   if (!providerOrderId && !providerPaymentId) {
     return { verified: true, eventType, processed: false };
+  }
+
+  let paymentDoc = null;
+  if (providerPaymentId) {
+    paymentDoc = await Payment.findOne({ razorpayPaymentId: providerPaymentId });
+  }
+  if (!paymentDoc && providerOrderId) {
+    paymentDoc = await Payment.findOne({ razorpayOrderId: providerOrderId });
+  }
+  if (paymentDoc && Array.isArray(paymentDoc.webhookEventIds) && paymentDoc.webhookEventIds.includes(webhookEventId)) {
+    return { verified: true, eventType, processed: true, idempotent: true, replayed: true };
   }
 
   // Locate linked order, promotion or delivery transaction idempotently
@@ -359,6 +383,28 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
   }
 
   if (eventType === 'payment.captured') {
+    if (paymentDoc) {
+      const targetOrder = await Order.findById(paymentDoc.orderId);
+      if (targetOrder) {
+        const result = await finalizePaidMarketplaceOrder({
+          order: targetOrder,
+          paymentDoc,
+          razorpayOrderId: providerOrderId || paymentDoc.razorpayOrderId,
+          razorpayPaymentId: providerPaymentId,
+          razorpaySignature: paymentDoc.razorpaySignature || '',
+          webhookEventId,
+          note: `Webhook verified payment (${providerPaymentId})`,
+        });
+        return {
+          verified: true,
+          eventType,
+          processed: true,
+          idempotent: Boolean(result.alreadyVerified),
+          paymentId: paymentDoc._id,
+          orderId: targetOrder._id,
+        };
+      }
+    }
     if (tx) {
       if (tx.status !== TRANSACTION_STATUSES.COMPLETED) {
         tx.status = TRANSACTION_STATUSES.COMPLETED;
@@ -509,6 +555,22 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
           { returnDocument: 'after' }
         );
         if (activated) {
+          const webhookTx = await Transaction.create({
+            sellerId: promo.sellerId,
+            promotionId: promo._id,
+            type: TRANSACTION_TYPES.PROMOTION_PAYMENT,
+            grossAmount: promo.price,
+            platformFee: 0,
+            netAmount: promo.price,
+            status: TRANSACTION_STATUSES.COMPLETED,
+            provider: 'RAZORPAY',
+            providerOrderId: promo.providerOrderId,
+            providerPaymentId,
+            verifiedSignature: true,
+            reference: `PROMO-${promo._id.toString().slice(-6).toUpperCase()}`,
+            metadata: { planKey: promo.planKey, planTitle: promo.planTitle },
+          });
+          await Promotion.updateOne({ _id: promo._id }, { $set: { transactionId: webhookTx._id } });
           await Listing.findByIdAndUpdate(promo.listingId, {
             $set: {
               activePromotion: {
@@ -520,6 +582,12 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
               },
             },
           });
+          await enqueueScheduledJob({
+            jobType: JOB_TYPES.PROMOTION_EXPIRY_REMINDER,
+            entityType: 'Promotion',
+            entityId: promo._id,
+            runAt: expiresAt,
+          }).catch(() => {});
         }
       }
     }
@@ -527,6 +595,41 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
   }
 
   if (eventType === 'payment.failed') {
+    if (paymentDoc) {
+      await Payment.updateOne(
+        {
+          _id: paymentDoc._id,
+          status: { $ne: PAYMENT_RECORD_STATUSES.SUCCESS },
+        },
+        {
+          $set: {
+            status: PAYMENT_RECORD_STATUSES.FAILED,
+            razorpayPaymentId: providerPaymentId || paymentDoc.razorpayPaymentId || undefined,
+            failureCode: paymentEntity?.error_code || 'GATEWAY_FAILED',
+            failureReason: paymentEntity?.error_description || 'Razorpay webhook reported payment failed',
+            failedAt: new Date(),
+          },
+          $addToSet: { webhookEventIds: webhookEventId },
+        }
+      );
+      if (paymentDoc.status === PAYMENT_RECORD_STATUSES.SUCCESS) {
+        return { verified: true, eventType, processed: true, idempotent: true, preservedSuccess: true };
+      }
+      // Keep Order in PENDING_PAYMENT so customer can safely retry via POST /api/payments/create-order
+      const orderForFail = await Order.findById(paymentDoc.orderId);
+      if (orderForFail && orderForFail.paymentStatus !== PAYMENT_STATUSES.PAID) {
+        await createNotification({
+          userId: orderForFail.buyerId,
+          type: NOTIFICATION_TYPES.PAYMENT_FAILED,
+          category: 'PAYMENTS',
+          title: `Payment unsuccessful for ${orderForFail.orderNumber}`,
+          body: 'Your payment attempt failed. You can retry checkout safely without creating a duplicate order.',
+          link: `/buyer/delivery?orderId=${orderForFail._id}`,
+          metadata: { orderId: orderForFail._id, paymentId: paymentDoc._id },
+        });
+      }
+      return { verified: true, eventType, processed: true, paymentId: paymentDoc._id };
+    }
     if (tx && tx.status === TRANSACTION_STATUSES.PENDING) {
       tx.status = TRANSACTION_STATUSES.FAILED;
       tx.providerPaymentId = providerPaymentId;
@@ -711,6 +814,19 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
     return { verified: true, eventType, processed: true };
   }
 
+  if (eventType === 'refund.failed' && tx?.deliveryId) {
+    if (tx.status === TRANSACTION_STATUSES.FAILED) {
+      return { verified: true, eventType, processed: true, idempotent: true };
+    }
+    tx.status = TRANSACTION_STATUSES.FAILED;
+    await tx.save();
+    await Delivery.updateOne(
+      { _id: tx.deliveryId, status: DELIVERY_STATUSES.REFUND_PENDING },
+      { $set: { refundStatus: 'FAILED' } }
+    );
+    return { verified: true, eventType, processed: true };
+  }
+
   if (eventType === 'refund.failed' && tx?.orderId) {
     if (tx.status === TRANSACTION_STATUSES.FAILED) {
       return { verified: true, eventType, processed: true, idempotent: true };
@@ -728,12 +844,13 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
         (sum, refundTx) => sum + Math.max(0, Number(refundTx.grossAmount || 0)),
         0
       );
-      order.paymentStatus = PAYMENT_STATUSES.PAID;
-      if (refundedBeforeFailure > 0) {
-        order.paymentStatus = PAYMENT_STATUSES.PARTIALLY_REFUNDED;
+      order.paymentStatus =
+        refundedBeforeFailure > 0 ? PAYMENT_STATUSES.PARTIALLY_REFUNDED : PAYMENT_STATUSES.PAID;
+      if (order.status === ORDER_STATUSES.REFUND_PENDING) {
+        order.status = ORDER_STATUSES.CONFIRMED;
       }
       order.statusHistory.push({
-        status: ORDER_STATUSES.CANCELLED,
+        status: order.status,
         note: `Razorpay refund failed (${providerRefundId})`,
         updatedAt: new Date(),
       });
@@ -910,6 +1027,9 @@ export async function verifyAndActivatePromotion(user, payload) {
     if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
       throw new ApiError(400, 'Razorpay payment verification parameters are required');
     }
+    if (!promotion.providerOrderId || promotion.providerOrderId !== razorpayOrderId) {
+      throw new ApiError(400, 'Razorpay order ID mismatch for promotion payment');
+    }
     const expected = crypto
       .createHmac('sha256', env.razorpayKeySecret)
       .update(`${razorpayOrderId}|${razorpayPaymentId}`)
@@ -962,6 +1082,13 @@ export async function verifyAndActivatePromotion(user, payload) {
   promotion.transactionId = tx._id;
   await promotion.save();
 
+  await enqueueScheduledJob({
+    jobType: JOB_TYPES.PROMOTION_EXPIRY_REMINDER,
+    entityType: 'Promotion',
+    entityId: promotion._id,
+    runAt: expiresAt,
+  }).catch(() => {});
+
   const listing = await Listing.findByIdAndUpdate(
     promotion.listingId,
     {
@@ -988,4 +1115,795 @@ export async function verifyAndActivatePromotion(user, payload) {
   });
 
   return { promotion, listing, transaction: tx };
+}
+
+
+async function verifyRazorpayGatewayStatus(razorpayPaymentId, expectedOrderId, expectedAmountPaise) {
+  const shouldFetch = Boolean(env.razorpayKeyId && env.razorpayKeySecret) && env.razorpayVerifyFetch;
+  if (!shouldFetch) return { checked: false, status: 'skipped_in_test' };
+
+  const auth = Buffer.from(`${env.razorpayKeyId}:${env.razorpayKeySecret}`).toString('base64');
+  const res = await fetch(`https://api.razorpay.com/v1/payments/${razorpayPaymentId}`, {
+    method: 'GET',
+    headers: { Authorization: `Basic ${auth}` },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) {
+    throw new ApiError(502, 'Could not verify payment status with Razorpay gateway');
+  }
+  const data = await res.json();
+  if (!['captured', 'authorized'].includes(data.status)) {
+    throw new ApiError(400, `Gateway payment is in "${data.status}" state and not completed`);
+  }
+  if (expectedOrderId && data.order_id && data.order_id !== expectedOrderId) {
+    throw new ApiError(400, 'Razorpay gateway payment order mismatch');
+  }
+  if (expectedAmountPaise && Number(data.amount) && Number(data.amount) !== Number(expectedAmountPaise)) {
+    throw new ApiError(400, 'Razorpay payment amount mismatch detected');
+  }
+  return { checked: true, status: data.status };
+}
+
+async function ensureAndDispatchSwayyslDeliveryForPaidOrder(order, razorpayOrderId, razorpayPaymentId) {
+  if (order.deliveryMethod !== DELIVERY_METHODS.SWAYYSL_DELIVERY) {
+    return null;
+  }
+
+  let delivery = order.deliveryId ? await Delivery.findById(order.deliveryId) : null;
+  const reqDoc = order.deliveryRequestId
+    ? await DeliveryRequest.findById(order.deliveryRequestId)
+    : await DeliveryRequest.findOne({ orderId: order._id, deliveryMethod: DELIVERY_METHODS.SWAYYSL_DELIVERY }).sort({
+        createdAt: -1,
+      });
+
+  if (!delivery && reqDoc && reqDoc.serviceable && reqDoc.vehicleCategory) {
+    const listing = await Listing.findById(order.listingId);
+    const quoteSummary = listing
+      ? await buildDeliveryQuotations({
+          listing,
+          productAmount: order.itemPrice,
+          quantity: order.quantity || 1,
+          pickup: {
+            city: reqDoc.pickupAddress?.city,
+            pincode: reqDoc.pickupAddress?.postalCode,
+            lat: reqDoc.pickupCoordinates?.lat,
+            lng: reqDoc.pickupCoordinates?.lng,
+          },
+          dropoff: {
+            city: reqDoc.deliveryAddress?.city,
+            pincode: reqDoc.deliveryAddress?.postalCode,
+            lat: reqDoc.deliveryCoordinates?.lat,
+            lng: reqDoc.deliveryCoordinates?.lng,
+          },
+          deliverySpeed: reqDoc.deliverySpeed,
+        })
+      : null;
+
+    const chosenQuote = quoteSummary?.quotes?.find((q) => q.vehicleType === reqDoc.vehicleCategory);
+    const pickupOtp = generateNumericOtp(6);
+    const deliveryOtp = generateNumericOtp(6);
+    const bookingNumber = `DEL-${Date.now().toString().slice(-6)}-${crypto
+      .randomBytes(2)
+      .toString('hex')
+      .toUpperCase()}`;
+
+    delivery = await Delivery.create({
+      bookingNumber,
+      orderId: order._id,
+      listingId: order.listingId,
+      buyerId: order.buyerId,
+      sellerId: order.sellerId,
+      deliveryMethod: DELIVERY_METHODS.SWAYYSL_DELIVERY,
+      vehicleType: reqDoc.vehicleCategory,
+      quotation: {
+        distanceKm: Number(chosenQuote?.distanceKm ?? reqDoc.distanceKm ?? 5),
+        estimatedMinutes: Math.max(10, Number(chosenQuote?.estimatedMinutes ?? 45)),
+        baseFare: Number(chosenQuote?.baseFare ?? reqDoc.deliveryCharge ?? 0),
+        distanceCharge: Number(chosenQuote?.distanceCharge ?? 0),
+        handlingCharge: Number(chosenQuote?.handlingCharge ?? reqDoc.handlingFee ?? 0),
+        waitingCharge: Number(chosenQuote?.waitingCharge ?? 0),
+        taxAmount: Number(chosenQuote?.taxAmount ?? reqDoc.taxAmount ?? 0),
+        deliveryTotal: Number(chosenQuote?.deliveryTotal ?? Number(reqDoc.deliveryCharge || 0) + Number(reqDoc.taxAmount || 0)),
+        productAmount: Number(order.itemPrice || 0),
+        grandTotal: Number(order.totalAmount || 0),
+        quotedAt: new Date(),
+        expiresAt: new Date(Date.now() + 2 * 3600000),
+      },
+      pickup: {
+        contactName: reqDoc.pickupAddress?.fullName || 'SWAYYSL Seller',
+        maskedPhone: reqDoc.pickupAddress?.phone || 'Hidden',
+        addressLine: reqDoc.pickupAddress?.addressLine || reqDoc.pickupAddress?.city || 'Pickup Location',
+        city: reqDoc.pickupAddress?.city || 'Indore',
+        state: reqDoc.pickupAddress?.state || '',
+        pincode: reqDoc.pickupAddress?.postalCode || '',
+        lat: Number(reqDoc.pickupCoordinates?.lat ?? quoteSummary?.pickup?.lat ?? 22.7196),
+        lng: Number(reqDoc.pickupCoordinates?.lng ?? quoteSummary?.pickup?.lng ?? 75.8577),
+      },
+      dropoff: {
+        fullName: reqDoc.deliveryAddress?.fullName || order.shippingAddress?.fullName || 'Buyer',
+        maskedPhone: reqDoc.deliveryAddress?.phone || order.shippingAddress?.maskedPhone || 'Hidden',
+        addressLine: reqDoc.deliveryAddress?.addressLine || order.shippingAddress?.line1 || 'Drop-off Address',
+        city: reqDoc.deliveryAddress?.city || order.shippingAddress?.city || 'Indore',
+        state: reqDoc.deliveryAddress?.state || order.shippingAddress?.state || '',
+        pincode: reqDoc.deliveryAddress?.postalCode || order.shippingAddress?.pincode || '',
+        lat: Number(reqDoc.deliveryCoordinates?.lat ?? quoteSummary?.dropoff?.lat ?? 22.7256),
+        lng: Number(reqDoc.deliveryCoordinates?.lng ?? quoteSummary?.dropoff?.lng ?? 75.8657),
+      },
+      paymentStatus: DELIVERY_PAYMENT_STATUSES.PAID,
+      paymentMethod: 'RAZORPAY',
+      razorpayOrderId,
+      razorpayPaymentId,
+      paidAmount: Number(order.totalAmount || 0),
+      paidAt: new Date(),
+      pickupOtpHash: hashOtp(pickupOtp),
+      pickupOtpPreview: pickupOtp,
+      pickupOtpExpiresAt: new Date(Date.now() + 72 * 3600000),
+      deliveryOtpHash: hashOtp(deliveryOtp),
+      deliveryOtpPreview: deliveryOtp,
+      deliveryOtpExpiresAt: new Date(Date.now() + 72 * 3600000),
+      status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+      statusHistory: [
+        {
+          status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+          note: `Razorpay payment verified (${razorpayPaymentId}); queuing rider dispatch`,
+          actorRole: 'SYSTEM',
+        },
+      ],
+    });
+
+    await Order.updateOne({ _id: order._id }, { $set: { deliveryId: delivery._id } });
+    if (reqDoc) {
+      await DeliveryRequest.updateOne(
+        { _id: reqDoc._id },
+        {
+          $set: {
+            deliveryBookingId: delivery._id,
+            deliveryStatus: DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
+          },
+        }
+      );
+    }
+  } else if (delivery && delivery.paymentStatus !== DELIVERY_PAYMENT_STATUSES.PAID) {
+    delivery = await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        $set: {
+          paymentStatus: DELIVERY_PAYMENT_STATUSES.PAID,
+          razorpayOrderId: delivery.razorpayOrderId || razorpayOrderId,
+          razorpayPaymentId,
+          paidAmount: Number(order.totalAmount || delivery.quotation?.grandTotal || 0),
+          paidAt: new Date(),
+          status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+        },
+        $push: {
+          statusHistory: {
+            status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+            note: `Order Razorpay payment confirmed (${razorpayPaymentId})`,
+            actorRole: 'SYSTEM',
+            createdAt: new Date(),
+          },
+        },
+      },
+      { returnDocument: 'after' }
+    );
+  }
+
+  if (delivery && !delivery.riderId) {
+    const { dispatchDeliveryToNextRider } = await import('./deliveryAssignment.service.js');
+    const dispatched = await dispatchDeliveryToNextRider(delivery._id).catch(() => delivery);
+    if (reqDoc && dispatched?.riderId) {
+      await DeliveryRequest.updateOne(
+        { _id: reqDoc._id },
+        {
+          $set: {
+            assignedDeliveryPartnerId: dispatched.riderId,
+            deliveryStatus: DELIVERY_REQUEST_STATUSES.ASSIGNED,
+          },
+        }
+      );
+    }
+    return dispatched;
+  }
+  return delivery;
+}
+
+// @desc    Atomically mark Payment SUCCESS, confirm Order, sync Deal & Listing inventory, and dispatch SWAYYSL rider if applicable
+// @layer   Service Helper
+// @access  Internal
+// Ye shared idempotent helper verify payment aur webhook capture dono ke liye single source of truth banke order confirm aur delivery trigger karta hai.
+export async function finalizePaidMarketplaceOrder({
+  order,
+  paymentDoc,
+  razorpayOrderId,
+  razorpayPaymentId,
+  razorpaySignature = '',
+  actorId = null,
+  webhookEventId = '',
+  note = '',
+}) {
+  if (
+    order.paymentStatus === PAYMENT_STATUSES.PAID &&
+    paymentDoc?.status === PAYMENT_RECORD_STATUSES.SUCCESS
+  ) {
+    if (webhookEventId && paymentDoc) {
+      await Payment.updateOne(
+        { _id: paymentDoc._id },
+        { $addToSet: { webhookEventIds: webhookEventId } }
+      );
+    }
+    return { alreadyVerified: true, order, payment: paymentDoc };
+  }
+
+  const now = new Date();
+  let updatedPayment = paymentDoc;
+  if (paymentDoc) {
+    updatedPayment = await Payment.findOneAndUpdate(
+      { _id: paymentDoc._id, status: { $ne: PAYMENT_RECORD_STATUSES.SUCCESS } },
+      {
+        $set: {
+          status: PAYMENT_RECORD_STATUSES.SUCCESS,
+          razorpayOrderId: razorpayOrderId || paymentDoc.razorpayOrderId,
+          razorpayPaymentId,
+          ...(razorpaySignature ? { razorpaySignature } : {}),
+          verifiedAt: now,
+          paidAt: now,
+        },
+        ...(webhookEventId ? { $addToSet: { webhookEventIds: webhookEventId } } : {}),
+      },
+      { returnDocument: 'after' }
+    );
+    if (!updatedPayment) {
+      updatedPayment = await Payment.findById(paymentDoc._id);
+    }
+  }
+
+  const nextStatus = [
+    ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+    ORDER_STATUSES.PENDING_PAYMENT,
+    ORDER_STATUSES.NEW,
+  ].includes(order.status)
+    ? ORDER_STATUSES.CONFIRMED
+    : order.status;
+
+  const updatedOrder = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      paymentStatus: { $ne: PAYMENT_STATUSES.PAID },
+      status: { $nin: [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED] },
+    },
+    {
+      $set: {
+        paymentStatus: PAYMENT_STATUSES.PAID,
+        paymentMethod: 'RAZORPAY',
+        paymentReference: razorpayPaymentId,
+        status: nextStatus,
+        paymentExpiresAt: null,
+      },
+      $push: {
+        statusHistory: {
+          status: nextStatus,
+          note: note || `Razorpay payment verified (${razorpayPaymentId})`,
+          ...(actorId ? { actorId } : {}),
+          updatedAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  const effectiveOrder = updatedOrder || (await Order.findById(order._id));
+  if (!updatedOrder && effectiveOrder?.paymentStatus !== PAYMENT_STATUSES.PAID) {
+    throw new ApiError(409, 'Order state changed before payment confirmation could complete');
+  }
+
+  await ScheduledJob.updateMany(
+    { jobType: JOB_TYPES.EXPIRE_UNPAID_ORDER, entityId: order._id, status: 'PENDING' },
+    { $set: { status: 'CANCELLED' } }
+  );
+
+  await Transaction.updateOne(
+    { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
+    {
+      $set: {
+        provider: 'RAZORPAY',
+        providerOrderId: razorpayOrderId,
+        providerPaymentId: razorpayPaymentId,
+        verifiedSignature: true,
+        grossAmount: effectiveOrder.totalAmount,
+        netAmount: Math.max(0, Number(effectiveOrder.totalAmount || 0) - Number(effectiveOrder.platformFee || 0)),
+        status: TRANSACTION_STATUSES.COMPLETED,
+      },
+    }
+  );
+
+  if (order.dealId) {
+    await Deal.updateOne(
+      {
+        _id: order.dealId,
+        status: {
+          $in: [
+            DEAL_STATUSES.CUSTOMER_PROCEEDING,
+            DEAL_STATUSES.ORDER_CREATED,
+            DEAL_STATUSES.PAYMENT_PENDING,
+            DEAL_STATUSES.SELLER_CONFIRMED,
+            DEAL_STATUSES.CONFIRMED,
+          ],
+        },
+      },
+      { $set: { status: DEAL_STATUSES.PAYMENT_CONFIRMED } }
+    );
+  }
+
+  const soldListing = await Listing.findOneAndUpdate(
+    {
+      _id: order.listingId,
+      inventoryQuantity: { $lte: 0 },
+      status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+    },
+    {
+      $set: { status: LISTING_STATUSES.SOLD, inventoryStatus: INVENTORY_STATUSES.SOLD, soldAt: now },
+      $push: {
+        statusHistory: {
+          status: LISTING_STATUSES.SOLD,
+          actorRole: 'SYSTEM',
+          reason: 'Order payment captured via Razorpay',
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+  if (soldListing) {
+    await ScheduledJob.updateMany(
+      {
+        jobType: { $in: [JOB_TYPES.EXPIRE_LISTING, JOB_TYPES.EXPIRY_REMINDER] },
+        entityId: soldListing._id,
+        status: 'PENDING',
+      },
+      { $set: { status: 'CANCELLED' } }
+    ).catch(() => {});
+  }
+
+  const dispatchedDelivery = await ensureAndDispatchSwayyslDeliveryForPaidOrder(
+    effectiveOrder,
+    razorpayOrderId,
+    razorpayPaymentId
+  );
+
+  await Promise.all([
+    createNotification({
+      userId: order.sellerId,
+      type: NOTIFICATION_TYPES.PAYMENT_RECEIVED,
+      category: 'PAYMENTS',
+      title: `Payment confirmed for ${effectiveOrder.orderNumber}`,
+      body: `Verified payment of ₹${Number(effectiveOrder.totalAmount || 0).toLocaleString('en-IN')} received.`,
+      link: '/seller/orders',
+      metadata: { orderId: effectiveOrder._id, paymentId: updatedPayment?._id },
+    }),
+    createNotification({
+      userId: order.buyerId,
+      type: NOTIFICATION_TYPES.ORDER_CONFIRMED,
+      category: 'ORDERS',
+      title: `Order confirmed: ${effectiveOrder.orderNumber}`,
+      body: `Your payment of ₹${Number(effectiveOrder.totalAmount || 0).toLocaleString('en-IN')} succeeded.`,
+      link: `/buyer/delivery?orderId=${effectiveOrder._id}`,
+      metadata: { orderId: effectiveOrder._id, paymentId: updatedPayment?._id },
+    }),
+  ]);
+
+  emitToUser(order.sellerId, 'order:updated', {
+    orderId: effectiveOrder._id,
+    status: effectiveOrder.status,
+    paymentStatus: effectiveOrder.paymentStatus,
+  });
+  emitToUser(order.buyerId, 'order:updated', {
+    orderId: effectiveOrder._id,
+    status: effectiveOrder.status,
+    paymentStatus: effectiveOrder.paymentStatus,
+  });
+  emitToUser(order.buyerId, 'payment:updated', {
+    orderId: effectiveOrder._id,
+    paymentId: updatedPayment?._id,
+    status: PAYMENT_RECORD_STATUSES.SUCCESS,
+  });
+  emitAdminEvent('payment:captured', {
+    orderId: effectiveOrder._id,
+    orderNumber: effectiveOrder.orderNumber,
+    amount: effectiveOrder.totalAmount,
+    paymentId: updatedPayment?._id,
+  });
+
+  return {
+    verified: true,
+    alreadyVerified: Boolean(!updatedOrder),
+    order: await Order.findById(effectiveOrder._id),
+    payment: updatedPayment,
+    delivery: dispatchedDelivery,
+  };
+}
+
+// @desc    Create Razorpay Test Mode order using server-calculated payable amount and track attempt in Payment model
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function backend par Razorpay order generate karke Payment collection mein attempt record karta hai (frontend amount kabhi trust nahi karta).
+export async function createRazorpayPaymentOrder(buyerUser, payload = {}) {
+  const { orderId, confirmUpdatedCharges = false, paymentPreference, method = 'RAZORPAY' } = payload;
+  if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+    throw new ApiError(400, 'A valid orderId is required to create a payment order');
+  }
+
+  let order = await Order.findById(orderId);
+  if (!order) throw new ApiError(404, 'Order not found');
+  if (order.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to initiate payment for this order');
+  }
+  if (
+    [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED, ORDER_STATUSES.DELIVERED].includes(
+      order.status
+    )
+  ) {
+    throw new ApiError(400, `Cannot pay for an order in ${order.status} status`);
+  }
+  if (order.paymentStatus === PAYMENT_STATUSES.PAID) {
+    const paidPayment = await Payment.findOne({
+      orderId: order._id,
+      status: PAYMENT_RECORD_STATUSES.SUCCESS,
+    }).sort({ createdAt: -1 });
+    return { alreadyPaid: true, order, payment: paidPayment };
+  }
+
+  // Ensure delivery arrangement and authoritative checkout summary are verified before calling Razorpay
+  const { prepareFinalCheckout } = await import('./order.service.js');
+  const checkoutRes = await prepareFinalCheckout(buyerUser, {
+    orderId: order._id.toString(),
+    confirmUpdatedCharges,
+    paymentPreference,
+    couponCode: payload.couponCode,
+  });
+  order = checkoutRes.order;
+
+  if (!env.razorpayKeyId || !env.razorpayKeySecret) {
+    throw new ApiError(
+      400,
+      'Razorpay credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are not configured on backend'
+    );
+  }
+
+  const amount = Math.max(1, Math.round(Number(order.totalAmount || 0)));
+  const amountPaise = Math.round(amount * 100);
+
+  const existingOpenAttempt = await Payment.findOne({
+    orderId: order._id,
+    status: { $in: [PAYMENT_RECORD_STATUSES.CREATED, PAYMENT_RECORD_STATUSES.PENDING] },
+    amountPaise,
+  }).sort({ attemptNumber: -1 });
+
+  if (existingOpenAttempt?.razorpayOrderId && !payload.forceNewAttempt) {
+    return {
+      razorpayConfigured: true,
+      mode: 'RAZORPAY',
+      keyId: env.razorpayKeyId,
+      razorpayKeyId: env.razorpayKeyId,
+      razorpayOrderId: existingOpenAttempt.razorpayOrderId,
+      orderId: order._id,
+      orderNumber: order.orderNumber,
+      paymentId: existingOpenAttempt._id,
+      paymentNumber: existingOpenAttempt.paymentNumber,
+      attemptNumber: existingOpenAttempt.attemptNumber,
+      amount,
+      amountPaise,
+      currency: 'INR',
+      receipt: existingOpenAttempt.receipt,
+      payment: existingOpenAttempt,
+      idempotent: true,
+    };
+  }
+
+  const priorAttempts = await Payment.countDocuments({ orderId: order._id });
+  const attemptNumber = priorAttempts + 1;
+  const receipt = `${order.orderNumber}-A${attemptNumber}`.slice(0, 40);
+
+  const authToken = Buffer.from(`${env.razorpayKeyId}:${env.razorpayKeySecret}`).toString('base64');
+  const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${authToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      amount: amountPaise,
+      currency: 'INR',
+      receipt,
+      notes: {
+        orderId: order._id.toString(),
+        orderNumber: order.orderNumber,
+        attemptNumber: String(attemptNumber),
+      },
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!rzpRes.ok) {
+    throw new ApiError(502, 'Failed to create Razorpay payment order');
+  }
+  const rzpData = await rzpRes.json();
+  if (!rzpData?.id) {
+    throw new ApiError(502, 'Invalid response received from Razorpay order API');
+  }
+
+  const paymentNumber = `PAY-${Date.now().toString().slice(-6)}-${crypto
+    .randomBytes(2)
+    .toString('hex')
+    .toUpperCase()}`;
+
+  const paymentDoc = await Payment.create({
+    paymentNumber,
+    orderId: order._id,
+    dealId: order.dealId || null,
+    deliveryRequestId: order.deliveryRequestId || null,
+    listingId: order.listingId,
+    buyerId: buyerUser._id,
+    sellerId: order.sellerId,
+    attemptNumber,
+    amount,
+    amountPaise,
+    currency: 'INR',
+    method: String(paymentPreference || method || 'RAZORPAY').toUpperCase(),
+    status: PAYMENT_RECORD_STATUSES.CREATED,
+    razorpayOrderId: rzpData.id,
+    receipt,
+    idempotencyKey: payload.idempotencyKey || `${order._id.toString()}:attempt:${attemptNumber}`,
+  });
+
+  await Transaction.updateOne(
+    { orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT },
+    {
+      $set: {
+        provider: 'RAZORPAY',
+        providerOrderId: rzpData.id,
+        grossAmount: amount,
+        netAmount: Math.max(0, amount - Number(order.platformFee || 0)),
+      },
+    }
+  );
+
+  if (order.dealId) {
+    await Deal.updateOne(
+      {
+        _id: order.dealId,
+        status: { $in: [DEAL_STATUSES.ORDER_CREATED, DEAL_STATUSES.CUSTOMER_PROCEEDING] },
+      },
+      { $set: { status: DEAL_STATUSES.PAYMENT_PENDING } }
+    );
+  }
+
+  return {
+    razorpayConfigured: true,
+    mode: 'RAZORPAY',
+    keyId: env.razorpayKeyId,
+    razorpayKeyId: env.razorpayKeyId,
+    razorpayOrderId: rzpData.id,
+    orderId: order._id,
+    orderNumber: order.orderNumber,
+    paymentId: paymentDoc._id,
+    paymentNumber: paymentDoc.paymentNumber,
+    attemptNumber,
+    amount,
+    amountPaise,
+    currency: 'INR',
+    receipt,
+    payment: paymentDoc,
+  };
+}
+
+// @desc    Cryptographically verify Razorpay payment signature (HMAC SHA256), guard replays & confirm Order
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function customer ke payment callback par HMAC SHA256 signature verify karke replay protection aur order confirmation karta hai.
+export async function verifyRazorpayOrderPayment(buyerUser, payload = {}) {
+  const razorpayOrderId = payload.razorpayOrderId || payload.razorpay_order_id;
+  const razorpayPaymentId = payload.razorpayPaymentId || payload.razorpay_payment_id;
+  const razorpaySignature = payload.razorpaySignature || payload.razorpay_signature;
+
+  if (!env.razorpayKeyId || !env.razorpayKeySecret) {
+    throw new ApiError(400, 'Razorpay credentials are not configured on backend');
+  }
+  if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+    throw new ApiError(400, 'razorpayOrderId, razorpayPaymentId, and razorpaySignature are required');
+  }
+
+  let paymentDoc = await Payment.findOne({ razorpayOrderId });
+  if (!paymentDoc && payload.paymentId && mongoose.Types.ObjectId.isValid(payload.paymentId)) {
+    paymentDoc = await Payment.findById(payload.paymentId);
+  }
+
+  const targetOrderId = paymentDoc?.orderId || payload.orderId;
+  if (!targetOrderId || !mongoose.Types.ObjectId.isValid(targetOrderId)) {
+    throw new ApiError(404, 'Matching payment or order session not found');
+  }
+
+  const order = await Order.findById(targetOrderId);
+  if (!order) throw new ApiError(404, 'Order not found');
+  if (order.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to verify this payment');
+  }
+
+  if (
+    paymentDoc &&
+    paymentDoc.razorpayOrderId &&
+    paymentDoc.razorpayOrderId !== razorpayOrderId
+  ) {
+    throw new ApiError(400, 'Razorpay order ID mismatch for this payment session');
+  }
+
+  // Prevent replay of a Razorpay payment ID already claimed on another order
+  const replayedPayment = await Payment.findOne({
+    razorpayPaymentId,
+    orderId: { $ne: order._id },
+    status: PAYMENT_RECORD_STATUSES.SUCCESS,
+  });
+  if (replayedPayment) {
+    throw new ApiError(409, 'This Razorpay payment reference has already been consumed on another order');
+  }
+
+  // Idempotent return when already verified on same order/payment
+  if (
+    order.paymentStatus === PAYMENT_STATUSES.PAID &&
+    paymentDoc?.status === PAYMENT_RECORD_STATUSES.SUCCESS
+  ) {
+    return { verified: true, alreadyVerified: true, order, payment: paymentDoc };
+  }
+
+  if ([ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED].includes(order.status)) {
+    throw new ApiError(400, `Cannot verify payment for closed order (${order.status})`);
+  }
+
+  const expected = crypto
+    .createHmac('sha256', env.razorpayKeySecret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .digest('hex');
+  const expectedBuf = Buffer.from(expected, 'hex');
+  const incomingBuf = Buffer.from(String(razorpaySignature), 'hex');
+  if (expectedBuf.length !== incomingBuf.length || !crypto.timingSafeEqual(expectedBuf, incomingBuf)) {
+    if (paymentDoc) {
+      await Payment.updateOne(
+        { _id: paymentDoc._id, status: { $ne: PAYMENT_RECORD_STATUSES.SUCCESS } },
+        {
+          $set: {
+            status: PAYMENT_RECORD_STATUSES.FAILED,
+            failureCode: 'SIGNATURE_MISMATCH',
+            failureReason: 'Invalid Razorpay payment signature',
+            failedAt: new Date(),
+          },
+        }
+      );
+    }
+    throw new ApiError(400, 'Invalid Razorpay payment signature');
+  }
+
+  await verifyRazorpayGatewayStatus(
+    razorpayPaymentId,
+    razorpayOrderId,
+    paymentDoc?.amountPaise || Math.round(order.totalAmount * 100)
+  );
+
+  return finalizePaidMarketplaceOrder({
+    order,
+    paymentDoc,
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+    actorId: buyerUser._id,
+    note: `Online payment verified via Razorpay (${razorpayPaymentId})`,
+  });
+}
+
+// @desc    Mark a failed Payment attempt as FAILED without erasing Order or overwriting any SUCCESS attempt
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function failed payment attempt ko record karta hai taaki customer same order par safe retry kar sake bina duplicate order banaye.
+export async function recordRazorpayPaymentFailure(buyerUser, payload = {}) {
+  const { orderId, paymentId, razorpayOrderId, razorpayPaymentId, code = '', reason = '' } = payload;
+
+  let paymentDoc = null;
+  if (paymentId && mongoose.Types.ObjectId.isValid(paymentId)) {
+    paymentDoc = await Payment.findById(paymentId);
+  } else if (razorpayOrderId) {
+    paymentDoc = await Payment.findOne({ razorpayOrderId });
+  } else if (orderId && mongoose.Types.ObjectId.isValid(orderId)) {
+    paymentDoc = await Payment.findOne({ orderId }).sort({ attemptNumber: -1 });
+  }
+
+  const resolvedOrderId = paymentDoc?.orderId || orderId;
+  if (!resolvedOrderId || !mongoose.Types.ObjectId.isValid(resolvedOrderId)) {
+    throw new ApiError(404, 'Order or payment attempt not found');
+  }
+
+  const order = await Order.findById(resolvedOrderId);
+  if (!order) throw new ApiError(404, 'Order not found');
+  if (order.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to update this payment attempt');
+  }
+  if (order.paymentStatus === PAYMENT_STATUSES.PAID || paymentDoc?.status === PAYMENT_RECORD_STATUSES.SUCCESS) {
+    return {
+      alreadyPaid: true,
+      preservedSuccess: true,
+      order,
+      payment: paymentDoc,
+    };
+  }
+
+  if (paymentDoc) {
+    paymentDoc = await Payment.findOneAndUpdate(
+      { _id: paymentDoc._id, status: { $ne: PAYMENT_RECORD_STATUSES.SUCCESS } },
+      {
+        $set: {
+          status: PAYMENT_RECORD_STATUSES.FAILED,
+          ...(razorpayPaymentId ? { razorpayPaymentId } : {}),
+          failureCode: String(code || 'PAYMENT_FAILED').trim(),
+          failureReason: String(reason || 'Payment failed or cancelled by customer').trim(),
+          failedAt: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+  }
+
+  // Keep order PENDING_PAYMENT & preserve checkoutSummary so retry uses the same Order without duplicates
+  order.statusHistory.push({
+    status: order.status,
+    note: String(reason || 'Payment attempt failed; order preserved for safe retry').trim(),
+    actorId: buyerUser._id,
+    updatedAt: new Date(),
+  });
+  await order.save();
+
+  emitToUser(order.buyerId, 'payment:updated', {
+    orderId: order._id,
+    paymentId: paymentDoc?._id,
+    status: PAYMENT_RECORD_STATUSES.FAILED,
+  });
+
+  return {
+    failed: true,
+    retryAllowed: true,
+    order,
+    payment: paymentDoc,
+  };
+}
+
+// @desc    Fetch single Payment attempt strictly for Buyer, Seller, or Admin
+// @layer   Service
+// @access  Private (Participant / Admin)
+// Ye function participant ownership validate karke specific Payment record return karta hai.
+export async function getAuthorizedPaymentById(paymentId, actorUser, sellerTenantId = null) {
+  if (!mongoose.Types.ObjectId.isValid(paymentId)) {
+    throw new ApiError(400, 'Invalid paymentId');
+  }
+  const payment = await Payment.findById(paymentId)
+    .populate('orderId', 'orderNumber status paymentStatus deliveryMethod totalAmount checkoutSummary')
+    .populate('listingId', 'title price images category')
+    .populate('buyerId', 'name email')
+    .populate('sellerId', 'name email');
+  if (!payment) throw new ApiError(404, 'Payment record not found');
+
+  const uid = actorUser._id.toString();
+  const isBuyer = payment.buyerId._id.toString() === uid;
+  const isSeller =
+    payment.sellerId._id.toString() === (sellerTenantId ? sellerTenantId.toString() : uid);
+  const isAdmin = ['ADMIN', 'SUPER_ADMIN'].includes(actorUser.role);
+  if (!isBuyer && !isSeller && !isAdmin) {
+    throw new ApiError(403, 'Not authorized to view this payment');
+  }
+  return payment;
+}
+
+// @desc    List chronological payment attempts belonging to a customer
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function customer ke saare Razorpay payment attempts, success aur retry failures list karta hai.
+export async function listBuyerPayments(buyerId) {
+  return Payment.find({ buyerId })
+    .sort({ createdAt: -1 })
+    .populate('orderId', 'orderNumber status paymentStatus deliveryMethod totalAmount')
+    .populate('listingId', 'title price images');
 }

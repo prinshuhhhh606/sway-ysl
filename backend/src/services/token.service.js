@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import {
+  ACTIVE_PANELS,
   SELLER_STATUSES,
   getPrimaryRole,
   normalizeUserRoles,
@@ -21,6 +22,7 @@ export function signAccessToken(user) {
       roles,
       role: getPrimaryRole(roles),
       activeRole: resolveSafeActiveRole(roles, user.activeRole, sellerStatus),
+      activePanel: user.activePanel === ACTIVE_PANELS.SELLER ? ACTIVE_PANELS.SELLER : ACTIVE_PANELS.CUSTOMER,
       sellerStatus,
     },
     env.jwtSecret,

@@ -7,13 +7,18 @@ import type { InvoiceData, OrderItem, OrderStatus } from '../../types/seller.typ
 
 const ORDER_TABS: Array<{ key: string; label: string }> = [
   { key: 'ALL', label: 'All Orders' },
+  { key: 'CONFIRMED', label: 'Confirmed' },
+  { key: 'AWAITING_DELIVERY_SELECTION', label: 'Awaiting Delivery' },
+  { key: 'PENDING_PAYMENT', label: 'Pending Payment' },
   { key: 'NEW', label: 'New Orders' },
   { key: 'ACCEPTED', label: 'Accepted' },
-  { key: 'REJECTED', label: 'Rejected' },
   { key: 'PROCESSING', label: 'Processing' },
+  { key: 'READY_FOR_PICKUP', label: 'Ready for Pickup' },
   { key: 'SHIPPED', label: 'Shipped' },
+  { key: 'OUT_FOR_DELIVERY', label: 'Out for Delivery' },
   { key: 'DELIVERED', label: 'Delivered' },
   { key: 'CANCELLED', label: 'Cancelled' },
+  { key: 'REJECTED', label: 'Rejected' },
   { key: 'RETURN_REQUESTED', label: 'Return / Refund' },
 ];
 
@@ -22,6 +27,7 @@ export function SellerOrdersPage() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [activeTab, setActiveTab] = useState('ALL');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [shipTarget, setShipTarget] = useState<OrderItem | null>(null);
@@ -33,10 +39,16 @@ export function SellerOrdersPage() {
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
+    setError('');
     try {
       const res = await sellerApi.getSellerOrders(activeTab);
       setOrders(res.data.data.items || []);
       setCounts(res.data.data.counts || {});
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Could not load seller orders.';
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -64,8 +76,16 @@ export function SellerOrdersPage() {
   };
 
   const handleOpenInvoice = async (orderId: string) => {
-    const res = await sellerApi.getOrderInvoice(orderId);
-    setInvoice(res.data.data.invoice);
+    setError('');
+    try {
+      const res = await sellerApi.getOrderInvoice(orderId);
+      setInvoice(res.data.data.invoice);
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Could not load invoice details.';
+      setFeedback(msg);
+    }
   };
 
   const handleDownloadInvoice = () => {
@@ -103,6 +123,19 @@ export function SellerOrdersPage() {
           Manage platform checkout orders, shipment tracking, returns, and invoices.
         </p>
       </div>
+
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-medium text-red-700">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={loadOrders}
+            className="rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {feedback && (
         <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-2.5 text-sm font-medium text-orange-800">
@@ -235,6 +268,43 @@ export function SellerOrdersPage() {
                       </button>
                     </>
                   )}
+                  {ord.status === 'CONFIRMED' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => updateStatus(ord._id, 'PROCESSING')}
+                        className="seller-btn-primary rounded-xl px-3.5 py-1.5 text-xs font-bold"
+                      >
+                        Mark Processing
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateStatus(ord._id, 'READY_FOR_PICKUP')}
+                        className="seller-btn-secondary rounded-xl px-3.5 py-1.5 text-xs font-bold"
+                      >
+                        Ready for Pickup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShipTarget(ord);
+                          setTrackingNumber(`TRK${Date.now().toString().slice(-7)}`);
+                        }}
+                        className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold"
+                      >
+                        <Truck className="h-3.5 w-3.5" /> Ship with Tracking
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateStatus(ord._id, 'CANCELLED', { reason: 'Cancelled by seller' })
+                        }
+                        className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700"
+                      >
+                        Cancel Order
+                      </button>
+                    </>
+                  )}
                   {ord.status === 'ACCEPTED' && (
                     <button
                       type="button"
@@ -245,26 +315,63 @@ export function SellerOrdersPage() {
                     </button>
                   )}
                   {ord.status === 'PROCESSING' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShipTarget(ord);
-                        setTrackingNumber(`TRK${Date.now().toString().slice(-7)}`);
-                      }}
-                      className="seller-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold"
-                    >
-                      <Truck className="h-3.5 w-3.5" /> Ship with Tracking
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => updateStatus(ord._id, 'READY_FOR_PICKUP')}
+                        className="seller-btn-secondary rounded-xl px-3.5 py-1.5 text-xs font-bold"
+                      >
+                        Ready for Pickup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShipTarget(ord);
+                          setTrackingNumber(`TRK${Date.now().toString().slice(-7)}`);
+                        }}
+                        className="seller-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold"
+                      >
+                        <Truck className="h-3.5 w-3.5" /> Ship with Tracking
+                      </button>
+                    </>
                   )}
-                  {ord.status === 'SHIPPED' && (
-                    <button
-                      type="button"
-                      onClick={() => updateStatus(ord._id, 'DELIVERED')}
-                      className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-                    >
-                      Mark Delivered
-                    </button>
+                  {ord.status === 'READY_FOR_PICKUP' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShipTarget(ord);
+                          setTrackingNumber(`TRK${Date.now().toString().slice(-7)}`);
+                        }}
+                        className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold"
+                      >
+                        <Truck className="h-3.5 w-3.5" /> Mark Dispatched
+                      </button>
+                      {ord.deliveryMethod === 'SELLER_DELIVERY' && (
+                        <button
+                          type="button"
+                          onClick={() => updateStatus(ord._id, 'DELIVERED')}
+                          className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                        >
+                          Mark Delivered
+                        </button>
+                      )}
+                    </>
                   )}
+                  {ord.status === 'SHIPPED' &&
+                    (ord.deliveryMethod === 'SWAYYSL_DELIVERY' && ord.deliveryId ? (
+                      <span className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700">
+                        Managed via SWAYYSL Delivery OTP
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => updateStatus(ord._id, 'DELIVERED')}
+                        className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        Mark Delivered
+                      </button>
+                    ))}
                   {ord.status === 'RETURN_REQUESTED' && (
                     <button
                       type="button"

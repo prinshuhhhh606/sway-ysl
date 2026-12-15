@@ -894,17 +894,9 @@ export function CustomerDashboardPage() {
                         ? 'Switch directly to your Seller Dashboard to manage listings, offers, and orders.'
                         : 'Turn your unused items into cash using your same SWAYYSL customer account!'}
               </p>
-              <Link
-                to={isApprovedSellerUser(user) ? '/seller' : '/buyer/become-seller'}
-                className="promo-light-btn mt-4 inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#6e0f38] shadow-sm transition hover:bg-[#ffe6f1]"
-              >
-                {isApprovedSellerUser(user)
-                  ? 'Switch to Seller Dashboard'
-                  : user?.sellerStatus && user.sellerStatus !== 'NOT_APPLIED'
-                    ? 'Check Seller Status'
-                    : 'Become a Seller'}{' '}
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
+              <div className="mt-4">
+                <RoleSwitcher currentPanel="buyer" variant="header" />
+              </div>
             </div>
 
             {/* Decorative Shop-on-Phone & Pink S Bag Artwork */}

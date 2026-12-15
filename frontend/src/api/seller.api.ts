@@ -4,7 +4,9 @@ import type {
   AnalyticsData,
   BuyerLeadItem,
   CategoryItem,
+  CheckoutSummaryData,
   ConversationItem,
+  DeliveryRequestItem,
   EarningsSummary,
   InvoiceData,
   ListingItem,
@@ -15,6 +17,8 @@ import type {
   OfferItem,
   OrderItem,
   OrderStatus,
+  OrderTrackingResponse,
+  PaymentRecordItem,
   PromotionItem,
   PromotionPlanItem,
   ReservationItem,
@@ -811,6 +815,123 @@ export const sellerApi = {
       payload || {}
     ),
 
+  createOrderFromDeal: (
+    dealId: string,
+    payload?: {
+      fullName?: string;
+      line1?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+      phone?: string;
+      idempotencyKey?: string;
+    }
+  ) =>
+    apiClient.post<ApiEnvelope<{ order: OrderItem; idempotent?: boolean }>>(
+      `/orders/from-deal/${dealId}`,
+      payload || {}
+    ),
+
+  processToBuy: (payload: {
+    dealId?: string;
+    offerId?: string;
+    listingId?: string;
+    quantity?: number;
+    idempotencyKey?: string;
+  }) =>
+    apiClient.post<ApiEnvelope<{ order: OrderItem; idempotent?: boolean }>>(
+      '/orders/process-to-buy',
+      payload
+    ),
+
+  checkoutOrder: (payload: {
+    orderId: string;
+    confirmUpdatedCharges?: boolean;
+    paymentPreference?: string;
+    couponCode?: string;
+  }) =>
+    apiClient.post<
+      ApiEnvelope<{
+        order: OrderItem;
+        deliveryRequest?: DeliveryRequestItem | null;
+        listing?: ListingItem;
+        summary: CheckoutSummaryData;
+        alreadyPaid?: boolean;
+      }>
+    >('/orders/checkout', payload),
+
+  getOrderTracking: (orderId: string) =>
+    apiClient.get<ApiEnvelope<OrderTrackingResponse>>(`/orders/${orderId}/tracking`),
+
+  createPaymentOrder: (payload: {
+    orderId: string;
+    confirmUpdatedCharges?: boolean;
+    forceNewAttempt?: boolean;
+    paymentPreference?: string;
+    couponCode?: string;
+    idempotencyKey?: string;
+  }) =>
+    apiClient.post<
+      ApiEnvelope<{
+        alreadyPaid?: boolean;
+        razorpayConfigured: boolean;
+        mode: string;
+        keyId?: string;
+        razorpayKeyId?: string;
+        razorpayOrderId?: string;
+        orderId: string;
+        orderNumber: string;
+        paymentId: string;
+        paymentNumber: string;
+        attemptNumber: number;
+        amount: number;
+        amountPaise: number;
+        currency: string;
+        payment?: PaymentRecordItem;
+        order?: OrderItem;
+        idempotent?: boolean;
+      }>
+    >('/payments/create-order', payload),
+
+  verifyRazorpayPayment: (payload: {
+    orderId?: string;
+    paymentId?: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+  }) =>
+    apiClient.post<
+      ApiEnvelope<{
+        verified?: boolean;
+        alreadyVerified?: boolean;
+        order: OrderItem;
+        payment?: PaymentRecordItem;
+      }>
+    >('/payments/verify', payload),
+
+  failRazorpayPayment: (payload: {
+    orderId?: string;
+    paymentId?: string;
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    code?: string;
+    reason?: string;
+  }) =>
+    apiClient.post<
+      ApiEnvelope<{
+        failed?: boolean;
+        retryAllowed?: boolean;
+        order: OrderItem;
+        payment?: PaymentRecordItem;
+      }>
+    >('/payments/fail', payload),
+
+  getBuyerPayments: () =>
+    apiClient.get<ApiEnvelope<{ payments: PaymentRecordItem[] }>>('/payments/my'),
+
+  getPaymentById: (paymentId: string) =>
+    apiClient.get<ApiEnvelope<{ payment: PaymentRecordItem }>>(`/payments/${paymentId}`),
+
   selectDeliveryMethod: (
     orderId: string,
     payload: {
@@ -843,6 +964,36 @@ export const sellerApi = {
 
   getOrderInvoice: (orderId: string) =>
     apiClient.get<ApiEnvelope<{ invoice: InvoiceData }>>(`/orders/${orderId}/invoice`),
+
+  initiateOrderPayment: (orderId: string) =>
+    apiClient.post<
+      ApiEnvelope<{
+        razorpayConfigured: boolean;
+        mode: string;
+        razorpayKeyId?: string;
+        providerOrderId?: string;
+        amount: number;
+        currency: string;
+        orderId: string;
+        orderNumber: string;
+        message?: string;
+        idempotent?: boolean;
+      }>
+    >(`/orders/${orderId}/payment/initiate`),
+
+  verifyOrderPayment: (
+    orderId: string,
+    payload: { razorpayOrderId: string; razorpayPaymentId: string; razorpaySignature: string }
+  ) =>
+    apiClient.post<ApiEnvelope<{ verified: boolean; order: OrderItem }>>(
+      `/orders/${orderId}/payment/verify`,
+      payload
+    ),
+
+  failOrderPayment: (orderId: string, reason?: string) =>
+    apiClient.post<ApiEnvelope<{ order: OrderItem }>>(`/orders/${orderId}/payment/fail`, {
+      reason,
+    }),
 
   getEarnings: () => apiClient.get<ApiEnvelope<EarningsSummary>>('/payments/earnings'),
 
@@ -1101,6 +1252,14 @@ export const sellerApi = {
         transactions: TransactionItem[];
         pendingPayouts: TransactionItem[];
         orders: OrderItem[];
+        payments?: PaymentRecordItem[];
+        paymentSummary?: {
+          totalSuccessfulPayments: number;
+          pendingPayments: number;
+          failedPayments: number;
+          refundedPayments: number;
+          totalTransactionAmount: number;
+        };
       }>
     >('/admin/finance'),
 

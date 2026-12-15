@@ -32,9 +32,13 @@ export function AdminCustomersPanel({
   }, [load]);
 
   const openDetails = async (userId: string) => {
-    const res = await adminEnterpriseApi.getCustomerDetail(userId);
-    setDetailModal(res.data.data);
-    setDetailTab('overview');
+    try {
+      const res = await adminEnterpriseApi.getCustomerDetail(userId);
+      setDetailModal(res.data.data);
+      setDetailTab('overview');
+    } catch {
+      onNotify('Could not load customer details.', true);
+    }
   };
 
   return (
@@ -97,9 +101,13 @@ export function AdminCustomersPanel({
                     <button
                       type="button"
                       onClick={async () => {
-                        await adminEnterpriseApi.updateCustomer(c.id, { isActive: !c.isActive });
-                        onNotify(`Customer ${c.name} ${!c.isActive ? 'reactivated' : 'suspended'}.`);
-                        await load();
+                        try {
+                          await adminEnterpriseApi.updateCustomer(c.id, { isActive: !c.isActive });
+                          onNotify(`Customer ${c.name} ${!c.isActive ? 'reactivated' : 'suspended'}.`);
+                          await load();
+                        } catch {
+                          onNotify('Could not update customer account status.', true);
+                        }
                       }}
                       className={`rounded-full px-3 py-1 font-semibold text-white ${c.isActive ? 'bg-red-600' : 'bg-emerald-600'}`}
                     >
@@ -209,13 +217,17 @@ export function AdminDisputesAndReportsPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await adminEnterpriseApi.resolveDispute(d._id, {
-                      status: 'RESOLVED',
-                      disputeStatus: 'RESOLVED',
-                      resolutionNote: notes[d._id] || 'Resolved by Dispute Admin',
-                    });
-                    onNotify(`Dispute ${d.ticketNumber} resolved.`);
-                    await onReload();
+                    try {
+                      await adminEnterpriseApi.resolveDispute(d._id, {
+                        status: 'RESOLVED',
+                        disputeStatus: 'RESOLVED',
+                        resolutionNote: notes[d._id] || 'Resolved by Dispute Admin',
+                      });
+                      onNotify(`Dispute ${d.ticketNumber} resolved.`);
+                      await onReload();
+                    } catch {
+                      onNotify('Could not resolve dispute.', true);
+                    }
                   }}
                   className="rounded-full bg-emerald-600 px-3.5 py-1.5 font-semibold text-white"
                 >
@@ -224,13 +236,17 @@ export function AdminDisputesAndReportsPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await adminEnterpriseApi.resolveDispute(d._id, {
-                      disputeStatus: 'ESCALATED',
-                      status: 'IN_PROGRESS',
-                      internalNotes: notes[d._id] || 'Escalated for review',
-                    });
-                    onNotify(`Dispute ${d.ticketNumber} escalated.`);
-                    await onReload();
+                    try {
+                      await adminEnterpriseApi.resolveDispute(d._id, {
+                        disputeStatus: 'ESCALATED',
+                        status: 'IN_PROGRESS',
+                        internalNotes: notes[d._id] || 'Escalated for review',
+                      });
+                      onNotify(`Dispute ${d.ticketNumber} escalated.`);
+                      await onReload();
+                    } catch {
+                      onNotify('Could not escalate dispute.', true);
+                    }
                   }}
                   className="rounded-full bg-amber-600 px-3.5 py-1.5 font-semibold text-white"
                 >
@@ -256,9 +272,13 @@ export function AdminDisputesAndReportsPanel({
               <select
                 value={r.status}
                 onChange={async (e) => {
-                  await adminEnterpriseApi.updateReport(r._id, { status: e.target.value, resolutionNote: `Status set to ${e.target.value}` });
-                  onNotify('Report status updated with audit log.');
-                  await loadSafety();
+                  try {
+                    await adminEnterpriseApi.updateReport(r._id, { status: e.target.value, resolutionNote: `Status set to ${e.target.value}` });
+                    onNotify('Report status updated with audit log.');
+                    await loadSafety();
+                  } catch {
+                    onNotify('Could not update report status.', true);
+                  }
                 }}
                 className="market-input rounded-lg px-2.5 py-1.5 font-semibold"
               >
@@ -286,9 +306,13 @@ export function AdminDisputesAndReportsPanel({
             <button
               type="button"
               onClick={async () => {
-                const res = await adminEnterpriseApi.inspectFlaggedConversation(String(c._id));
-                setChatModal(res.data.data);
-                onNotify('Loaded flagged chat messages (AuditLog recorded).');
+                try {
+                  const res = await adminEnterpriseApi.inspectFlaggedConversation(String(c._id));
+                  setChatModal(res.data.data);
+                  onNotify('Loaded flagged chat messages (AuditLog recorded).');
+                } catch {
+                  onNotify('Could not inspect flagged conversation.', true);
+                }
               }}
               className="btn-soft rounded-full px-3 py-1 font-semibold"
             >
@@ -349,24 +373,32 @@ export function AdminCmsAndSettingsPanel({
   const saveCms = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
-    await adminEnterpriseApi.upsertCmsPage(selected.slug, selected);
-    onNotify(`CMS page "${selected.slug}" published & saved.`);
+    try {
+      await adminEnterpriseApi.upsertCmsPage(selected.slug, selected);
+      onNotify(`CMS page "${selected.slug}" published & saved.`);
+    } catch {
+      onNotify('Could not save CMS page.', true);
+    }
   };
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await adminEnterpriseApi.updateSystemSettings({
-      siteName: settings.siteName,
-      contactEmail: settings.contactEmail,
-      supportPhone: settings.supportPhone,
-      defaultCity: settings.defaultCity,
-      maintenanceMode: Boolean(settings.maintenanceMode),
-      allowRegistrations: settings.allowRegistrations !== false,
-      allowSellerOnboarding: settings.allowSellerOnboarding !== false,
-      autoApproveListings: Boolean(settings.autoApproveListings),
-      footerTagline: settings.footerTagline,
-    });
-    onNotify('System settings updated & logged.');
+    try {
+      await adminEnterpriseApi.updateSystemSettings({
+        siteName: settings.siteName,
+        contactEmail: settings.contactEmail,
+        supportPhone: settings.supportPhone,
+        defaultCity: settings.defaultCity,
+        maintenanceMode: Boolean(settings.maintenanceMode),
+        allowRegistrations: settings.allowRegistrations !== false,
+        allowSellerOnboarding: settings.allowSellerOnboarding !== false,
+        autoApproveListings: Boolean(settings.autoApproveListings),
+        footerTagline: settings.footerTagline,
+      });
+      onNotify('System settings updated & logged.');
+    } catch {
+      onNotify('Could not update system settings.', true);
+    }
   };
 
   return (

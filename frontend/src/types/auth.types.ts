@@ -1,4 +1,5 @@
 export type UserRole = 'BUYER' | 'SELLER' | 'RIDER' | 'ADMIN' | 'SUPER_ADMIN';
+export type ActivePanel = 'CUSTOMER' | 'SELLER';
 
 export type SellerAccountStatus =
   | 'NOT_APPLIED'
@@ -27,10 +28,18 @@ export function getUserRoles(user?: { roles?: UserRole[]; role?: string } | null
 }
 
 export function isApprovedSellerUser(
-  user?: { roles?: UserRole[]; role?: string; sellerStatus?: SellerAccountStatus } | null
+  user?: {
+    roles?: UserRole[];
+    role?: string;
+    sellerStatus?: SellerAccountStatus;
+    hasStaffAccess?: boolean;
+  } | null
 ): boolean {
   if (!user) return false;
-  return hasUserRole(user, 'SELLER') && user.sellerStatus === 'APPROVED';
+  return (
+    (hasUserRole(user, 'SELLER') && user.sellerStatus === 'APPROVED') ||
+    Boolean(user.hasStaffAccess)
+  );
 }
 
 export function isApprovedRiderUser(
@@ -110,8 +119,10 @@ export interface User {
   roles: UserRole[];
   role?: UserRole;
   activeRole?: UserRole;
+  activePanel?: ActivePanel;
   sellerStatus?: SellerAccountStatus;
   riderStatus?: RiderAccountStatus;
+  hasStaffAccess?: boolean;
   profileImage?: string;
   location?: UserLocation;
   preferredLocation?: PreferredLocation;

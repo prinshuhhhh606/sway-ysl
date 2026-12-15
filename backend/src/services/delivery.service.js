@@ -15,19 +15,24 @@ import { Listing, INVENTORY_STATUSES, LISTING_STATUSES } from '../models/Listing
 import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { RIDER_STATUSES, User, USER_ROLES } from '../models/User.js';
+import { Deal, DEAL_COMPLETION_STATUSES, DEAL_STATUSES } from '../models/Deal.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { JOB_TYPES } from '../models/ScheduledJob.js';
 import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { createNotification } from './notification.service.js';
-import { cancelEntityJobs } from './jobQueue.service.js';
+import { cancelEntityJobs, enqueueScheduledJob } from './jobQueue.service.js';
 import { recordAuditLog } from './audit.service.js';
-import { emitAdminEvent, emitToDelivery, emitToUser } from '../socket/index.js';
+import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
+import { disconnectUserSockets, emitAdminEvent, emitToDelivery, emitToUser } from '../socket/index.js';
 import {
   buildDeliveryQuotations,
   getDeliveryConfiguration,
 } from './deliveryPricing.service.js';
-import { dispatchDeliveryToNextRider } from './deliveryAssignment.service.js';
+import {
+  dispatchDeliveryToNextRider,
+  retryPendingDeliveriesForRider,
+} from './deliveryAssignment.service.js';
 
 // @desc    Generate cryptographically random 6-digit OTP code for pickup or doorstep delivery confirmation
 // @layer   Security Helper
@@ -88,13 +93,14 @@ async function verifyRazorpayPaymentViaApi(razorpayPaymentId) {
   const shouldFetch =
     env.nodeEnv !== 'test' &&
     Boolean(env.razorpayKeyId && env.razorpayKeySecret) &&
-    process.env.RAZORPAY_VERIFY_FETCH !== 'false';
+    env.razorpayVerifyFetch;
   if (!shouldFetch) return { checked: false, status: 'skipped_in_test' };
 
   const auth = Buffer.from(`${env.razorpayKeyId}:${env.razorpayKeySecret}`).toString('base64');
   const res = await fetch(`https://api.razorpay.com/v1/payments/${razorpayPaymentId}`, {
     method: 'GET',
     headers: { Authorization: `Basic ${auth}` },
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     throw new ApiError(502, 'Could not verify payment status with Razorpay gateway');
@@ -154,7 +160,7 @@ function resolveDeliveryViewerRole(delivery, actorUser) {
 // @access  Private (Buyer)
 // Ye function delivery service ke 'quoteDeliveryOptions' operation se related hai — order/listing se server-side capacity, serviceability aur fare comparison return karta hai.
 export async function quoteDeliveryOptions(buyerUser, payload) {
-  const { orderId, listingId, pickup = {}, dropoff = {}, waitingMinutes = 0 } = payload;
+  const { orderId, listingId, pickup = {}, dropoff = {}, waitingMinutes = 0, deliverySpeed = 'STANDARD' } = payload;
 
   let order = null;
   let listing = null;
@@ -219,6 +225,7 @@ export async function quoteDeliveryOptions(buyerUser, payload) {
     pickup: effectivePickup,
     dropoff: effectiveDropoff,
     waitingMinutes,
+    deliverySpeed,
   });
 
   return {
@@ -243,8 +250,27 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
   if (order.buyerId.toString() !== buyerUser._id.toString()) {
     throw new ApiError(403, 'Not authorized to book delivery for this order');
   }
-  if ([ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED, ORDER_STATUSES.DELIVERED].includes(order.status)) {
+  if (
+    [
+      ORDER_STATUSES.SHIPPED,
+      ORDER_STATUSES.OUT_FOR_DELIVERY,
+      ORDER_STATUSES.RETURN_REQUESTED,
+      ORDER_STATUSES.CANCELLED,
+      ORDER_STATUSES.REJECTED,
+      ORDER_STATUSES.REFUNDED,
+      ORDER_STATUSES.DELIVERED,
+    ].includes(order.status)
+  ) {
     throw new ApiError(400, `Cannot book delivery for an order in ${order.status} status`);
+  }
+  if (
+    order.deliveryMethod &&
+    order.deliveryMethod !== DELIVERY_METHODS.SWAYYSL_DELIVERY
+  ) {
+    throw new ApiError(
+      400,
+      `Order is already configured for ${order.deliveryMethod.replace(/_/g, ' ')}`
+    );
   }
 
   if (idempotencyKey) {
@@ -304,12 +330,12 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
     addressLine: String(
       pickup.addressLine || sellerProfile.businessAddress?.line1 || sellerProfile.address || listing.location?.area || listing.location?.city || ''
     ).trim(),
-    area: String(pickup.area || listing.location?.area || '').trim(),
-    city: String(pickup.city || listing.location?.city || sellerProfile.city || '').trim(),
-    state: String(pickup.state || listing.location?.state || sellerProfile.state || '').trim(),
-    pincode: String(pickup.pincode || listing.location?.pincode || sellerProfile.pincode || '').trim(),
-    lat: pickup.lat ?? listing.location?.lat,
-    lng: pickup.lng ?? listing.location?.lng,
+    area: String(listing.location?.area || pickup.area || '').trim(),
+    city: String(listing.location?.city || sellerProfile.city || pickup.city || '').trim(),
+    state: String(listing.location?.state || sellerProfile.state || pickup.state || '').trim(),
+    pincode: String(listing.location?.pincode || sellerProfile.pincode || pickup.pincode || '').trim(),
+    lat: listing.location?.lat ?? pickup.lat,
+    lng: listing.location?.lng ?? pickup.lng,
   };
 
   const mergedDropoff = {
@@ -333,6 +359,7 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
   const quoteResult = await buildDeliveryQuotations({
     listing,
     productAmount: order.itemPrice,
+    quantity: order.quantity || 1,
     pickup: mergedPickup,
     dropoff: mergedDropoff,
     waitingMinutes: payload.waitingMinutes || 0,
@@ -361,7 +388,7 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
     idempotencyKey,
     orderId: order._id,
     listingId: listing._id,
-    offerId: order.acceptedOfferId || order.offerId || null,
+    offerId: order.offerId || null,
     buyerId: buyerUser._id,
     sellerId: order.sellerId,
     deliveryMethod: DELIVERY_METHODS.SWAYYSL_DELIVERY,
@@ -506,8 +533,11 @@ export async function initiateDeliveryPayment(deliveryId, buyerId) {
   if (delivery.paymentStatus === DELIVERY_PAYMENT_STATUSES.PAID) {
     return { alreadyPaid: true, delivery: serializeDeliveryForActor(delivery, 'BUYER') };
   }
-  if ([DELIVERY_STATUSES.CANCELLED, DELIVERY_STATUSES.REFUNDED].includes(delivery.status)) {
-    throw new ApiError(400, 'Cannot initiate payment on cancelled or refunded delivery');
+  if ([DELIVERY_STATUSES.CANCELLED, DELIVERY_STATUSES.REFUNDED, DELIVERY_STATUSES.FAILED].includes(delivery.status)) {
+    throw new ApiError(400, 'Cannot initiate payment on cancelled, failed, or refunded delivery');
+  }
+  if (delivery.quotation?.expiresAt && delivery.quotation.expiresAt < new Date()) {
+    throw new ApiError(400, 'Delivery quotation window expired; please create a fresh booking quote');
   }
 
   const order = await Order.findById(delivery.orderId);
@@ -555,6 +585,7 @@ export async function initiateDeliveryPayment(deliveryId, buyerId) {
       currency: 'INR',
       receipt: delivery.bookingNumber,
     }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!rzpRes.ok) {
     throw new ApiError(502, 'Failed to initialize Razorpay order for delivery');
@@ -611,8 +642,11 @@ export async function verifyDeliveryPayment(deliveryId, buyerId, payload) {
   if ([DELIVERY_STATUSES.CANCELLED, DELIVERY_STATUSES.REFUNDED].includes(delivery.status)) {
     throw new ApiError(400, 'Cannot verify payment on cancelled or refunded booking');
   }
-  if (delivery.razorpayOrderId && delivery.razorpayOrderId !== razorpayOrderId) {
-    throw new ApiError(400, 'Razorpay order ID mismatch');
+  if (!delivery.razorpayOrderId || delivery.razorpayOrderId !== razorpayOrderId) {
+    throw new ApiError(400, 'Razorpay order ID mismatch or payment not initiated');
+  }
+  if (delivery.quotation?.expiresAt && delivery.quotation.expiresAt < new Date()) {
+    throw new ApiError(400, 'Delivery quotation has expired before payment confirmation');
   }
 
   const expected = crypto
@@ -784,7 +818,8 @@ export async function cancelDeliveryBooking(deliveryId, actorUser, reason = '') 
       DELIVERY_STATUSES.IN_TRANSIT,
       DELIVERY_STATUSES.REACHED_DESTINATION,
       DELIVERY_STATUSES.DELIVERED,
-    ].includes(delivery.status)
+    ].includes(delivery.status) ||
+    (delivery.status === DELIVERY_STATUSES.FAILED && delivery.pickedUpAt)
   ) {
     throw new ApiError(400, 'Product has already been picked up; please raise a delivery dispute instead');
   }
@@ -816,19 +851,34 @@ export async function cancelDeliveryBooking(deliveryId, actorUser, reason = '') 
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ amount: Math.round((delivery.paidAmount || delivery.quotation.deliveryTotal) * 100) }),
+      signal: AbortSignal.timeout(15000),
     });
-    if (res.ok) {
-      const data = await res.json();
-      refundReference = data.id || '';
-      if (data.status === 'processed') {
-        nextStatus = DELIVERY_STATUSES.REFUNDED;
-        refundStatus = 'COMPLETED';
-      }
+    if (!res.ok) {
+      throw new ApiError(502, 'Could not initiate refund with payment gateway; please retry');
+    }
+    const data = await res.json();
+    refundReference = data.id || '';
+    if (data.status === 'processed') {
+      nextStatus = DELIVERY_STATUSES.REFUNDED;
+      refundStatus = 'COMPLETED';
     }
   }
 
-  const updated = await Delivery.findByIdAndUpdate(
-    delivery._id,
+  const updated = await Delivery.findOneAndUpdate(
+    {
+      _id: delivery._id,
+      status: {
+        $nin: [
+          DELIVERY_STATUSES.PICKED_UP,
+          DELIVERY_STATUSES.IN_TRANSIT,
+          DELIVERY_STATUSES.REACHED_DESTINATION,
+          DELIVERY_STATUSES.DELIVERED,
+          DELIVERY_STATUSES.CANCELLED,
+          DELIVERY_STATUSES.REFUNDED,
+          DELIVERY_STATUSES.REFUND_PENDING,
+        ],
+      },
+    },
     {
       $set: {
         status: nextStatus,
@@ -989,6 +1039,12 @@ export async function registerOrUpdateRider(actorUser, payload, kycMeta = null) 
     if (existing.verificationStatus === RIDER_VERIFICATION_STATUSES.SUSPENDED) {
       throw new ApiError(403, 'Suspended rider profile cannot self-reactivate; contact Admin');
     }
+    const nextReg = String(payload.registrationNumber || existing.registrationNumber).toUpperCase();
+    const vehicleIdentityChanged =
+      existing.verificationStatus === RIDER_VERIFICATION_STATUSES.APPROVED &&
+      ((payload.vehicleType && payload.vehicleType !== existing.vehicleType) ||
+        nextReg !== existing.registrationNumber ||
+        Boolean(kycMeta?.storagePath));
     existing.fullName = payload.fullName || existing.fullName;
     existing.phone = payload.phone || existing.phone;
     existing.email = payload.email || existing.email || actorUser.email;
@@ -998,12 +1054,16 @@ export async function registerOrUpdateRider(actorUser, payload, kycMeta = null) 
     existing.serviceZones = payload.serviceZones?.length ? payload.serviceZones : [payload.city || existing.city];
     existing.vehicleType = payload.vehicleType || existing.vehicleType;
     existing.vehicleModel = payload.vehicleModel || existing.vehicleModel;
-    existing.registrationNumber = String(payload.registrationNumber || existing.registrationNumber).toUpperCase();
+    existing.registrationNumber = nextReg;
     existing.maxWeightKg = Number(payload.maxWeightKg) || vehicleConfig?.maxWeightKg || existing.maxWeightKg;
     if (docs.length) existing.documents = docs;
-    if (existing.verificationStatus === RIDER_VERIFICATION_STATUSES.REJECTED) {
+    if (existing.verificationStatus === RIDER_VERIFICATION_STATUSES.REJECTED || vehicleIdentityChanged) {
       existing.verificationStatus = RIDER_VERIFICATION_STATUSES.PENDING;
       existing.rejectionReason = '';
+      if (vehicleIdentityChanged) {
+        existing.isOnline = false;
+        existing.isAvailable = false;
+      }
     }
     rider = await existing.save();
   } else {
@@ -1307,6 +1367,9 @@ export async function updateRiderAvailability(riderUserId, { isOnline, lat, lng,
   }
 
   await rider.save();
+  if (rider.isOnline && rider.isAvailable && !rider.activeDeliveryId) {
+    await retryPendingDeliveriesForRider(rider).catch(() => {});
+  }
   return rider;
 }
 
@@ -1495,30 +1558,46 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
   const deliveryOtp = generateOtpCode();
   const otpExpiryMs = Number(pricingCfg?.otpExpiryMinutes || 180) * 60 * 1000;
 
-  delivery.status = DELIVERY_STATUSES.PICKED_UP;
-  delivery.pickedUpAt = now;
-  delivery.pickupOtpHash = null;
-  delivery.pickupOtpPreview = '';
-  delivery.deliveryOtpHash = hashOtp(deliveryOtp);
-  delivery.deliveryOtpPreview = deliveryOtp;
-  delivery.deliveryOtpAttempts = 0;
-  delivery.deliveryOtpExpiresAt = new Date(now.getTime() + otpExpiryMs);
-  delivery.estimatedArrivalAt = new Date(
-    now.getTime() + Math.max(15, delivery.quotation?.estimatedMinutes || 30) * 60 * 1000
+  const updated = await Delivery.findOneAndUpdate(
+    {
+      _id: delivery._id,
+      riderUserId: riderUser._id,
+      status: { $in: [DELIVERY_STATUSES.RIDER_ACCEPTED, DELIVERY_STATUSES.REACHED_PICKUP] },
+    },
+    {
+      $set: {
+        status: DELIVERY_STATUSES.PICKED_UP,
+        pickedUpAt: now,
+        pickupOtpHash: null,
+        pickupOtpPreview: '',
+        deliveryOtpHash: hashOtp(deliveryOtp),
+        deliveryOtpPreview: deliveryOtp,
+        deliveryOtpAttempts: 0,
+        deliveryOtpExpiresAt: new Date(now.getTime() + otpExpiryMs),
+        estimatedArrivalAt: new Date(
+          now.getTime() + Math.max(15, delivery.quotation?.estimatedMinutes || 30) * 60 * 1000
+        ),
+        ...(lat !== undefined && lng !== undefined
+          ? { liveLocation: { lat: Number(lat), lng: Number(lng), updatedAt: now } }
+          : {}),
+      },
+      $push: {
+        statusHistory: {
+          status: DELIVERY_STATUSES.PICKED_UP,
+          note: 'Pickup verified with seller OTP; product handed over to rider',
+          actorId: riderUser._id,
+          actorRole: 'RIDER',
+          lat: lat !== undefined ? Number(lat) : null,
+          lng: lng !== undefined ? Number(lng) : null,
+          createdAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after' }
   );
-  if (lat !== undefined && lng !== undefined) {
-    delivery.liveLocation = { lat: Number(lat), lng: Number(lng), updatedAt: now };
+  if (!updated) {
+    throw new ApiError(409, 'Delivery pickup status changed concurrently');
   }
-  delivery.statusHistory.push({
-    status: DELIVERY_STATUSES.PICKED_UP,
-    note: 'Pickup verified with seller OTP; product handed over to rider',
-    actorId: riderUser._id,
-    actorRole: 'RIDER',
-    lat: lat !== undefined ? Number(lat) : null,
-    lng: lng !== undefined ? Number(lng) : null,
-    createdAt: now,
-  });
-  await delivery.save();
 
   await Order.updateOne(
     { _id: delivery.orderId },
@@ -1564,7 +1643,7 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
   emitToDelivery(delivery._id, 'delivery:updated', {
     deliveryId: delivery._id.toString(),
     status: DELIVERY_STATUSES.PICKED_UP,
-    liveLocation: delivery.liveLocation,
+    liveLocation: updated.liveLocation,
   });
   emitToUser(delivery.buyerId, 'delivery:updated', {
     deliveryId: delivery._id.toString(),
@@ -1576,7 +1655,7 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
     status: DELIVERY_STATUSES.PICKED_UP,
   });
 
-  return serializeDeliveryForActor(delivery, 'RIDER');
+  return serializeDeliveryForActor(updated, 'RIDER');
 }
 
 // @desc    Update rider GPS coordinates and transition transit milestones with live Socket.IO tracking broadcast
@@ -1687,32 +1766,58 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
   const feeRate = Number(pricingCfg?.platformDeliveryFeeRate ?? 0.1);
   const riderEarning = Math.max(0, Math.round((delivery.quotation?.deliveryTotal || 0) * (1 - feeRate)));
 
-  delivery.status = DELIVERY_STATUSES.DELIVERED;
-  delivery.deliveredAt = now;
-  delivery.proofOfDeliveryNote = String(proofNote || 'Verified via buyer delivery OTP').trim();
-  delivery.deliveryOtpHash = null;
-  delivery.deliveryOtpPreview = '';
-  delivery.riderEarningAmount = riderEarning;
-  if (lat !== undefined && lng !== undefined) {
-    delivery.liveLocation = { lat: Number(lat), lng: Number(lng), updatedAt: now };
+  const completedDelivery = await Delivery.findOneAndUpdate(
+    {
+      _id: delivery._id,
+      riderUserId: riderUser._id,
+      status: {
+        $in: [
+          DELIVERY_STATUSES.PICKED_UP,
+          DELIVERY_STATUSES.IN_TRANSIT,
+          DELIVERY_STATUSES.REACHED_DESTINATION,
+        ],
+      },
+    },
+    {
+      $set: {
+        status: DELIVERY_STATUSES.DELIVERED,
+        ...(delivery.paymentMethod === 'COD_DELIVERY'
+          ? { paymentStatus: DELIVERY_PAYMENT_STATUSES.PAID, paidAt: delivery.paidAt || now }
+          : {}),
+        deliveredAt: now,
+        proofOfDeliveryNote: String(proofNote || 'Verified via buyer delivery OTP').trim(),
+        deliveryOtpHash: null,
+        deliveryOtpPreview: '',
+        riderEarningAmount: riderEarning,
+        ...(lat !== undefined && lng !== undefined
+          ? { liveLocation: { lat: Number(lat), lng: Number(lng), updatedAt: now } }
+          : {}),
+      },
+      $push: {
+        statusHistory: {
+          status: DELIVERY_STATUSES.DELIVERED,
+          note: 'Delivery OTP verified with customer; parcel handed over successfully',
+          actorId: riderUser._id,
+          actorRole: 'RIDER',
+          lat: lat !== undefined ? Number(lat) : null,
+          lng: lng !== undefined ? Number(lng) : null,
+          createdAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+  if (!completedDelivery) {
+    throw new ApiError(409, 'Delivery was already completed or updated concurrently');
   }
-  delivery.statusHistory.push({
-    status: DELIVERY_STATUSES.DELIVERED,
-    note: 'Delivery OTP verified with customer; parcel handed over successfully',
-    actorId: riderUser._id,
-    actorRole: 'RIDER',
-    lat: lat !== undefined ? Number(lat) : null,
-    lng: lng !== undefined ? Number(lng) : null,
-    createdAt: now,
-  });
-  await delivery.save();
 
-  await DeliveryBoy.updateOne(
+  const freedRider = await DeliveryBoy.findOneAndUpdate(
     { _id: delivery.riderId },
     {
       $set: { activeDeliveryId: null, isAvailable: true },
       $inc: { totalDeliveries: 1, completedDeliveries: 1, totalEarnings: riderEarning },
-    }
+    },
+    { returnDocument: 'after' }
   );
 
   await Transaction.create({
@@ -1726,12 +1831,17 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
     status: TRANSACTION_STATUSES.COMPLETED,
     provider: 'PLATFORM',
     reference: `EARN-${delivery.bookingNumber}`,
+    metadata: { ledger: 'RIDER' },
   });
 
-  await Order.updateOne(
+  const orderDoc = await Order.findOneAndUpdate(
     { _id: delivery.orderId },
     {
-      $set: { status: ORDER_STATUSES.DELIVERED, 'tracking.deliveredAt': now },
+      $set: {
+        status: ORDER_STATUSES.DELIVERED,
+        paymentStatus: PAYMENT_STATUSES.PAID,
+        'tracking.deliveredAt': now,
+      },
       $push: {
         statusHistory: {
           status: ORDER_STATUSES.DELIVERED,
@@ -1740,10 +1850,71 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
           updatedAt: now,
         },
       },
-    }
+    },
+    { returnDocument: 'after' }
   );
 
-  await Listing.findOneAndUpdate(
+  if (orderDoc) {
+    const sellerNet = Math.max(0, Number(orderDoc.itemPrice || 0) - Number(orderDoc.platformFee || 0));
+    const existingSellerTx = await Transaction.findOne({
+      orderId: orderDoc._id,
+      type: TRANSACTION_TYPES.ORDER_PAYMENT,
+    });
+    if (existingSellerTx) {
+      if (existingSellerTx.status !== TRANSACTION_STATUSES.COMPLETED) {
+        existingSellerTx.status = TRANSACTION_STATUSES.COMPLETED;
+        await existingSellerTx.save();
+      }
+    } else {
+      await Transaction.create({
+        sellerId: orderDoc.sellerId,
+        orderId: orderDoc._id,
+        deliveryId: delivery._id,
+        type: TRANSACTION_TYPES.ORDER_PAYMENT,
+        grossAmount: orderDoc.itemPrice || 0,
+        platformFee: orderDoc.platformFee || 0,
+        netAmount: sellerNet,
+        status: TRANSACTION_STATUSES.COMPLETED,
+        provider: delivery.paymentMethod === 'RAZORPAY' ? 'RAZORPAY' : 'PLATFORM',
+        providerOrderId: delivery.razorpayOrderId || '',
+        providerPaymentId: delivery.razorpayPaymentId || '',
+        verifiedSignature: Boolean(delivery.razorpayPaymentId),
+        reference: orderDoc.orderNumber,
+      });
+    }
+
+    await recordAnalyticsEvent({
+      sellerId: orderDoc.sellerId,
+      listingId: orderDoc.listingId,
+      increments: { revenue: sellerNet, soldCount: 1 },
+    }).catch(() => {});
+
+    await createNotification({
+      userId: orderDoc.sellerId,
+      type: NOTIFICATION_TYPES.PAYMENT_RECEIVED,
+      category: 'PAYMENTS',
+      title: `Earnings settled for ${orderDoc.orderNumber}`,
+      body: `₹${sellerNet.toLocaleString('en-IN')} credited after verified doorstep delivery.`,
+      link: '/seller/payments',
+      metadata: { orderId: orderDoc._id, deliveryId: delivery._id },
+    }).catch(() => {});
+
+    if (orderDoc.dealId) {
+      await Deal.updateOne(
+        { _id: orderDoc.dealId, status: DEAL_STATUSES.CONFIRMED },
+        {
+          $set: {
+            status: DEAL_STATUSES.COMPLETED,
+            completionStatus: DEAL_COMPLETION_STATUSES.COMPLETED,
+            completedAt: now,
+          },
+          $unset: { activeDealKey: 1 },
+        }
+      ).catch(() => {});
+    }
+  }
+
+  const soldListing = await Listing.findOneAndUpdate(
     {
       _id: delivery.listingId,
       inventoryQuantity: { $lte: 0 },
@@ -1754,6 +1925,13 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
         status: LISTING_STATUSES.SOLD,
         inventoryStatus: INVENTORY_STATUSES.SOLD,
         soldAt: now,
+        activePromotion: {
+          planKey: '',
+          planTitle: '',
+          promotionId: null,
+          boostScore: 0,
+          expiresAt: null,
+        },
       },
       $push: {
         statusHistory: {
@@ -1762,8 +1940,12 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
           reason: `Delivered to buyer via booking ${delivery.bookingNumber}`,
         },
       },
-    }
+    },
+    { returnDocument: 'after' }
   );
+  if (soldListing) {
+    await cancelEntityJobs(soldListing._id, [JOB_TYPES.EXPIRE_LISTING, JOB_TYPES.EXPIRY_REMINDER]).catch(() => {});
+  }
 
   await Promise.all([
     createNotification({
@@ -1799,8 +1981,20 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
     deliveryId: delivery._id.toString(),
     status: DELIVERY_STATUSES.DELIVERED,
   });
+  emitToUser(delivery.buyerId, 'order:updated', {
+    orderId: delivery.orderId?.toString(),
+    status: ORDER_STATUSES.DELIVERED,
+  });
+  emitToUser(delivery.sellerId, 'order:updated', {
+    orderId: delivery.orderId?.toString(),
+    status: ORDER_STATUSES.DELIVERED,
+  });
 
-  return serializeDeliveryForActor(delivery, 'RIDER');
+  if (freedRider?.isOnline && freedRider?.isAvailable) {
+    await retryPendingDeliveriesForRider(freedRider).catch(() => {});
+  }
+
+  return serializeDeliveryForActor(completedDelivery, 'RIDER');
 }
 
 // @desc    Report failed delivery attempt cleanly, release rider capacity, and alert buyer/seller/admin
@@ -1816,9 +2010,19 @@ export async function markDeliveryFailed(deliveryId, actorUser, reason = '') {
   if (!isAdmin && !isAssignedRider) {
     throw new ApiError(403, 'Not authorized to fail this delivery');
   }
-  if ([DELIVERY_STATUSES.DELIVERED, DELIVERY_STATUSES.CANCELLED, DELIVERY_STATUSES.REFUNDED].includes(delivery.status)) {
+  if (
+    [
+      DELIVERY_STATUSES.DELIVERED,
+      DELIVERY_STATUSES.CANCELLED,
+      DELIVERY_STATUSES.REFUNDED,
+      DELIVERY_STATUSES.REFUND_PENDING,
+      DELIVERY_STATUSES.FAILED,
+    ].includes(delivery.status)
+  ) {
     throw new ApiError(400, `Cannot mark ${delivery.status} delivery as failed`);
   }
+
+  await cancelEntityJobs(delivery._id, [JOB_TYPES.EXPIRE_RIDER_ASSIGNMENT]);
 
   const failureReason = String(reason || 'Recipient unavailable or delivery issue reported').trim();
   const updated = await Delivery.findByIdAndUpdate(
@@ -1899,6 +2103,15 @@ export async function adminManualAssignRider(deliveryId, adminUser, { riderId, r
   if (rider.activeDeliveryId && rider.activeDeliveryId.toString() !== delivery._id.toString()) {
     throw new ApiError(409, 'Selected rider is currently engaged on another active delivery');
   }
+  if (
+    ![
+      DELIVERY_STATUSES.PAYMENT_COMPLETED,
+      DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+      DELIVERY_STATUSES.RIDER_ASSIGNED,
+    ].includes(delivery.status)
+  ) {
+    throw new ApiError(400, `Cannot assign or reassign rider when delivery is ${delivery.status}`);
+  }
   if (delivery.paymentStatus !== DELIVERY_PAYMENT_STATUSES.PAID && delivery.paymentMethod !== 'COD_DELIVERY') {
     throw new ApiError(400, 'Cannot assign a rider before delivery payment is confirmed');
   }
@@ -1913,8 +2126,18 @@ export async function adminManualAssignRider(deliveryId, adminUser, { riderId, r
   }
 
   const now = new Date();
-  const updated = await Delivery.findByIdAndUpdate(
-    delivery._id,
+  const expiresAt = new Date(now.getTime() + 5 * 60 * 1000);
+  const updated = await Delivery.findOneAndUpdate(
+    {
+      _id: delivery._id,
+      status: {
+        $in: [
+          DELIVERY_STATUSES.PAYMENT_COMPLETED,
+          DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+          DELIVERY_STATUSES.RIDER_ASSIGNED,
+        ],
+      },
+    },
     {
       $set: {
         riderId: rider._id,
@@ -1923,7 +2146,7 @@ export async function adminManualAssignRider(deliveryId, adminUser, { riderId, r
         assignedByAdminId: adminUser._id,
         manualAssignmentReason: String(reason || 'Manually assigned by marketplace admin').trim(),
         assignmentRequestedAt: now,
-        assignmentExpiresAt: new Date(now.getTime() + 5 * 60 * 1000),
+        assignmentExpiresAt: expiresAt,
       },
       $inc: { assignmentAttempts: 1 },
       $push: {
@@ -1938,6 +2161,17 @@ export async function adminManualAssignRider(deliveryId, adminUser, { riderId, r
     },
     { returnDocument: 'after' }
   );
+  if (!updated) {
+    throw new ApiError(409, 'Delivery state changed concurrently; reload and retry');
+  }
+
+  await enqueueScheduledJob({
+    jobType: JOB_TYPES.EXPIRE_RIDER_ASSIGNMENT,
+    entityType: 'Delivery',
+    entityId: delivery._id,
+    runAt: expiresAt,
+    payload: { riderId: rider._id.toString(), attempt: updated.assignmentAttempts },
+  });
 
   await recordAuditLog({
     actorId: adminUser._id,
@@ -2028,18 +2262,49 @@ export async function adminVerifyRider(riderId, adminUser, { decision, reason = 
   await rider.save();
 
   if (rider.userId) {
-    await User.updateOne(
-      { _id: rider.userId },
-      upper === 'APPROVED'
-        ? {
-            $addToSet: { roles: { $each: [USER_ROLES.BUYER, USER_ROLES.RIDER] } },
-            $set: { riderStatus: RIDER_STATUSES.APPROVED },
+    if (upper === 'APPROVED') {
+      await User.updateOne(
+        { _id: rider.userId },
+        {
+          $addToSet: { roles: { $each: [USER_ROLES.BUYER, USER_ROLES.RIDER] } },
+          $set: { riderStatus: RIDER_STATUSES.APPROVED },
+        }
+      );
+    } else {
+      const targetUser = await User.findById(rider.userId);
+      if (targetUser) {
+        targetUser.roles = targetUser.getEffectiveRoles().filter((r) => r !== USER_ROLES.RIDER);
+        targetUser.riderStatus = upper;
+        if (targetUser.activeRole === USER_ROLES.RIDER) {
+          targetUser.activeRole = USER_ROLES.BUYER;
+        }
+        targetUser.refreshTokenHash = null;
+        await targetUser.save({ validateBeforeSave: false });
+      }
+      disconnectUserSockets(rider.userId, `RIDER_${upper}`);
+      const staleRequests = await Delivery.find({
+        riderId: rider._id,
+        status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+      }).select('_id');
+      for (const d of staleRequests) {
+        await Delivery.updateOne(
+          { _id: d._id, status: DELIVERY_STATUSES.RIDER_ASSIGNED, riderId: rider._id },
+          {
+            $set: {
+              status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+              riderId: null,
+              riderUserId: null,
+              assignmentExpiresAt: null,
+            },
+            $addToSet: { rejectedRiderIds: rider._id },
           }
-        : {
-            $pull: { roles: USER_ROLES.RIDER },
-            $set: { riderStatus: upper },
-          }
-    );
+        );
+        await dispatchDeliveryToNextRider(d._id, {
+          note: `Re-dispatched because assigned rider became ${upper}`,
+          excludeRiderId: rider._id,
+        }).catch(() => {});
+      }
+    }
 
     await createNotification({
       userId: rider.userId,

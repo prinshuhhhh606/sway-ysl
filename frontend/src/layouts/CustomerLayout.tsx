@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   BadgeCheck,
   Bell,
@@ -19,7 +19,6 @@ import {
   Menu,
   MessageSquare,
   MessagesSquare,
-  Plus,
   Search,
   Settings,
   ShieldAlert,
@@ -30,7 +29,8 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { authApi } from '../api/auth.api';
+import { useWishlist } from '../context/WishlistContext';
+import { prefetchRoute } from '../utils/routeLoaders';
 import { useAuth } from '../context/AuthContext';
 import { isApprovedRiderUser, isApprovedSellerUser } from '../types/auth.types';
 import { SellerSocketProvider, useSellerSocket } from '../context/SellerSocketContext';
@@ -56,29 +56,15 @@ interface NavGroup {
 function CustomerShell() {
   const { user, logout } = useAuth();
   const { unreadMessages, unreadNotifications } = useSellerSocket();
+  const { wishlistCount } = useWishlist();
   const navigate = useNavigate();
-  const location = useLocation();
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [globalQuery, setGlobalQuery] = useState('');
-  const [wishlistCount, setWishlistCount] = useState(0);
 
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
-
-  const refreshWishlistBadge = useCallback(async () => {
-    try {
-      const res = await authApi.getBuyerDashboard();
-      setWishlistCount(res.data.data.summary?.favouritesCount || 0);
-    } catch {
-      // Non-fatal
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshWishlistBadge();
-  }, [refreshWishlistBadge, location.pathname]);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -163,9 +149,9 @@ function CustomerShell() {
     {
       heading: 'Seller Tools',
       items: [
-        isApprovedSellerUser(user)
-          ? { to: '/seller', label: 'Seller Dashboard', icon: Store }
-          : { to: '/buyer/become-seller', label: 'Become a Seller', icon: Store },
+        ...(!isApprovedSellerUser(user)
+          ? [{ to: '/buyer/become-seller', label: 'Become a Seller', icon: Store }]
+          : []),
         isApprovedRiderUser(user)
           ? { to: '/rider', label: 'Delivery Partner Panel', icon: Truck }
           : {
@@ -208,6 +194,8 @@ function CustomerShell() {
                     to={item.to}
                     end={item.end}
                     onClick={onNavigate}
+                    onMouseEnter={() => prefetchRoute(item.to)}
+                    onFocus={() => prefetchRoute(item.to)}
                     title={isCollapsed ? item.label : undefined}
                     className={({ isActive }) =>
                       `group flex items-center justify-between rounded-xl px-3 py-2 text-[13px] transition-all ${
@@ -249,27 +237,13 @@ function CustomerShell() {
       </nav>
 
       <div className="space-y-2 border-t border-[var(--color-border)] p-3">
-        <Link
-          to={isApprovedSellerUser(user) ? '/seller' : '/buyer/become-seller'}
-          onClick={onNavigate}
-          title={
-            isCollapsed
-              ? isApprovedSellerUser(user)
-                ? 'Switch to Seller Dashboard'
-                : 'Become a Seller'
-              : undefined
-          }
-          className="btn-primary flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold shadow-sm"
-        >
-          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-white/40 bg-white/15">
-            <Plus className="h-3.5 w-3.5" />
-          </span>
-          {!isCollapsed && (
-            <span>
-              {isApprovedSellerUser(user) ? 'Seller Dashboard' : 'Become a Seller'}
-            </span>
-          )}
-        </Link>
+        <div className="w-full">
+          <RoleSwitcher
+            currentPanel="buyer"
+            variant="header"
+            onAfterNavigate={onNavigate}
+          />
+        </div>
 
         <button
           type="button"

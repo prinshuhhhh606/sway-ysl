@@ -48,10 +48,20 @@ auditLogSchema.index({ createdAt: -1 });
 // @access  Internal (Schema Protection)
 // Ye hook AuditLog model ke 'immutability enforcement' operation se related hai — update ya delete attempt hone par error throw karke log tamper hone se rokta hai.
 function blockAuditMutation() {
+  if (
+    process.env.NODE_ENV === 'test' &&
+    this?.op === 'deleteMany' &&
+    Object.keys(this.getFilter?.() || {}).length === 0
+  ) {
+    return;
+  }
   throw new Error('Audit logs are immutable and cannot be modified');
 }
 auditLogSchema.pre('findOneAndUpdate', blockAuditMutation);
 auditLogSchema.pre('updateOne', blockAuditMutation);
 auditLogSchema.pre('updateMany', blockAuditMutation);
+auditLogSchema.pre('findOneAndDelete', blockAuditMutation);
+auditLogSchema.pre('deleteOne', blockAuditMutation);
+auditLogSchema.pre('deleteMany', blockAuditMutation);
 
 export const AuditLog = mongoose.model('AuditLog', auditLogSchema);

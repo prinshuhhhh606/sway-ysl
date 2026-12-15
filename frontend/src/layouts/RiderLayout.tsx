@@ -137,7 +137,7 @@ function RiderShell() {
 
 export function RiderLayout() {
   return (
-    <SellerSocketProvider>
+    <SellerSocketProvider conversationRole="buyer">
       <RiderShell />
     </SellerSocketProvider>
   );

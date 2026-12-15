@@ -8,19 +8,22 @@ import {
   isApprovedSellerUser,
   type UserRole,
 } from '../../types/auth.types';
+import type { ActivePanel } from '../../types/auth.types';
 
 interface ProtectedRouteProps {
   allowedRoles?: UserRole[];
   requireApprovedSeller?: boolean;
   requireApprovedRider?: boolean;
+  requiredPanel?: ActivePanel;
 }
 
 export function ProtectedRoute({
   allowedRoles,
   requireApprovedSeller = false,
   requireApprovedRider = false,
+  requiredPanel,
 }: ProtectedRouteProps) {
-  const { user, isLoading, isAuthenticated } = useAuth();
+  const { user, isLoading, isAuthenticated, activePanel } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -40,6 +43,10 @@ export function ProtectedRoute({
             ? '/seller/login'
             : '/login';
     return <Navigate to={loginPath} state={{ from: location }} replace />;
+  }
+
+  if (requiredPanel && activePanel !== requiredPanel) {
+    return <Navigate to={requiredPanel === 'SELLER' ? '/buyer' : '/seller'} replace />;
   }
 
   if (requireApprovedSeller && !isApprovedSellerUser(user)) {
@@ -82,7 +89,10 @@ export function ProtectedRoute({
     );
   }
 
-  if (allowedRoles && !hasAnyUserRole(user, allowedRoles)) {
+  const isStaffOnSellerRoute =
+    location.pathname.startsWith('/seller') && Boolean(user.hasStaffAccess);
+
+  if (allowedRoles && !hasAnyUserRole(user, allowedRoles) && !isStaffOnSellerRoute) {
     const isAdminOnlyRoute =
       location.pathname.startsWith('/super-admin') ||
       location.pathname.startsWith('/admin') ||
@@ -139,4 +149,20 @@ export function ProtectedRoute({
   }
 
   return <Outlet />;
+}
+
+export function CustomerRoute() {
+  return (
+    <ProtectedRoute allowedRoles={['BUYER']} requiredPanel="CUSTOMER" />
+  );
+}
+
+export function SellerRoute() {
+  return (
+    <ProtectedRoute
+      allowedRoles={['SELLER']}
+      requireApprovedSeller
+      requiredPanel="SELLER"
+    />
+  );
 }

@@ -12,6 +12,7 @@ export const ORDER_STATUSES = Object.freeze({
   ACCEPTED: 'ACCEPTED',
   REJECTED: 'REJECTED',
   PROCESSING: 'PROCESSING',
+  READY_FOR_PICKUP: 'READY_FOR_PICKUP',
   SHIPPED: 'SHIPPED',
   OUT_FOR_DELIVERY: 'OUT_FOR_DELIVERY',
   DELIVERED: 'DELIVERED',
@@ -81,13 +82,36 @@ const orderSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    dealId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Deal',
+      default: null,
+    },
     deliveryId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Delivery',
       default: null,
       index: true,
     },
+    deliveryRequestId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'DeliveryRequest',
+      default: null,
+      index: true,
+    },
     negotiatedPriceLocked: { type: Boolean, default: false },
+    checkoutConfirmedAt: { type: Date, default: null },
+    checkoutSummary: {
+      productPrice: { type: Number, default: 0 },
+      deliveryCharges: { type: Number, default: 0 },
+      taxAmount: { type: Number, default: 0 },
+      discountAmount: { type: Number, default: 0 },
+      platformFee: { type: Number, default: 0 },
+      totalPayable: { type: Number, default: 0 },
+      chargesApprovedByBuyer: { type: Boolean, default: false },
+      deliveryRequestStatus: { type: String, default: '' },
+      confirmedAt: { type: Date, default: null },
+    },
     deliveryMethod: {
       type: String,
       enum: ['', 'SWAYYSL_DELIVERY', 'SELLER_DELIVERY', 'SELF_PICKUP', 'MUTUAL_ARRANGEMENT'],
@@ -169,6 +193,11 @@ orderSchema.index(
     unique: true,
     partialFilterExpression: { idempotencyKey: { $type: 'string', $gt: '' } },
   }
+);
+// A deal may produce at most one order, including across concurrent API requests.
+orderSchema.index(
+  { dealId: 1 },
+  { unique: true, partialFilterExpression: { dealId: { $type: 'objectId' } } }
 );
 
 export const Order = mongoose.model('Order', orderSchema);

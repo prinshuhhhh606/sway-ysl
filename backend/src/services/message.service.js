@@ -4,6 +4,7 @@ import { Listing, LISTING_STATUSES } from '../models/Listing.js';
 import { Seller } from '../models/Seller.js';
 import { User } from '../models/User.js';
 import { Offer } from '../models/Offer.js';
+import { PlatformReport } from '../models/PlatformReport.js';
 import { SupportTicket } from '../models/SupportTicket.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -360,6 +361,7 @@ export async function getConversationMessages(conversationId, userId, query = {}
     conversation: {
       _id: conv._id,
       listing: conv.listingId,
+      roleInConversation: isSeller ? 'seller' : 'buyer',
       otherUser: {
         id: otherUser._id,
         name: otherUser.name,
@@ -398,7 +400,8 @@ export async function sendMessage(
     voiceUrl = '',
     documentUrl = '',
     attachmentName = '',
-  }
+  },
+  activePanel = 'CUSTOMER'
 ) {
   if (!text.trim() && !imageUrl.trim() && !voiceUrl.trim() && !documentUrl.trim()) {
     throw new ApiError(400, 'Message text or permitted attachment is required');
@@ -409,6 +412,9 @@ export async function sendMessage(
   }
 
   const { conv, isSeller } = await assertParticipant(conversationId, senderUser._id);
+  if ((activePanel === 'SELLER') !== isSeller) {
+    throw new ApiError(403, 'This conversation is not available in the active panel.');
+  }
   const receiverId = isSeller ? conv.buyerId._id : conv.sellerId._id;
 
   const blocked = await isBlockedBetween(senderUser._id, receiverId, conv);
@@ -725,10 +731,16 @@ export async function blockConversationUser(conversationId, userId, block = true
     if (!conv.blockedBy.some((id) => id.toString() === userId.toString())) {
       conv.blockedBy.push(userId);
     }
-    await Seller.updateOne({ userId }, { $addToSet: { blockedUsers: otherId } });
+    await Promise.all([
+      Seller.updateOne({ userId }, { $addToSet: { blockedUsers: otherId } }),
+      User.updateOne({ _id: userId }, { $addToSet: { blockedUsers: otherId } }),
+    ]);
   } else {
     conv.blockedBy = conv.blockedBy.filter((id) => id.toString() !== userId.toString());
-    await Seller.updateOne({ userId }, { $pull: { blockedUsers: otherId } });
+    await Promise.all([
+      Seller.updateOne({ userId }, { $pull: { blockedUsers: otherId } }),
+      User.updateOne({ _id: userId }, { $pull: { blockedUsers: otherId } }),
+    ]);
   }
   await conv.save();
   return { blocked: Boolean(block) };
@@ -748,16 +760,25 @@ export async function reportConversationUser(conversationId, userId, reason) {
   conv.reports.push({ reporterId: userId, reason: cleanReason, createdAt: new Date() });
   await conv.save();
 
-  await SupportTicket.create({
-    userId,
-    ticketNumber: `RPT-${Date.now().toString().slice(-6)}`,
-    type: 'DISPUTE',
-    category: 'User Report',
-    subject: `Chat Report on Listing ${conv.listingId?.title || ''}`.trim(),
-    description: cleanReason,
-    listingId: conv.listingId?._id || null,
-    priority: 'HIGH',
-  });
+  await Promise.all([
+    SupportTicket.create({
+      userId,
+      ticketNumber: `RPT-${Date.now().toString().slice(-6)}`,
+      type: 'DISPUTE',
+      category: 'User Report',
+      subject: `Chat Report on Listing ${conv.listingId?.title || ''}`.trim(),
+      description: cleanReason,
+      listingId: conv.listingId?._id || null,
+      priority: 'HIGH',
+    }),
+    PlatformReport.create({
+      reporterId: userId,
+      targetType: 'CONVERSATION',
+      targetId: conv._id.toString(),
+      reportType: 'SUSPICIOUS_ACTIVITY',
+      description: cleanReason,
+    }),
+  ]);
 
   return { reported: true };
 }

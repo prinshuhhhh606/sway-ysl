@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
+import { ACTIVE_PANELS, SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
 import {
   SELLER_APPROVAL_STATUSES,
   SELLER_BUSINESS_TYPES,
@@ -98,6 +98,8 @@ export async function registerSeller(payload, meta = {}) {
 
   const emailOtp = generateSixDigitOtp();
   const sessionId = crypto.randomUUID();
+  user.activePanel = ACTIVE_PANELS.CUSTOMER;
+  user.activeRole = USER_ROLES.BUYER;
   const accessToken = signAccessToken(user);
   const refreshToken = signRefreshToken(user);
 
@@ -261,6 +263,7 @@ export async function onboardExistingUserAsSeller(existingUser, payload, meta = 
     memberSince: user.createdAt || new Date(),
   });
 
+  user.activePanel = ACTIVE_PANELS.CUSTOMER;
   const accessToken = signAccessToken(user);
   const refreshToken = signRefreshToken(user);
   user.refreshTokenHash = hashToken(refreshToken);

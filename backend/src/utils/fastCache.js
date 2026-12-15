@@ -185,9 +185,17 @@ export function invalidateCacheOnMutation(req, res, next) {
           'store:',
           'plans:',
           'public:',
+          'excluded:',
+          'deliveryVehicles:',
         ]);
-      } else if (p.includes('/customer')) {
-        invalidateCacheByPrefix(['discover:', 'store:', 'listings:']);
+      } else if (p.includes('/customer') || p.includes('/delivery')) {
+        invalidateCacheByPrefix([
+          'discover:',
+          'store:',
+          'listings:',
+          'excluded:',
+          'deliveryVehicles:',
+        ]);
       }
     }
   };

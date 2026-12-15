@@ -29,6 +29,7 @@ export function SellerMarketingPage() {
   const [coupons, setCoupons] = useState<SellerCouponItem[]>([]);
   const [campaigns, setCampaigns] = useState<SellerCampaignItem[]>([]);
   const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState('');
 
   // Share & QR state
   const [selectedListingId, setSelectedListingId] = useState('');
@@ -55,24 +56,29 @@ export function SellerMarketingPage() {
   const [seoTags, setSeoTags] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [lstRes, stRes, cpRes, cmpRes] = await Promise.all([
-      sellerApi.getMyListings({ status: 'ACTIVE', limit: 50 }),
-      sellerApi.getMyStoreSettings().catch(() => null),
-      sellerApi.getCoupons(),
-      sellerApi.getCampaigns(),
-    ]);
-    const list = lstRes.data.data.items || [];
-    setListings(list);
-    if (!selectedListingId && list[0]) {
-      setSelectedListingId(list[0]._id);
-      setSeoListingId(list[0]._id);
-      setSeoTitle(list[0].seoTitle || list[0].title);
-      setSeoDescription(list[0].seoDescription || list[0].description.slice(0, 160));
-      setSeoTags((list[0].tags || []).join(', '));
+    setError('');
+    try {
+      const [lstRes, stRes, cpRes, cmpRes] = await Promise.all([
+        sellerApi.getMyListings({ status: 'ACTIVE', limit: 50 }),
+        sellerApi.getMyStoreSettings().catch(() => null),
+        sellerApi.getCoupons(),
+        sellerApi.getCampaigns(),
+      ]);
+      const list = lstRes.data.data.items || [];
+      setListings(list);
+      if (!selectedListingId && list[0]) {
+        setSelectedListingId(list[0]._id);
+        setSeoListingId(list[0]._id);
+        setSeoTitle(list[0].seoTitle || list[0].title);
+        setSeoDescription(list[0].seoDescription || list[0].description.slice(0, 160));
+        setSeoTags((list[0].tags || []).join(', '));
+      }
+      if (stRes?.data?.data?.store) setStore(stRes.data.data.store);
+      setCoupons(cpRes.data.data.coupons || []);
+      setCampaigns(cmpRes.data.data.campaigns || []);
+    } catch {
+      setError('Could not load marketing tools data.');
     }
-    if (stRes?.data?.data?.store) setStore(stRes.data.data.store);
-    setCoupons(cpRes.data.data.coupons || []);
-    setCampaigns(cmpRes.data.data.campaigns || []);
   }, [selectedListingId]);
 
   useEffect(() => {
@@ -92,9 +98,11 @@ export function SellerMarketingPage() {
 
   const handleTrackShare = async (platform: 'whatsapp' | 'facebook' | 'copy' | 'qr') => {
     if (selectedListing) {
-      await sellerApi.trackListingMetric(selectedListing._id, {
-        type: platform === 'qr' ? 'qr_scan' : 'share',
-      });
+      sellerApi
+        .trackListingMetric(selectedListing._id, {
+          type: platform === 'qr' ? 'qr_scan' : 'share',
+        })
+        .catch(() => {});
     }
     if (platform === 'copy') {
       navigator.clipboard?.writeText(shareUrl);
@@ -118,45 +126,69 @@ export function SellerMarketingPage() {
 
   const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
-    await sellerApi.createCoupon({
-      code: code.trim().toUpperCase(),
-      title: couponTitle,
-      discountType,
-      discountValue: Number(discountValue),
-      minOrderAmount: Number(minOrderAmount) || 0,
-      expiresAt: new Date(expiresAt).toISOString(),
-    });
-    setCode('');
-    setCouponTitle('');
-    setFeedback('Promotional coupon created!');
-    await loadAll();
+    setError('');
+    try {
+      await sellerApi.createCoupon({
+        code: code.trim().toUpperCase(),
+        title: couponTitle,
+        discountType,
+        discountValue: Number(discountValue),
+        minOrderAmount: Number(minOrderAmount) || 0,
+        expiresAt: new Date(expiresAt).toISOString(),
+      });
+      setCode('');
+      setCouponTitle('');
+      setFeedback('Promotional coupon created!');
+      await loadAll();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not create promotional coupon.'
+      );
+    }
   };
 
   const handleCreateCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
-    await sellerApi.createCampaign({
-      campaignName,
-      channel,
-      listingId: selectedListing?._id || null,
-    });
-    setCampaignName('');
-    setFeedback('Marketing campaign tracking link created!');
-    await loadAll();
+    setError('');
+    try {
+      await sellerApi.createCampaign({
+        campaignName,
+        channel,
+        listingId: selectedListing?._id || null,
+      });
+      setCampaignName('');
+      setFeedback('Marketing campaign tracking link created!');
+      await loadAll();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not create campaign link.'
+      );
+    }
   };
 
   const handleSaveSeo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!seoListingId) return;
-    await sellerApi.updateListingSeo(seoListingId, {
-      seoTitle,
-      seoDescription,
-      tags: seoTags
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean),
-    });
-    setFeedback('Listing SEO metadata updated!');
-    await loadAll();
+    setError('');
+    try {
+      await sellerApi.updateListingSeo(seoListingId, {
+        seoTitle,
+        seoDescription,
+        tags: seoTags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+      });
+      setFeedback('Listing SEO metadata updated!');
+      await loadAll();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not save SEO metadata.'
+      );
+    }
   };
 
   return (
@@ -167,6 +199,12 @@ export function SellerMarketingPage() {
           Share product cards &amp; QR codes, launch discount coupons, track campaigns, and tune SEO.
         </p>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+          {error}
+        </div>
+      )}
 
       {feedback && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-700">
@@ -386,7 +424,12 @@ export function SellerMarketingPage() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => sellerApi.toggleCoupon(cp._id).then(loadAll)}
+                      onClick={() =>
+                        sellerApi
+                          .toggleCoupon(cp._id)
+                          .then(loadAll)
+                          .catch(() => setError('Could not update coupon status.'))
+                      }
                       className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
                         cp.isActive
                           ? 'bg-emerald-50 text-emerald-700'
@@ -397,7 +440,12 @@ export function SellerMarketingPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => sellerApi.deleteCoupon(cp._id).then(loadAll)}
+                      onClick={() =>
+                        sellerApi
+                          .deleteCoupon(cp._id)
+                          .then(loadAll)
+                          .catch(() => setError('Could not delete coupon.'))
+                      }
                       className="rounded-lg p-1.5 text-red-500 hover:bg-red-50"
                     >
                       <Trash2 className="h-4 w-4" />

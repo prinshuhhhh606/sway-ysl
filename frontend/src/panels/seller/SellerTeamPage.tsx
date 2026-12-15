@@ -55,8 +55,11 @@ export function SellerTeamPage() {
       if (invRes?.data?.data) {
         setInventoryData(invRes.data.data);
       }
+      if (!stRes && !invRes) {
+        setError('Team or branch inventory access requires Owner or Manager permission.');
+      }
     } catch {
-      // Ignore unauthorized sections gracefully
+      setError('Could not load team & business inventory.');
     }
   }, []);
 
@@ -91,19 +94,30 @@ export function SellerTeamPage() {
   };
 
   const toggleStaffPermission = async (member: SellerStaffItem, perm: string) => {
-    const next = member.permissions.includes(perm)
-      ? member.permissions.filter((p) => p !== perm)
-      : [...member.permissions, perm];
-    await sellerApi.updateStaffPermissions(member._id, { permissions: next });
-    await loadData();
+    setError('');
+    try {
+      const next = member.permissions.includes(perm)
+        ? member.permissions.filter((p) => p !== perm)
+        : [...member.permissions, perm];
+      await sellerApi.updateStaffPermissions(member._id, { permissions: next });
+      setFeedback(`Updated permissions for ${member.name}.`);
+      await loadData();
+    } catch {
+      setError('Could not update staff member permissions.');
+    }
   };
 
   const handleReportDownload = async (
     type: 'sales' | 'tax' | 'inventory' | 'accounting',
     format: 'csv' | 'xlsx'
   ) => {
-    const res = await sellerApi.exportBusinessReportBlob({ type, format });
-    triggerBlobDownload(res.data, `swayysl-${type}-report.${format}`);
+    setError('');
+    try {
+      const res = await sellerApi.exportBusinessReportBlob({ type, format });
+      triggerBlobDownload(res.data, `swayysl-${type}-report.${format}`);
+    } catch {
+      setError(`Could not export ${type} report.`);
+    }
   };
 
   return (
@@ -220,7 +234,15 @@ export function SellerTeamPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => sellerApi.removeStaff(m._id).then(loadData)}
+                        onClick={() =>
+                          sellerApi
+                            .removeStaff(m._id)
+                            .then(() => {
+                              setFeedback(`Removed ${m.name} from staff team.`);
+                              return loadData();
+                            })
+                            .catch(() => setError('Could not remove staff member.'))
+                        }
                         className="rounded-lg p-1.5 text-red-600 hover:bg-red-50"
                       >
                         <Trash2 className="h-4 w-4" />

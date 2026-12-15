@@ -560,20 +560,24 @@ export async function getPublicListings(query = {}, viewer = null) {
   const excludedSellerIds = await getExcludedPublicSellerIds();
   const now = new Date();
   const activeNotExpired = { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] };
-  const filter =
-    includeSold === 'true'
-      ? {
-          ...(excludedSellerIds.length ? { sellerId: { $nin: excludedSellerIds } } : {}),
-          $or: [
-            { status: LISTING_STATUSES.ACTIVE, ...activeNotExpired },
-            { status: LISTING_STATUSES.SOLD },
-          ],
-        }
-      : {
-          status: LISTING_STATUSES.ACTIVE,
-          ...(excludedSellerIds.length ? { sellerId: { $nin: excludedSellerIds } } : {}),
-          ...activeNotExpired,
-        };
+  const andConditions = [];
+  const filter = {};
+
+  if (excludedSellerIds.length) {
+    filter.sellerId = { $nin: excludedSellerIds };
+  }
+
+  if (includeSold === 'true') {
+    andConditions.push({
+      $or: [
+        { status: LISTING_STATUSES.ACTIVE, ...activeNotExpired },
+        { status: LISTING_STATUSES.SOLD },
+      ],
+    });
+  } else {
+    filter.status = LISTING_STATUSES.ACTIVE;
+    andConditions.push(activeNotExpired);
+  }
 
   if (category && category !== 'ALL') {
     filter.category = category;
@@ -590,10 +594,12 @@ export async function getPublicListings(query = {}, viewer = null) {
   if (condition && condition !== 'ALL') {
     filter.condition = condition;
   }
-  if (minPrice !== undefined || maxPrice !== undefined) {
+  const parsedMin = minPrice !== undefined && minPrice !== '' ? Number(minPrice) : NaN;
+  const parsedMax = maxPrice !== undefined && maxPrice !== '' ? Number(maxPrice) : NaN;
+  if (Number.isFinite(parsedMin) || Number.isFinite(parsedMax)) {
     filter.price = {};
-    if (minPrice !== undefined && minPrice !== '') filter.price.$gte = Number(minPrice);
-    if (maxPrice !== undefined && maxPrice !== '') filter.price.$lte = Number(maxPrice);
+    if (Number.isFinite(parsedMin)) filter.price.$gte = Math.max(0, parsedMin);
+    if (Number.isFinite(parsedMax)) filter.price.$lte = Math.max(0, parsedMax);
   }
   const refLat = Number(lat);
   const refLng = Number(lng);
@@ -614,18 +620,23 @@ export async function getPublicListings(query = {}, viewer = null) {
   }
   if (q && q.trim()) {
     const safeRegex = new RegExp(q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    filter.$or = [
-      { title: safeRegex },
-      { brand: safeRegex },
-      { model: safeRegex },
-      { category: safeRegex },
-      { subcategory: safeRegex },
-      { description: safeRegex },
-      { tags: safeRegex },
-      { 'location.city': safeRegex },
-      { 'location.state': safeRegex },
-      { 'location.pincode': safeRegex },
-    ];
+    andConditions.push({
+      $or: [
+        { title: safeRegex },
+        { brand: safeRegex },
+        { model: safeRegex },
+        { category: safeRegex },
+        { subcategory: safeRegex },
+        { description: safeRegex },
+        { tags: safeRegex },
+        { 'location.city': safeRegex },
+        { 'location.state': safeRegex },
+        { 'location.pincode': safeRegex },
+      ],
+    });
+  }
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
   }
 
   if (viewer?._id && (q || category || city)) {
@@ -725,6 +736,8 @@ export async function getListingById(listingId, viewer = null, viewerMeta = {}) 
     }
   }
 
+  const postReadWrites = [];
+
   // Track views & unique views for public views by non-owners
   if (!isOwner && listing.status === LISTING_STATUSES.ACTIVE) {
     const rawKey = viewer?._id
@@ -753,16 +766,22 @@ export async function getListingById(listingId, viewer = null, viewerMeta = {}) 
         enquiries: 0,
       });
     }
-    await listing.save({ validateBeforeSave: false });
-    await recordAnalyticsEvent({
-      sellerId: sellerIdStr,
-      listingId: listing._id,
-      increments: {
-        views: 1,
-        impressions: 1,
-        uniqueViews: isUnique ? 1 : 0,
-      },
-    });
+    postReadWrites.push(
+      listing.save({ validateBeforeSave: false }),
+      recordAnalyticsEvent({
+        sellerId: sellerIdStr,
+        listingId: listing._id,
+        increments: {
+          views: 1,
+          impressions: 1,
+          uniqueViews: isUnique ? 1 : 0,
+        },
+      })
+    );
+  }
+
+  if (viewer?._id && !isOwner) {
+    postReadWrites.push(recordViewedListing(viewer._id, listing));
   }
 
   const obj = listing.toObject();
@@ -784,9 +803,12 @@ export async function getListingById(listingId, viewer = null, viewerMeta = {}) 
     }
   }
 
-  const storeDoc = await SellerStore.findOne({ userId: sellerIdStr, isActive: true }).select(
-    'username storeName publicContactPreferences'
-  );
+  const [storeDoc] = await Promise.all([
+    SellerStore.findOne({ userId: sellerIdStr, isActive: true })
+      .select('username storeName publicContactPreferences')
+      .lean(),
+    ...postReadWrites,
+  ]);
 
   const sellerApproved = Boolean(
     obj.sellerProfileId &&
@@ -810,10 +832,6 @@ export async function getListingById(listingId, viewer = null, viewerMeta = {}) 
   const isFavourited = Boolean(
     viewer && (listing.favouritedBy || []).some((id) => id.toString() === viewer._id.toString())
   );
-
-  if (viewer?._id && !isOwner) {
-    await recordViewedListing(viewer._id, listing);
-  }
 
   return {
     listing: obj,

@@ -4,82 +4,88 @@ import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { CompareProvider } from './context/CompareContext';
 import { WishlistProvider } from './context/WishlistContext';
-import { ProtectedRoute } from './components/common/ProtectedRoute';
+import {
+  CustomerRoute,
+  ProtectedRoute,
+  SellerRoute,
+} from './components/common/ProtectedRoute';
 import { PageRouteSkeleton } from './components/common/SkeletonLoader';
 import { PublicLayout } from './layouts/PublicLayout';
-import { CustomerLayout } from './layouts/CustomerLayout';
-import { SellerLayout } from './layouts/SellerLayout';
-import { RiderLayout } from './layouts/RiderLayout';
-import { AdminLayout } from './layouts/AdminLayout';
-import { SuperAdminLayout } from './layouts/SuperAdminLayout';
+import { routeLoaders, scheduleIdlePrefetch } from './utils/routeLoaders';
 
-const HomePage = lazy(() => import('./panels/public/HomePage').then((m) => ({ default: m.HomePage })));
-const ListingDetailPage = lazy(() => import('./panels/public/ListingDetailPage').then((m) => ({ default: m.ListingDetailPage })));
-const PublicSellerStorePage = lazy(() => import('./panels/public/PublicSellerStorePage').then((m) => ({ default: m.PublicSellerStorePage })));
-const ComparePage = lazy(() => import('./panels/public/ComparePage').then((m) => ({ default: m.ComparePage })));
-const SavedSearchesPage = lazy(() => import('./panels/public/SavedSearchesPage').then((m) => ({ default: m.SavedSearchesPage })));
-const SafetyCenterPage = lazy(() => import('./panels/public/SafetyCenterPage').then((m) => ({ default: m.SafetyCenterPage })));
-const HelpCenterPage = lazy(() => import('./panels/public/HelpCenterPage').then((m) => ({ default: m.HelpCenterPage })));
-const LoginPage = lazy(() => import('./panels/public/LoginPage').then((m) => ({ default: m.LoginPage })));
-const RegisterPage = lazy(() => import('./panels/public/RegisterPage').then((m) => ({ default: m.RegisterPage })));
-const ForgotPasswordPage = lazy(() => import('./panels/public/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })));
-const ResetPasswordPage = lazy(() => import('./panels/public/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
-const ProfilePage = lazy(() => import('./panels/public/ProfilePage').then((m) => ({ default: m.ProfilePage })));
-const VoiceAssistantPage = lazy(() => import('./panels/public/VoiceAssistantPage').then((m) => ({ default: m.VoiceAssistantPage })));
-const SellHubPage = lazy(() => import('./panels/public/SellShowcasePages').then((m) => ({ default: m.SellHubPage })));
-const SellPlansPage = lazy(() => import('./panels/public/SellShowcasePages').then((m) => ({ default: m.SellPlansPage })));
-const SellHelpPage = lazy(() => import('./panels/public/SellShowcasePages').then((m) => ({ default: m.SellHelpPage })));
+const CustomerLayout = lazy(routeLoaders.customerLayout);
+const SellerLayout = lazy(routeLoaders.sellerLayout);
+const RiderLayout = lazy(routeLoaders.riderLayout);
+const AdminLayout = lazy(routeLoaders.adminLayout);
+const SuperAdminLayout = lazy(routeLoaders.superAdminLayout);
 
-const CustomerDashboardPage = lazy(() => import('./panels/customer/CustomerDashboardPage').then((m) => ({ default: m.CustomerDashboardPage })));
-const CustomerWishlistPage = lazy(() => import('./panels/customer/CustomerWishlistPage').then((m) => ({ default: m.CustomerWishlistPage })));
-const CustomerSavedSearchesPage = lazy(() => import('./panels/customer/CustomerSavedSearchesPage').then((m) => ({ default: m.CustomerSavedSearchesPage })));
-const CustomerPriceAlertsPage = lazy(() => import('./panels/customer/CustomerPriceAlertsPage').then((m) => ({ default: m.CustomerPriceAlertsPage })));
-const CustomerRecentlyViewedPage = lazy(() => import('./panels/customer/CustomerRecentlyViewedPage').then((m) => ({ default: m.CustomerRecentlyViewedPage })));
-const CustomerMessagesPage = lazy(() => import('./panels/customer/CustomerMessagesPage').then((m) => ({ default: m.CustomerMessagesPage })));
-const DealsPage = lazy(() => import('./panels/common/DealsPage').then((m) => ({ default: m.DealsPage })));
-const CustomerOrdersPage = lazy(() => import('./panels/customer/CustomerOrdersPage').then((m) => ({ default: m.CustomerOrdersPage })));
-const CustomerDeliveryPage = lazy(() => import('./panels/customer/CustomerDeliveryPage').then((m) => ({ default: m.CustomerDeliveryPage })));
-const CustomerOffersPage = lazy(() => import('./panels/customer/CustomerOffersPage').then((m) => ({ default: m.CustomerOffersPage })));
-const CustomerNotificationsPage = lazy(() => import('./panels/customer/CustomerNotificationsPage').then((m) => ({ default: m.CustomerNotificationsPage })));
-const CustomerDisputesPage = lazy(() => import('./panels/customer/CustomerDisputesPage').then((m) => ({ default: m.CustomerDisputesPage })));
-const CustomerReviewsPage = lazy(() => import('./panels/customer/CustomerReviewsPage').then((m) => ({ default: m.CustomerReviewsPage })));
-const CustomerAddressesPage = lazy(() => import('./panels/customer/CustomerAddressesPage').then((m) => ({ default: m.CustomerAddressesPage })));
-const CustomerSettingsPage = lazy(() => import('./panels/customer/CustomerSettingsPage').then((m) => ({ default: m.CustomerSettingsPage })));
+const HomePage = lazy(routeLoaders.home);
+const ListingDetailPage = lazy(routeLoaders.listingDetail);
+const PublicSellerStorePage = lazy(routeLoaders.publicSellerStore);
+const ComparePage = lazy(routeLoaders.compare);
+const SavedSearchesPage = lazy(routeLoaders.savedSearches);
+const SafetyCenterPage = lazy(routeLoaders.safety);
+const HelpCenterPage = lazy(routeLoaders.help);
+const LoginPage = lazy(routeLoaders.login);
+const RegisterPage = lazy(routeLoaders.register);
+const ForgotPasswordPage = lazy(routeLoaders.forgotPassword);
+const ResetPasswordPage = lazy(routeLoaders.resetPassword);
+const ProfilePage = lazy(routeLoaders.profile);
+const VoiceAssistantPage = lazy(routeLoaders.voiceAssistant);
+const SellHubPage = lazy(routeLoaders.sellHub);
+const SellPlansPage = lazy(routeLoaders.sellPlans);
+const SellHelpPage = lazy(routeLoaders.sellHelp);
 
-const SellerLoginPage = lazy(() => import('./panels/seller/SellerLoginPage').then((m) => ({ default: m.SellerLoginPage })));
-const SellerRegisterPage = lazy(() => import('./panels/seller/SellerRegisterPage').then((m) => ({ default: m.SellerRegisterPage })));
-const BecomeSellerPage = lazy(() => import('./panels/seller/BecomeSellerPage').then((m) => ({ default: m.BecomeSellerPage })));
-const SellerForgotPasswordPage = lazy(() => import('./panels/seller/SellerForgotPasswordPage').then((m) => ({ default: m.SellerForgotPasswordPage })));
-const SellerResetPasswordPage = lazy(() => import('./panels/seller/SellerResetPasswordPage').then((m) => ({ default: m.SellerResetPasswordPage })));
-const AcceptStaffInvitePage = lazy(() => import('./panels/seller/AcceptStaffInvitePage').then((m) => ({ default: m.AcceptStaffInvitePage })));
-const SellerDashboardPage = lazy(() => import('./panels/seller/SellerDashboardPage').then((m) => ({ default: m.SellerDashboardPage })));
-const PostAdPage = lazy(() => import('./panels/seller/PostAdPage').then((m) => ({ default: m.PostAdPage })));
-const MyListingsPage = lazy(() => import('./panels/seller/MyListingsPage').then((m) => ({ default: m.MyListingsPage })));
-const SellerOffersPage = lazy(() => import('./panels/seller/SellerOffersPage').then((m) => ({ default: m.SellerOffersPage })));
-const SellerLeadsPage = lazy(() => import('./panels/seller/SellerLeadsPage').then((m) => ({ default: m.SellerLeadsPage })));
-const SellerMessagesPage = lazy(() => import('./panels/seller/SellerMessagesPage').then((m) => ({ default: m.SellerMessagesPage })));
-const SellerOrdersPage = lazy(() => import('./panels/seller/SellerOrdersPage').then((m) => ({ default: m.SellerOrdersPage })));
-const SellerDeliveriesPage = lazy(() => import('./panels/seller/SellerDeliveriesPage').then((m) => ({ default: m.SellerDeliveriesPage })));
-const SellerPaymentsPage = lazy(() => import('./panels/seller/SellerPaymentsPage').then((m) => ({ default: m.SellerPaymentsPage })));
-const RiderDashboardPage = lazy(() => import('./panels/rider/RiderDashboardPage').then((m) => ({ default: m.RiderDashboardPage })));
-const RiderLoginPage = lazy(() => import('./panels/rider/RiderLoginPage').then((m) => ({ default: m.RiderLoginPage })));
-const RiderRegisterPage = lazy(() => import('./panels/rider/RiderRegisterPage').then((m) => ({ default: m.RiderRegisterPage })));
-const PromoteListingsPage = lazy(() => import('./panels/seller/PromoteListingsPage').then((m) => ({ default: m.PromoteListingsPage })));
-const SellerMarketingPage = lazy(() => import('./panels/seller/SellerMarketingPage').then((m) => ({ default: m.SellerMarketingPage })));
-const SellerStoreSettingsPage = lazy(() => import('./panels/seller/SellerStoreSettingsPage').then((m) => ({ default: m.SellerStoreSettingsPage })));
-const SellerReviewsPage = lazy(() => import('./panels/seller/SellerReviewsPage').then((m) => ({ default: m.SellerReviewsPage })));
-const SellerAiAssistantPage = lazy(() => import('./panels/seller/SellerAiAssistantPage').then((m) => ({ default: m.SellerAiAssistantPage })));
-const SellerTeamPage = lazy(() => import('./panels/seller/SellerTeamPage').then((m) => ({ default: m.SellerTeamPage })));
-const SellerAnalyticsPage = lazy(() => import('./panels/seller/SellerAnalyticsPage').then((m) => ({ default: m.SellerAnalyticsPage })));
-const SellerNotificationsPage = lazy(() => import('./panels/seller/SellerNotificationsPage').then((m) => ({ default: m.SellerNotificationsPage })));
-const SellerProfilePage = lazy(() => import('./panels/seller/SellerProfilePage').then((m) => ({ default: m.SellerProfilePage })));
-const SellerSettingsPage = lazy(() => import('./panels/seller/SellerSettingsPage').then((m) => ({ default: m.SellerSettingsPage })));
-const SellerSupportPage = lazy(() => import('./panels/seller/SellerSupportPage').then((m) => ({ default: m.SellerSupportPage })));
+const CustomerDashboardPage = lazy(routeLoaders.customerDashboard);
+const CustomerWishlistPage = lazy(routeLoaders.customerWishlist);
+const CustomerSavedSearchesPage = lazy(routeLoaders.customerSavedSearches);
+const CustomerPriceAlertsPage = lazy(routeLoaders.customerPriceAlerts);
+const CustomerRecentlyViewedPage = lazy(routeLoaders.customerRecentlyViewed);
+const CustomerMessagesPage = lazy(routeLoaders.customerMessages);
+const DealsPage = lazy(routeLoaders.deals);
+const CustomerOrdersPage = lazy(routeLoaders.customerOrders);
+const CustomerDeliveryPage = lazy(routeLoaders.customerDelivery);
+const CustomerOffersPage = lazy(routeLoaders.customerOffers);
+const CustomerNotificationsPage = lazy(routeLoaders.customerNotifications);
+const CustomerDisputesPage = lazy(routeLoaders.customerDisputes);
+const CustomerReviewsPage = lazy(routeLoaders.customerReviews);
+const CustomerAddressesPage = lazy(routeLoaders.customerAddresses);
+const CustomerSettingsPage = lazy(routeLoaders.customerSettings);
 
-const AdminDashboardPage = lazy(() => import('./panels/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
-const AdminSellerDetailsPage = lazy(() => import('./panels/admin/AdminSellerDetailsPage').then((m) => ({ default: m.AdminSellerDetailsPage })));
-const AdminLoginPage = lazy(() => import('./panels/admin/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })));
-const SuperAdminDashboardPage = lazy(() => import('./panels/super-admin/SuperAdminDashboardPage').then((m) => ({ default: m.SuperAdminDashboardPage })));
+const SellerLoginPage = lazy(routeLoaders.sellerLogin);
+const SellerRegisterPage = lazy(routeLoaders.sellerRegister);
+const BecomeSellerPage = lazy(routeLoaders.becomeSeller);
+const SellerForgotPasswordPage = lazy(routeLoaders.sellerForgotPassword);
+const SellerResetPasswordPage = lazy(routeLoaders.sellerResetPassword);
+const AcceptStaffInvitePage = lazy(routeLoaders.acceptStaffInvite);
+const SellerDashboardPage = lazy(routeLoaders.sellerDashboard);
+const PostAdPage = lazy(routeLoaders.postAd);
+const MyListingsPage = lazy(routeLoaders.myListings);
+const SellerOffersPage = lazy(routeLoaders.sellerOffers);
+const SellerLeadsPage = lazy(routeLoaders.sellerLeads);
+const SellerMessagesPage = lazy(routeLoaders.sellerMessages);
+const SellerOrdersPage = lazy(routeLoaders.sellerOrders);
+const SellerDeliveriesPage = lazy(routeLoaders.sellerDeliveries);
+const SellerPaymentsPage = lazy(routeLoaders.sellerPayments);
+const RiderDashboardPage = lazy(routeLoaders.riderDashboard);
+const RiderLoginPage = lazy(routeLoaders.riderLogin);
+const RiderRegisterPage = lazy(routeLoaders.riderRegister);
+const PromoteListingsPage = lazy(routeLoaders.promoteListings);
+const SellerMarketingPage = lazy(routeLoaders.sellerMarketing);
+const SellerStoreSettingsPage = lazy(routeLoaders.sellerStoreSettings);
+const SellerReviewsPage = lazy(routeLoaders.sellerReviews);
+const SellerAiAssistantPage = lazy(routeLoaders.sellerAiAssistant);
+const SellerTeamPage = lazy(routeLoaders.sellerTeam);
+const SellerAnalyticsPage = lazy(routeLoaders.sellerAnalytics);
+const SellerNotificationsPage = lazy(routeLoaders.sellerNotifications);
+const SellerProfilePage = lazy(routeLoaders.sellerProfile);
+const SellerSettingsPage = lazy(routeLoaders.sellerSettings);
+const SellerSupportPage = lazy(routeLoaders.sellerSupport);
+
+const AdminDashboardPage = lazy(routeLoaders.adminDashboard);
+const AdminSellerDetailsPage = lazy(routeLoaders.adminSellerDetails);
+const AdminLoginPage = lazy(routeLoaders.adminLogin);
+const SuperAdminDashboardPage = lazy(routeLoaders.superAdminDashboard);
 
 function PageLoader() {
   return <PageRouteSkeleton />;
@@ -94,6 +100,8 @@ function ScrollToTop() {
 }
 
 export function App() {
+  useEffect(() => scheduleIdlePrefetch(), []);
+
   return (
     <ThemeProvider>
       <AuthProvider>
@@ -126,7 +134,7 @@ export function App() {
                 </Route>
 
                 {/* Protected Premium Customer Hub Routes */}
-                  <Route element={<ProtectedRoute allowedRoles={['BUYER']} />}>
+                  <Route element={<CustomerRoute />}>
                     <Route path="/buyer" element={<CustomerLayout />}>
                       <Route index element={<CustomerDashboardPage />} />
                       <Route path="wishlist" element={<CustomerWishlistPage />} />
@@ -161,7 +169,7 @@ export function App() {
                   <Route path="/seller/accept-invite" element={<AcceptStaffInvitePage />} />
 
                 {/* Protected Seller Panel Routes (Requires SELLER role AND APPROVED sellerStatus) */}
-                  <Route element={<ProtectedRoute allowedRoles={['SELLER']} requireApprovedSeller />}>
+                  <Route element={<SellerRoute />}>
                   <Route path="/seller" element={<SellerLayout />}>
                     <Route index element={<SellerDashboardPage />} />
                     <Route path="post-ad" element={<PostAdPage />} />

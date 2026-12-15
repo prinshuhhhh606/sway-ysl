@@ -70,7 +70,7 @@ export function RoleSwitcher({
   variant = 'card',
   onAfterNavigate,
 }: RoleSwitcherProps) {
-  const { user, switchRole } = useAuth();
+  const { user, switchRole, activePanel } = useAuth();
   const navigate = useNavigate();
   const [switchingTo, setSwitchingTo] = useState<'BUYER' | 'SELLER' | null>(null);
   const [switchError, setSwitchError] = useState('');
@@ -253,7 +253,7 @@ export function RoleSwitcher({
               disabled={switchingTo !== null}
               onClick={() => handleSwitch('BUYER')}
               className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition disabled:opacity-60 ${
-                user.activeRole === 'BUYER'
+                activePanel === 'CUSTOMER'
                   ? 'btn-primary'
                   : 'btn-soft'
               }`}
@@ -266,7 +266,7 @@ export function RoleSwitcher({
               disabled={switchingTo !== null}
               onClick={() => handleSwitch('SELLER')}
               className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition disabled:opacity-60 ${
-                user.activeRole === 'SELLER'
+                activePanel === 'SELLER'
                   ? 'bg-orange-500 text-white shadow-sm hover:bg-orange-600'
                   : 'border border-orange-300 bg-orange-50 text-orange-700 hover:bg-orange-100 dark:border-orange-500/40 dark:bg-orange-950/30 dark:text-orange-300'
               }`}

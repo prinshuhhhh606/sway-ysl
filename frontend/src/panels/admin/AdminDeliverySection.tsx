@@ -3,19 +3,23 @@ import { useSearchParams } from 'react-router-dom';
 import {
   BadgeCheck,
   CheckCircle2,
+  Eye,
   MapPin,
   RefreshCw,
   ShieldAlert,
   Truck,
   UserCheck,
+  X,
   XCircle,
 } from 'lucide-react';
 import { deliveryApi } from '../../api/delivery.api';
+import { apiClient } from '../../api/axiosInstance';
 import { hasAdminPermission } from '../../utils/adminPermissions';
 import type {
   DeliveryBookingItem,
   DeliveryBoyItem,
   DeliveryPricingConfig,
+  DeliveryRequestItem,
   DeliveryVehicleConfig,
 } from '../../types/seller.types';
 
@@ -39,19 +43,20 @@ export function AdminDeliverySection({
 
   const [searchParams] = useSearchParams();
   const initialTab = (searchParams.get('tab') || '').toUpperCase();
-  const [subTab, setSubTab] = useState<'BOOKINGS' | 'RIDERS' | 'VEHICLES' | 'ZONES'>(
-    initialTab === 'RIDERS' || initialTab === 'VEHICLES' || initialTab === 'ZONES'
-      ? (initialTab as 'RIDERS' | 'VEHICLES' | 'ZONES')
+  const [subTab, setSubTab] = useState<'BOOKINGS' | 'REQUESTS' | 'RIDERS' | 'VEHICLES' | 'ZONES'>(
+    initialTab === 'RIDERS' || initialTab === 'VEHICLES' || initialTab === 'ZONES' || initialTab === 'REQUESTS'
+      ? (initialTab as 'RIDERS' | 'VEHICLES' | 'ZONES' | 'REQUESTS')
       : 'RIDERS'
   );
 
   useEffect(() => {
     const t = (searchParams.get('tab') || '').toUpperCase();
-    if (t === 'BOOKINGS' || t === 'RIDERS' || t === 'VEHICLES' || t === 'ZONES') {
+    if (t === 'BOOKINGS' || t === 'REQUESTS' || t === 'RIDERS' || t === 'VEHICLES' || t === 'ZONES') {
       setSubTab(t);
     }
   }, [searchParams]);
   const [deliveries, setDeliveries] = useState<DeliveryBookingItem[]>([]);
+  const [deliveryRequests, setDeliveryRequests] = useState<DeliveryRequestItem[]>([]);
   const [summary, setSummary] = useState({
     total: 0,
     pendingAssignmentCount: 0,
@@ -76,17 +81,26 @@ export function AdminDeliverySection({
   const [citiesInput, setCitiesInput] = useState('');
   const [pincodesInput, setPincodesInput] = useState('');
   const [loading, setLoading] = useState(true);
+  const [kycPreview, setKycPreview] = useState<{
+    url: string;
+    mime: string;
+    label: string;
+  } | null>(null);
 
   const loadDeliveryModule = useCallback(async () => {
     setLoading(true);
     try {
-      const [delRes, analyticsRes, riderRes, cfgRes] = await Promise.all([
+      const [delRes, analyticsRes, riderRes, cfgRes, reqRes] = await Promise.all([
         deliveryApi.getAdminDeliveries(statusFilter ? { status: statusFilter } : undefined),
         deliveryApi.getAdminDeliveryAnalytics().catch(() => null),
         deliveryApi.getAdminRiders(riderFilter ? { verificationStatus: riderFilter } : undefined),
         deliveryApi.getAdminDeliveryConfig(),
+        deliveryApi.getAdminDeliveryRequests().catch(() => null),
       ]);
       setDeliveries(delRes.data.data.deliveries || []);
+      if (reqRes?.data?.data?.deliveryRequests) {
+        setDeliveryRequests(reqRes.data.data.deliveryRequests);
+      }
       setSummary(
         delRes.data.data.summary || {
           total: 0,
@@ -180,12 +194,36 @@ export function AdminDeliverySection({
     }
   };
 
+  const handleViewRiderKyc = async (riderId: string, fullName: string) => {
+    try {
+      const res = await apiClient.get(`/admin/riders/${riderId}/kyc-document`, {
+        responseType: 'blob',
+      });
+      const blob = res.data as Blob;
+      if (kycPreview?.url) URL.revokeObjectURL(kycPreview.url);
+      setKycPreview({
+        url: URL.createObjectURL(blob),
+        mime: blob.type || 'application/octet-stream',
+        label: `${fullName} — Rider KYC Document`,
+      });
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'No uploaded KYC document found or insufficient permission.';
+      onNotify(msg, true);
+    }
+  };
+
   const handleSavePricingPolicy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pricingConfig) return;
     try {
+      const maxServiceDistanceKm = Number(
+        pricingConfig.maxServiceDistanceKm ?? pricingConfig.maxDistanceKm ?? 150
+      );
       await deliveryApi.updatePricingConfigByAdmin({
         ...pricingConfig,
+        maxServiceDistanceKm,
         serviceableCities: citiesInput
           .split(',')
           .map((c) => c.trim())
@@ -258,6 +296,7 @@ export function AdminDeliverySection({
           {(
             [
               ['BOOKINGS', `Delivery Bookings (${summary.total})`],
+              ['REQUESTS', `Delivery Requests (${deliveryRequests.length})`],
               ['RIDERS', `Delivery Partners & KYC (${riders.length})`],
               ['VEHICLES', `Vehicle Fares & Capacity (${vehicles.length})`],
               ['ZONES', 'Service Zones & Rules'],
@@ -293,13 +332,17 @@ export function AdminDeliverySection({
               <option value="">All Statuses</option>
               <option value="PENDING_ASSIGNMENT">PENDING_ASSIGNMENT (Manual Queue)</option>
               <option value="PAYMENT_PENDING">PAYMENT_PENDING</option>
+              <option value="PAYMENT_COMPLETED">PAYMENT_COMPLETED</option>
               <option value="RIDER_ASSIGNED">RIDER_ASSIGNED</option>
               <option value="RIDER_ACCEPTED">RIDER_ACCEPTED</option>
+              <option value="REACHED_PICKUP">REACHED_PICKUP</option>
               <option value="PICKED_UP">PICKED_UP</option>
               <option value="IN_TRANSIT">IN_TRANSIT</option>
+              <option value="REACHED_DESTINATION">REACHED_DESTINATION</option>
               <option value="DELIVERED">DELIVERED</option>
               <option value="FAILED">FAILED</option>
               <option value="CANCELLED">CANCELLED</option>
+              <option value="REFUND_PENDING">REFUND_PENDING</option>
               <option value="REFUNDED">REFUNDED</option>
             </select>
           </div>
@@ -361,6 +404,36 @@ export function AdminDeliverySection({
             </div>
           )}
         </div>
+      ) : subTab === 'REQUESTS' ? (
+        <div className="market-card p-5 space-y-3">
+          <h3 className="text-sm font-bold">
+            Customer Delivery Requests Across All 4 Methods ({deliveryRequests.length})
+          </h3>
+          {deliveryRequests.length === 0 ? (
+            <p className="text-xs text-[var(--color-text-muted)]">No customer delivery requests found.</p>
+          ) : (
+            <div className="space-y-2.5 text-xs">
+              {deliveryRequests.map((req) => (
+                <div key={req._id} className="rounded-xl border border-[var(--color-border)] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">
+                      Order #{req.orderReference} · {req.deliveryMethod.replace(/_/g, ' ')} (
+                      {req.deliveryStatus.replace(/_/g, ' ')})
+                    </span>
+                    <span className="font-bold text-orange-600">
+                      Delivery Charge: ₹{Number(req.deliveryCharge || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[var(--color-text-muted)]">
+                    Buyer: {typeof req.buyerId === 'object' ? req.buyerId?.name : 'Buyer'} · Seller:{' '}
+                    {typeof req.sellerId === 'object' ? req.sellerId?.name : 'Seller'} · Speed:{' '}
+                    {req.deliverySpeed || 'STANDARD'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       ) : subTab === 'RIDERS' ? (
         <div className="market-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -372,6 +445,7 @@ export function AdminDeliverySection({
             >
               <option value="">All Rider Statuses</option>
               <option value="PENDING">PENDING</option>
+              <option value="UNDER_REVIEW">UNDER_REVIEW</option>
               <option value="APPROVED">APPROVED</option>
               <option value="REJECTED">REJECTED</option>
               <option value="SUSPENDED">SUSPENDED</option>
@@ -406,12 +480,21 @@ export function AdminDeliverySection({
                         {(r.serviceZones || [r.city]).join(', ')} · {r.isOnline ? 'Online' : 'Offline'}
                       </p>
                       {(r.documents || []).length > 0 && (
-                        <p className="text-[11px] text-emerald-700">
-                          Docs:{' '}
-                          {(r.documents || [])
-                            .map((doc) => `${doc.documentType} ****${doc.documentLast4 || ''}`)
-                            .join(', ')}
-                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                          <p className="text-[11px] text-emerald-700">
+                            Docs:{' '}
+                            {(r.documents || [])
+                              .map((doc) => `${doc.documentType} ****${doc.documentLast4 || ''}`)
+                              .join(', ')}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => handleViewRiderKyc(r._id, r.fullName)}
+                            className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <Eye className="h-3 w-3" /> View KYC File
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -624,9 +707,17 @@ export function AdminDeliverySection({
                 <input
                   type="number"
                   disabled={!canWrite}
-                  value={pricingConfig.maxDistanceKm}
+                  value={pricingConfig.maxServiceDistanceKm ?? pricingConfig.maxDistanceKm ?? 150}
                   onChange={(e) =>
-                    setPricingConfig((p) => (p ? { ...p, maxDistanceKm: Number(e.target.value) } : p))
+                    setPricingConfig((p) =>
+                      p
+                        ? {
+                            ...p,
+                            maxServiceDistanceKm: Number(e.target.value),
+                            maxDistanceKm: Number(e.target.value),
+                          }
+                        : p
+                    )
                   }
                   className="mt-1 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
                 />
@@ -712,6 +803,39 @@ export function AdminDeliverySection({
             )}
           </form>
         )
+      )}
+
+      {kycPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="market-card w-full max-w-2xl space-y-3 p-5">
+            <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-2">
+              <h3 className="text-sm font-extrabold">{kycPreview.label}</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(kycPreview.url);
+                  setKycPreview(null);
+                }}
+                className="rounded-lg p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {kycPreview.mime.startsWith('image/') ? (
+              <img
+                src={kycPreview.url}
+                alt={kycPreview.label}
+                className="max-h-[65vh] w-full rounded-xl object-contain"
+              />
+            ) : (
+              <iframe
+                src={kycPreview.url}
+                title={kycPreview.label}
+                className="h-[65vh] w-full rounded-xl border border-[var(--color-border)]"
+              />
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

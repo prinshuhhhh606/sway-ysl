@@ -10,6 +10,7 @@ import {
 } from '../middleware/sellerTenant.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
+import { requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 
@@ -39,6 +40,7 @@ const aiRateLimiter = rateLimit({
 router.use(
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.USE_AI),

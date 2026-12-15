@@ -77,6 +77,7 @@ export function SuperAdminDashboardPage() {
   const [deliveryPricing, setDeliveryPricing] = useState<DeliveryPricingConfig | null>(null);
   const [deliveryVehicles, setDeliveryVehicles] = useState<DeliveryVehicleConfig[]>([]);
   const [deliveryCitiesText, setDeliveryCitiesText] = useState('');
+  const [deliveryLoadError, setDeliveryLoadError] = useState('');
   const [savingDeliveryCfg, setSavingDeliveryCfg] = useState(false);
   const [logActionFilter, setLogActionFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
@@ -118,9 +119,12 @@ export function SuperAdminDashboardPage() {
       setLogs(logRes.data.data.items);
       if (secRes?.data?.data) setSecurity(secRes.data.data);
       if (delRes?.data?.data) {
+        setDeliveryLoadError('');
         setDeliveryPricing(delRes.data.data.pricingConfig);
         setDeliveryVehicles(delRes.data.data.vehicles || []);
         setDeliveryCitiesText((delRes.data.data.pricingConfig?.serviceableCities || []).join(', '));
+      } else {
+        setDeliveryLoadError('Could not load global delivery pricing rules.');
       }
     } catch {
       setError('Failed to load Super Admin platform data.');
@@ -482,6 +486,21 @@ export function SuperAdminDashboardPage() {
         </div>
       )}
 
+      {tab === 'delivery' && !deliveryPricing && (
+        <div className="market-card p-6 space-y-3 text-xs">
+          <p className="font-bold text-red-600">
+            {deliveryLoadError || 'Delivery pricing configuration unavailable.'}
+          </p>
+          <button
+            type="button"
+            onClick={loadAll}
+            className="btn-soft rounded-full px-4 py-1.5 font-semibold"
+          >
+            Retry Loading Delivery Pricing
+          </button>
+        </div>
+      )}
+
       {tab === 'delivery' && deliveryPricing && (
         <div className="market-card p-6 space-y-5 text-xs">
           <div className="flex items-center gap-2">
@@ -535,9 +554,17 @@ export function SuperAdminDashboardPage() {
               Max Distance KM
               <input
                 type="number"
-                value={deliveryPricing.maxDistanceKm}
+                value={deliveryPricing.maxServiceDistanceKm ?? deliveryPricing.maxDistanceKm ?? 150}
                 onChange={(e) =>
-                  setDeliveryPricing((p) => (p ? { ...p, maxDistanceKm: Number(e.target.value) } : p))
+                  setDeliveryPricing((p) =>
+                    p
+                      ? {
+                          ...p,
+                          maxServiceDistanceKm: Number(e.target.value),
+                          maxDistanceKm: Number(e.target.value),
+                        }
+                      : p
+                  )
                 }
                 className="mt-1 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
               />
@@ -635,6 +662,9 @@ export function SuperAdminDashboardPage() {
               try {
                 await deliveryApi.updateSuperAdminDeliveryPricing({
                   ...deliveryPricing,
+                  maxServiceDistanceKm: Number(
+                    deliveryPricing.maxServiceDistanceKm ?? deliveryPricing.maxDistanceKm ?? 150
+                  ),
                   serviceableCities: deliveryCitiesText
                     .split(',')
                     .map((c) => c.trim())

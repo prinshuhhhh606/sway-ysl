@@ -9,7 +9,7 @@ import { SwayyslLogo } from '../../components/common/SwayyslLogo';
 export function AcceptStaffInvitePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, refreshUser } = useAuth();
   const [token, setToken] = useState(searchParams.get('token') || '');
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
@@ -26,8 +26,9 @@ export function AcceptStaffInvitePage() {
       if (staff.ownerUserId) {
         setActiveSellerTenant(staff.ownerUserId);
       }
+      await refreshUser().catch(() => {});
       setStatusMsg(`Accepted team role (${staff.role})! Redirecting to Seller Studio...`);
-      setTimeout(() => navigate('/seller'), 1000);
+      setTimeout(() => navigate('/buyer'), 600);
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||

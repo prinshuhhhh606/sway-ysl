@@ -22,6 +22,9 @@ export default defineConfig({
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom', 'react-router-dom'],
+          forms: ['react-hook-form', '@hookform/resolvers', 'zod'],
+          network: ['axios'],
+          qr: ['qrcode'],
           charts: ['recharts'],
           realtime: ['socket.io-client'],
           icons: ['lucide-react'],

@@ -41,7 +41,7 @@ export function LoginPage() {
       } else if (hasUserRole(user, 'BUYER')) {
         navigate('/buyer', { replace: true });
       } else if (hasUserRole(user, 'SELLER')) {
-        navigate('/seller', { replace: true });
+        navigate('/buyer', { replace: true });
       } else {
         navigate('/', { replace: true });
       }

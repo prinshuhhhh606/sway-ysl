@@ -504,7 +504,7 @@ export function BecomeSellerPage() {
                 <h1 className="text-2xl font-extrabold text-slate-900">{statusMeta.message}</h1>
                 <p className="text-xs text-slate-600 sm:text-sm">
                   Unified Account: <strong>{user?.email}</strong> · Active Dashboard:{' '}
-                  <strong>{user?.activeRole || 'BUYER'}</strong>
+                  <strong>{user?.activePanel || 'CUSTOMER'}</strong>
                 </p>
               </div>
 

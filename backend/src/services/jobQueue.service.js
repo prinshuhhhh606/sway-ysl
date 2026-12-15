@@ -7,6 +7,9 @@ import { SellerCoupon } from '../models/SellerCoupon.js';
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { Reservation, RESERVATION_STATUSES } from '../models/Reservation.js';
 import { Promotion, PROMOTION_STATUSES } from '../models/Promotion.js';
+import { PlatformConfig } from '../models/PlatformConfig.js';
+import { SellerSession } from '../models/SellerSession.js';
+import { Deal, DEAL_COMPLETION_STATUSES, DEAL_STATUSES } from '../models/Deal.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
@@ -68,8 +71,9 @@ async function processPublishListingJob(job) {
     return;
   }
 
-  const now = new Date();
-  const nextStatus = env.autoApproveListings
+  const [now, cfg] = [new Date(), await PlatformConfig.findOne({ key: 'GLOBAL' }).select('autoApproveListings')];
+  const autoApprove = typeof cfg?.autoApproveListings === 'boolean' ? cfg.autoApproveListings : env.autoApproveListings;
+  const nextStatus = autoApprove
     ? LISTING_STATUSES.ACTIVE
     : LISTING_STATUSES.PENDING_APPROVAL;
   const expiresAt = new Date(now.getTime() + LISTING_DURATION_DAYS * 24 * 60 * 60 * 1000);
@@ -412,60 +416,161 @@ export async function runDueJobs(asOfDate = new Date()) {
       }
     }
 
-    // Fallback sweeps for overdue listings, offers, reservations without explicit job rows
-    const expiredListings = await Listing.find({
-      status: LISTING_STATUSES.ACTIVE,
-      expiresAt: { $ne: null, $lte: now },
-    }).limit(30);
-    for (const lst of expiredListings) {
-      await processExpireListingJob({ entityId: lst._id });
-      processed += 1;
+    // Fallback sweeps for overdue listings, offers, reservations, deals & promotions (isolated try/catch per sweep)
+    try {
+      const dueScheduled = await Listing.find({
+        status: LISTING_STATUSES.DRAFT,
+        scheduledPublishAt: { $ne: null, $lte: now },
+      })
+        .select('_id')
+        .limit(20);
+      for (const lst of dueScheduled) {
+        await processPublishListingJob({ entityId: lst._id });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep PUBLISH_LISTING failed', { error: err.message });
     }
 
-    const expiredOffers = await Offer.find({
-      status: { $in: [OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED] },
-      expiresAt: { $ne: null, $lte: now },
-    })
-      .select('_id')
-      .limit(30);
-    for (const off of expiredOffers) {
-      await processExpireOfferJob({ entityId: off._id });
-      processed += 1;
+    try {
+      const dueReminders = await Listing.find({
+        status: LISTING_STATUSES.ACTIVE,
+        expiryReminderSentAt: null,
+        expiresAt: { $ne: null, $gt: now, $lte: new Date(now.getTime() + 3 * 86400000) },
+      })
+        .select('_id')
+        .limit(20);
+      for (const lst of dueReminders) {
+        await processExpiryReminderJob({ entityId: lst._id });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep EXPIRY_REMINDER failed', { error: err.message });
     }
 
-    const expiredReservations = await Reservation.find({
-      status: RESERVATION_STATUSES.ACTIVE,
-      expiresAt: { $ne: null, $lte: now },
-    })
-      .select('_id')
-      .limit(30);
-    for (const resv of expiredReservations) {
-      await processExpireReservationJob({ entityId: resv._id });
-      processed += 1;
+    try {
+      const expiredListings = await Listing.find({
+        status: LISTING_STATUSES.ACTIVE,
+        expiresAt: { $ne: null, $lte: now },
+      }).limit(30);
+      for (const lst of expiredListings) {
+        await processExpireListingJob({ entityId: lst._id });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep EXPIRE_LISTING failed', { error: err.message });
     }
 
-    const expiredUnpaidOrders = await Order.find({
-      status: ORDER_STATUSES.PENDING_PAYMENT,
-      paymentStatus: PAYMENT_STATUSES.PENDING,
-      paymentExpiresAt: { $ne: null, $lte: now },
-    })
-      .select('_id')
-      .limit(30);
-    for (const ord of expiredUnpaidOrders) {
-      await processExpireUnpaidOrderJob({ entityId: ord._id });
-      processed += 1;
+    try {
+      const expiredOffers = await Offer.find({
+        status: { $in: [OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED] },
+        expiresAt: { $ne: null, $lte: now },
+      })
+        .select('_id')
+        .limit(30);
+      for (const off of expiredOffers) {
+        await processExpireOfferJob({ entityId: off._id });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep EXPIRE_OFFER failed', { error: err.message });
     }
 
-    const { Delivery, DELIVERY_STATUSES } = await import('../models/Delivery.js');
-    const timedOutDeliveries = await Delivery.find({
-      status: DELIVERY_STATUSES.RIDER_ASSIGNED,
-      assignmentExpiresAt: { $ne: null, $lte: now },
-    })
-      .select('_id')
-      .limit(20);
-    for (const deliv of timedOutDeliveries) {
-      await processExpireRiderAssignmentJob({ entityId: deliv._id });
-      processed += 1;
+    try {
+      const expiredReservations = await Reservation.find({
+        status: RESERVATION_STATUSES.ACTIVE,
+        expiresAt: { $ne: null, $lte: now },
+      })
+        .select('_id')
+        .limit(30);
+      for (const resv of expiredReservations) {
+        await processExpireReservationJob({ entityId: resv._id });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep EXPIRE_RESERVATION failed', { error: err.message });
+    }
+
+    try {
+      const expiredPromos = await Promotion.find({
+        status: PROMOTION_STATUSES.ACTIVE,
+        expiresAt: { $ne: null, $lte: now },
+      })
+        .select('_id')
+        .limit(25);
+      for (const promo of expiredPromos) {
+        await processPromotionExpiryJob({ entityId: promo._id });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep PROMOTION_EXPIRY failed', { error: err.message });
+    }
+
+    try {
+      await Deal.updateMany(
+        {
+          status: DEAL_STATUSES.PENDING_CONFIRMATION,
+          expiresAt: { $ne: null, $lte: now },
+        },
+        {
+          $set: {
+            status: DEAL_STATUSES.CANCELLED,
+            completionStatus: DEAL_COMPLETION_STATUSES.CANCELLED,
+            cancellationReason: 'Deal confirmation request expired',
+            cancelledAt: now,
+          },
+          $unset: { activeDealKey: 1 },
+        }
+      );
+    } catch (err) {
+      logger.warn('Fallback sweep EXPIRE_DEALS failed', { error: err.message });
+    }
+
+    try {
+      const expiredUnpaidOrders = await Order.find({
+        status: ORDER_STATUSES.PENDING_PAYMENT,
+        paymentStatus: PAYMENT_STATUSES.PENDING,
+        paymentExpiresAt: { $ne: null, $lte: now },
+      })
+        .select('_id')
+        .limit(30);
+      for (const ord of expiredUnpaidOrders) {
+        await processExpireUnpaidOrderJob({ entityId: ord._id });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep EXPIRE_UNPAID_ORDER failed', { error: err.message });
+    }
+
+    try {
+      const { Delivery, DELIVERY_STATUSES } = await import('../models/Delivery.js');
+      const timedOutDeliveries = await Delivery.find({
+        status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+        assignmentExpiresAt: { $ne: null, $lte: now },
+      })
+        .select('_id riderId')
+        .limit(20);
+      for (const deliv of timedOutDeliveries) {
+        await processExpireRiderAssignmentJob({
+          entityId: deliv._id,
+          payload: { riderId: deliv.riderId?.toString() },
+          _fromSweep: true,
+        });
+        processed += 1;
+      }
+    } catch (err) {
+      logger.warn('Fallback sweep EXPIRE_RIDER_ASSIGNMENT failed', { error: err.message });
+    }
+
+    try {
+      const thirtyDaysAgo = new Date(now.getTime() - 30 * 86400000);
+      await ScheduledJob.deleteMany({
+        status: { $in: ['COMPLETED', 'CANCELLED'] },
+        updatedAt: { $lt: thirtyDaysAgo },
+      });
+      await SellerSession.deleteMany({ expiresAt: { $ne: null, $lt: now } }).catch(() => {});
+    } catch (err) {
+      logger.warn('Temporary job/session cleanup failed', { error: err.message });
     }
 
     const digestSent = await runScheduledSavedSearchDigests(now).catch(() => 0);
@@ -525,7 +630,19 @@ async function processExpireRiderAssignmentJob(job) {
   });
   if (!current) return { skipped: true };
 
+  if (
+    job.payload?.riderId &&
+    current.riderId &&
+    current.riderId.toString() !== String(job.payload.riderId)
+  ) {
+    return { skipped: true, reason: 'Assignment already moved to a different rider' };
+  }
+  if (!job._fromSweep && current.assignmentExpiresAt && current.assignmentExpiresAt > new Date()) {
+    return { skipped: true, reason: 'Assignment timeout not yet reached' };
+  }
+
   const timedOutRiderId = current.riderId;
+  const timedOutRiderUserId = current.riderUserId;
   const reset = await Delivery.findOneAndUpdate(
     {
       _id: current._id,
@@ -553,6 +670,14 @@ async function processExpireRiderAssignmentJob(job) {
   );
 
   if (!reset) return { skipped: true };
+
+  if (timedOutRiderUserId) {
+    emitToUser(timedOutRiderUserId, 'delivery:updated', {
+      deliveryId: reset._id.toString(),
+      status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+      timedOut: true,
+    });
+  }
 
   await dispatchDeliveryToNextRider(reset._id, {
     note: 'Auto-reassigned after previous rider timeout',

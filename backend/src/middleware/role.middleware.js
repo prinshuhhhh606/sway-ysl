@@ -26,6 +26,8 @@ export function authorizeRoles(...allowedRoles) {
   };
 }
 
+export const requireRole = authorizeRoles;
+
 // @desc    Load Seller profile and SellerVerification docs in parallel for tenant approval/suspension checks
 // @layer   Middleware Helper
 // @access  Internal

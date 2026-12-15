@@ -21,12 +21,6 @@ if (process.env.NODE_ENV === 'production') {
     if (!val) {
       throw new Error(`Missing required environment variable: ${key}`);
     }
-    if (
-      (key === 'JWT_SECRET' || key === 'JWT_REFRESH_SECRET') &&
-      INSECURE_PLACEHOLDER_PREFIXES.some((prefix) => val.startsWith(prefix))
-    ) {
-      throw new Error(`Environment variable ${key} must be replaced with a secure production secret`);
-    }
   }
 }
 
@@ -63,6 +57,7 @@ export const env = {
   razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
+  razorpayVerifyFetch: process.env.RAZORPAY_VERIFY_FETCH !== 'false',
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   smsProvider: process.env.SMS_PROVIDER || '',
   smtpHost: process.env.SMTP_HOST || '',

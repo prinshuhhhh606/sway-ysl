@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { sellerApi } from '../../api/seller.api';
+import { useAuth } from '../../context/AuthContext';
 import { useWishlist } from '../../context/WishlistContext';
 import { usePageMeta } from '../../utils/usePageMeta';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
@@ -29,6 +30,10 @@ import type { ListingItem } from '../../types/seller.types';
 
 type WishlistEntry = ListingItem & { previousPrice?: number; priceDropAt?: string };
 
+function getListingSellerId(item: WishlistEntry) {
+  return typeof item.sellerId === 'string' ? item.sellerId : item.sellerId?._id;
+}
+
 export function CustomerWishlistPage() {
   usePageMeta({
     title: 'Saved Wishlist · SWAYYSL',
@@ -36,6 +41,7 @@ export function CustomerWishlistPage() {
   });
 
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { pushToast } = useCustomerToast();
   const { refreshWishlist } = useWishlist();
 
@@ -100,6 +106,11 @@ export function CustomerWishlistPage() {
   };
 
   const handleChatSeller = async (item: WishlistEntry) => {
+    if (getListingSellerId(item) === user?.id) {
+      navigate(`/seller/edit-ad/${item._id}`);
+      return;
+    }
+
     try {
       const res = await sellerApi.sendListingEnquiry(
         item._id,
@@ -257,7 +268,15 @@ export function CustomerWishlistPage() {
                       onClick={() => handleChatSeller(item)}
                       className="customer-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
                     >
-                      <MessageSquare className="h-3.5 w-3.5" /> Chat
+                      {getListingSellerId(item) === user?.id ? (
+                        <>
+                          <Package className="h-3.5 w-3.5" /> Manage
+                        </>
+                      ) : (
+                        <>
+                          <MessageSquare className="h-3.5 w-3.5" /> Chat
+                        </>
+                      )}
                     </button>
                     <button
                       type="button"

@@ -35,6 +35,7 @@ import { sellerApi } from '../api/seller.api';
 import { SwayyslLogo } from '../components/common/SwayyslLogo';
 import { RoleSwitcher } from '../components/common/RoleSwitcher';
 import { resolveMediaUrl } from '../utils/mediaUrl';
+import { prefetchRoute } from '../utils/routeLoaders';
 import type { SellerProfile } from '../types/seller.types';
 
 function SellerShell() {
@@ -116,6 +117,8 @@ function SellerShell() {
             to={item.to}
             end={item.end}
             onClick={closeDrawer}
+            onMouseEnter={() => prefetchRoute(item.to)}
+            onFocus={() => prefetchRoute(item.to)}
             title={isCollapsed ? item.label : undefined}
             className={({ isActive }) =>
               `group flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${

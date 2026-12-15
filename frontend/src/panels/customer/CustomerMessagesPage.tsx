@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Archive,
   Ban,
@@ -16,6 +16,7 @@ import {
   Pin,
   Search,
   Send,
+  ShoppingBag,
   Square,
   Store,
   Volume2,
@@ -38,7 +39,7 @@ import {
   extractApiError,
   useCustomerToast,
 } from '../../components/customer/CustomerUi';
-import type { ConversationItem, MessageItem, OfferItem } from '../../types/seller.types';
+import type { ConversationItem, DealItem, MessageItem, OfferItem } from '../../types/seller.types';
 
 function formatMessageTime(iso?: string | null): string {
   if (!iso) return '';
@@ -63,6 +64,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   });
 
   const { user } = useAuth();
+  const navigate = useNavigate();
   const { pushToast } = useCustomerToast();
   const {
     socket,
@@ -75,6 +77,8 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     onIncomingMessage,
     onDeliveryUpdated,
     onPinUpdated,
+    onOfferUpdated,
+    onDealUpdated,
   } = useSellerSocket();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -83,6 +87,9 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   const [activeConv, setActiveConv] = useState<ConversationItem | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [offers, setOffers] = useState<OfferItem[]>([]);
+  const [deals, setDeals] = useState<DealItem[]>([]);
+  const [proceedingBuy, setProceedingBuy] = useState(false);
+  const proceedingBuyLock = useRef(false);
   const [loadingList, setLoadingList] = useState(true);
   const [loadingThread, setLoadingThread] = useState(false);
   const [error, setError] = useState('');
@@ -98,6 +105,12 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const activeConvIdRef = useRef(activeConvId);
+  activeConvIdRef.current = activeConvId;
+  const msgSearchRef = useRef(msgSearch);
+  msgSearchRef.current = msgSearch;
+  const socketRef = useRef(socket);
+  socketRef.current = socket;
 
   // Quick Offer Modal inside conversation
   const [offerModalOpen, setOfferModalOpen] = useState(false);
@@ -123,7 +136,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       });
       const list = res.data.data.conversations || [];
       setConversations(list);
-      if (!activeConvId && list.length > 0) {
+      if (!activeConvIdRef.current && list.length > 0) {
         setActiveConvId(list[0]._id);
       }
     } catch (err) {
@@ -131,7 +144,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     } finally {
       setLoadingList(false);
     }
-  }, [showArchived, unreadOnly, searchQuery, activeConvId]);
+  }, [showArchived, unreadOnly, searchQuery]);
 
   const loadMessages = useCallback(
     async (convId: string) => {
@@ -139,12 +152,12 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       setLoadingThread(true);
       try {
         const res = await sellerApi.getConversationMessages(convId, {
-          search: msgSearch.trim() || undefined,
+          search: msgSearchRef.current.trim() || undefined,
         });
         setActiveConv(res.data.data.conversation);
         setMessages(mergeUniqueMessages([], res.data.data.messages || []));
         setOffers(res.data.data.offers || []);
-        socket?.emit('conversation:join', convId);
+        socketRef.current?.emit('conversation:join', convId);
         refreshBadges();
       } catch (err) {
         pushToast(extractApiError(err, 'Could not load conversation messages.'), 'error');
@@ -152,7 +165,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         setLoadingThread(false);
       }
     },
-    [msgSearch, socket, refreshBadges, pushToast]
+    [refreshBadges, pushToast]
   );
 
   useEffect(() => {
@@ -173,8 +186,15 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       setActiveConv(null);
       setMessages([]);
       setOffers([]);
+      setDeals([]);
     }
-  }, [activeConvId, loadMessages]);
+  }, [activeConvId, msgSearch, loadMessages]);
+
+  useEffect(() => {
+    if (socket && activeConvId) {
+      socket.emit('conversation:join', activeConvId);
+    }
+  }, [socket, activeConvId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -182,7 +202,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
 
   useEffect(() => {
     const unsubMsg = onIncomingMessage((msg) => {
-      if (msg.conversationId === activeConvId) {
+      if (msg.conversationId === activeConvIdRef.current) {
         setMessages((prev) => mergeUniqueMessages(prev, [msg]));
         if (msg.receiverId === user?.id) {
           sellerApi.markMessageRead(msg._id).catch(() => {});
@@ -192,7 +212,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     });
 
     const unsubDel = onDeliveryUpdated((u) => {
-      if (u.conversationId === activeConvId) {
+      if (u.conversationId === activeConvIdRef.current) {
         setMessages((prev) =>
           prev.map((m) => (m._id === u.messageId ? { ...m, deliveryStatus: u.deliveryStatus } : m))
         );
@@ -200,10 +220,41 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     });
 
     const unsubPin = onPinUpdated((u) => {
-      if (u.conversationId === activeConvId) {
+      if (u.conversationId === activeConvIdRef.current) {
         setMessages((prev) =>
           prev.map((m) => (m._id === u.messageId ? { ...m, pinned: u.pinned } : m))
         );
+      }
+    });
+
+    const unsubOffer = onOfferUpdated(() => {
+      const currentConv = activeConvIdRef.current;
+      if (currentConv) {
+        sellerApi
+          .getConversationMessages(currentConv, {
+            search: msgSearchRef.current.trim() || undefined,
+          })
+          .then((res) => {
+            setActiveConv(res.data.data.conversation);
+            setOffers(res.data.data.offers || []);
+            setMessages(mergeUniqueMessages([], res.data.data.messages || []));
+          })
+          .catch(() => {});
+      }
+    });
+
+    const unsubDeal = onDealUpdated((u) => {
+      const currentConv = activeConvIdRef.current;
+      if (currentConv && (!u.conversationId || u.conversationId === currentConv)) {
+        sellerApi
+          .getConversationMessages(currentConv, {
+            search: msgSearchRef.current.trim() || undefined,
+          })
+          .then((res) => {
+            setActiveConv(res.data.data.conversation);
+            setOffers(res.data.data.offers || []);
+          })
+          .catch(() => {});
       }
     });
 
@@ -211,8 +262,18 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       unsubMsg();
       unsubDel();
       unsubPin();
+      unsubOffer();
+      unsubDeal();
     };
-  }, [onIncomingMessage, onDeliveryUpdated, onPinUpdated, activeConvId, user?.id, loadConversations]);
+  }, [
+    onIncomingMessage,
+    onDeliveryUpdated,
+    onPinUpdated,
+    onOfferUpdated,
+    onDealUpdated,
+    user?.id,
+    loadConversations,
+  ]);
 
   const sellerDirectory = useMemo(() => {
     const map = new Map<
@@ -247,7 +308,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   const handleTextChange = (val: string) => {
     setText(val);
     if (activeConvId && socket) {
-      socket.emit('conversation:typing', {
+      socket.emit('typing', {
         conversationId: activeConvId,
         isTyping: Boolean(val.trim()),
       });
@@ -265,7 +326,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       });
       setMessages((prev) => mergeUniqueMessages(prev, [res.data.data.message]));
       setText('');
-      socket?.emit('conversation:typing', { conversationId: activeConvId, isTyping: false });
+      socket?.emit('typing', { conversationId: activeConvId, isTyping: false });
       loadConversations();
     } catch (err) {
       pushToast(extractApiError(err, 'Could not send message.'), 'error');
@@ -704,6 +765,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
                     conversation={activeConv}
                     currentUser={user}
                     offers={offers}
+                    onDealsChange={setDeals}
                   />
                 )}
 
@@ -791,6 +853,83 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
                             )}
 
                             {msg.text && <p className="whitespace-pre-wrap leading-relaxed">{msg.text}</p>}
+
+                            {(() => {
+                              const confirmedDeal = deals.find((d) =>
+                                [
+                                  'SELLER_CONFIRMED',
+                                  'CUSTOMER_PROCEEDING',
+                                  'ORDER_CREATED',
+                                  'PAYMENT_PENDING',
+                                  'PAYMENT_CONFIRMED',
+                                  'CONFIRMED',
+                                ].includes(
+                                  d.status ||
+                                    (d.completionStatus === 'COMPLETED'
+                                      ? 'COMPLETED'
+                                      : d.completionStatus === 'CANCELLED'
+                                        ? 'CANCELLED'
+                                        : d.completionStatus === 'SELLER_CONFIRMED'
+                                          ? 'SELLER_CONFIRMED'
+                                          : 'CONFIRMED')
+                                )
+                              );
+                              const acceptedOffer = offers.find((o) => o.status === 'ACCEPTED');
+                              const lowerText = msg.text.toLowerCase();
+                              const isConfirmedDealBubble =
+                                msg.type === 'system' &&
+                                (msg.text.includes('Deal Confirmed!') ||
+                                  lowerText.includes('seller confirmed the deal')) &&
+                                Boolean(confirmedDeal);
+                              const msgOfferId =
+                                typeof msg.offerId === 'string' ? msg.offerId : msg.offerId?._id;
+                              const isAcceptedOfferBubble =
+                                msg.type === 'offer' &&
+                                Boolean(acceptedOffer) &&
+                                (msgOfferId === acceptedOffer?._id ||
+                                  msg.text.toLowerCase().includes('offer accepted'));
+
+                              if (!isConfirmedDealBubble && !isAcceptedOfferBubble) return null;
+
+                              const handleBubbleProceedToBuy = async () => {
+                                if (proceedingBuyLock.current) return;
+                                proceedingBuyLock.current = true;
+                                setProceedingBuy(true);
+                                try {
+                                  const res = confirmedDeal
+                                    ? await sellerApi.createOrderFromDeal(confirmedDeal._id)
+                                    : await sellerApi.createOrderFromOffer(acceptedOffer!._id);
+                                  const orderId = res.data.data.order?._id;
+                                  navigate(
+                                    orderId ? `/buyer/delivery?orderId=${orderId}` : '/buyer/delivery'
+                                  );
+                                } catch (err) {
+                                  pushToast(
+                                    extractApiError(err, 'Could not proceed to buy.'),
+                                    'error'
+                                  );
+                                } finally {
+                                  proceedingBuyLock.current = false;
+                                  setProceedingBuy(false);
+                                }
+                              };
+
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={proceedingBuy}
+                                  onClick={() => void handleBubbleProceedToBuy()}
+                                  className={`mt-2 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-bold shadow-xs transition disabled:opacity-60 ${
+                                    mine
+                                      ? 'bg-slate-900 text-white hover:bg-slate-800'
+                                      : 'bg-orange-600 text-white hover:bg-orange-700'
+                                  }`}
+                                >
+                                  <ShoppingBag className="h-3.5 w-3.5" />
+                                  {proceedingBuy ? 'Creating Order...' : 'Proceed to Buy'}
+                                </button>
+                              );
+                            })()}
 
                             {msg.translatedText && (
                               <p

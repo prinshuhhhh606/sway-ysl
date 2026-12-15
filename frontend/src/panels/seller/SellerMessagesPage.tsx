@@ -73,6 +73,8 @@ export function SellerMessagesPage() {
   const [reportReason, setReportReason] = useState('');
   const [feedback, setFeedback] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const activeConvIdRef = useRef(activeConvId);
+  activeConvIdRef.current = activeConvId;
 
   const loadConversations = useCallback(async () => {
     try {
@@ -84,13 +86,13 @@ export function SellerMessagesPage() {
       });
       const list = res.data.data.conversations || [];
       setConversations(list);
-      if (!activeConvId && list.length > 0) {
+      if (!activeConvIdRef.current && list.length > 0) {
         setActiveConvId(list[0]._id);
       }
     } catch {
       // Ignore transient error
     }
-  }, [showArchived, unreadOnly, searchQuery, activeConvId]);
+  }, [showArchived, unreadOnly, searchQuery]);
 
   const loadMessages = useCallback(
     async (convId: string) => {
@@ -322,10 +324,14 @@ export function SellerMessagesPage() {
   };
 
   const handlePinToggle = async (msgId: string) => {
-    const res = await sellerApi.togglePinMessage(msgId);
-    setMessages((prev) =>
-      prev.map((m) => (m._id === msgId ? { ...m, pinned: res.data.data.pinned } : m))
-    );
+    try {
+      const res = await sellerApi.togglePinMessage(msgId);
+      setMessages((prev) =>
+        prev.map((m) => (m._id === msgId ? { ...m, pinned: res.data.data.pinned } : m))
+      );
+    } catch {
+      setFeedback('Could not update pinned state.');
+    }
   };
 
   const handleTranslate = async (msgId: string) => {
@@ -344,17 +350,25 @@ export function SellerMessagesPage() {
 
   const handleSaveFaqSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await sellerApi.updateQuickReplies({ quickReplies, autoFaqEnabled, autoFaqMessage });
-    setFaqModalOpen(false);
-    setFeedback('Quick replies & Auto-FAQ preferences saved!');
+    try {
+      await sellerApi.updateQuickReplies({ quickReplies, autoFaqEnabled, autoFaqMessage });
+      setFaqModalOpen(false);
+      setFeedback('Quick replies & Auto-FAQ preferences saved!');
+    } catch {
+      setFeedback('Could not save quick reply preferences.');
+    }
   };
 
   const handleArchiveToggle = async () => {
     if (!activeConvId) return;
-    await sellerApi.archiveConversation(activeConvId, !showArchived);
-    setActiveConvId('');
-    setActiveConv(null);
-    loadConversations();
+    try {
+      await sellerApi.archiveConversation(activeConvId, !showArchived);
+      setActiveConvId('');
+      setActiveConv(null);
+      loadConversations();
+    } catch {
+      setFeedback('Could not update archive status.');
+    }
   };
 
   const handleBlockToggle = async () => {
@@ -601,9 +615,10 @@ export function SellerMessagesPage() {
                             <button
                               type="button"
                               onClick={() =>
-                                sellerApi.acceptOffer(o._id, { reserveListing: true }).then(() =>
-                                  loadMessages(activeConv._id)
-                                )
+                                sellerApi
+                                  .acceptOffer(o._id, { reserveListing: true })
+                                  .then(() => loadMessages(activeConv._id))
+                                  .catch(() => setFeedback('Could not accept offer right now.'))
                               }
                               className="rounded-lg bg-emerald-600 px-2.5 py-1 font-bold text-white"
                             >
@@ -612,7 +627,10 @@ export function SellerMessagesPage() {
                             <button
                               type="button"
                               onClick={() =>
-                                sellerApi.rejectOffer(o._id).then(() => loadMessages(activeConv._id))
+                                sellerApi
+                                  .rejectOffer(o._id)
+                                  .then(() => loadMessages(activeConv._id))
+                                  .catch(() => setFeedback('Could not decline offer.'))
                               }
                               className="rounded-lg bg-red-600 px-2.5 py-1 font-bold text-white"
                             >

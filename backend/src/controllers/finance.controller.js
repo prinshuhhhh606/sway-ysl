@@ -124,3 +124,62 @@ export const exportAnalytics = asyncHandler(async (req, res) => {
   );
   res.send(buffer);
 });
+
+
+// @desc    Create a Razorpay payment order on backend with server-verified amount
+// @route   POST /api/payments/create-order
+// @access  Private (Buyer)
+// Ye controller final checkout confirm karke backend se Razorpay Test Mode order create karta hai.
+export const createPaymentOrder = asyncHandler(async (req, res) => {
+  const data = await paymentService.createRazorpayPaymentOrder(req.user, req.body || {});
+  const statusCode = data.idempotent || data.alreadyPaid ? 200 : 201;
+  res
+    .status(statusCode)
+    .json(new ApiResponse(statusCode, data, 'Razorpay payment order initialized'));
+});
+
+// @desc    Verify Razorpay HMAC-SHA256 payment signature, confirm Order & dispatch SWAYYSL delivery
+// @route   POST /api/payments/verify
+// @access  Private (Buyer)
+// Ye controller HMAC SHA-256 signature verify karke payment SUCCESS, order CONFIRMED aur rider dispatch trigger karta hai.
+export const verifyOrderPayment = asyncHandler(async (req, res) => {
+  const data = await paymentService.verifyRazorpayOrderPayment(req.user, req.body || {});
+  res
+    .status(200)
+    .json(new ApiResponse(200, data, 'Payment verified and order confirmed'));
+});
+
+// @desc    Record failed Razorpay payment attempt while keeping checkout retry-safe
+// @route   POST /api/payments/fail
+// @access  Private (Buyer)
+// Ye controller failed payment attempt ko log karta hai taaki customer same order par safe retry kar sake.
+export const failOrderPayment = asyncHandler(async (req, res) => {
+  const data = await paymentService.recordRazorpayPaymentFailure(req.user, req.body || {});
+  res
+    .status(200)
+    .json(new ApiResponse(200, data, 'Payment failure recorded cleanly'));
+});
+
+// @desc    List payment attempts belonging to logged-in customer
+// @route   GET /api/payments/my
+// @access  Private (Buyer)
+// Ye controller customer ki saari payment attempts aur retry history return karta hai.
+export const getBuyerPayments = asyncHandler(async (req, res) => {
+  const payments = await paymentService.listBuyerPayments(req.user._id);
+  res
+    .status(200)
+    .json(new ApiResponse(200, { payments }, 'Customer payments fetched'));
+});
+
+// @desc    Fetch single Payment record for authorized Buyer, Seller, or Admin
+// @route   GET /api/payments/:paymentId
+// @access  Private (Participant / Admin)
+// Ye controller ownership verify karke ek single Payment attempt ka detail dikhata hai.
+export const getPaymentById = asyncHandler(async (req, res) => {
+  const payment = await paymentService.getAuthorizedPaymentById(
+    req.params.paymentId,
+    req.user,
+    req.sellerTenantId || null
+  );
+  res.status(200).json(new ApiResponse(200, { payment }, 'Payment details fetched'));
+});

@@ -16,6 +16,7 @@ export function SavedSearchesPage() {
   const [searches, setSearches] = useState<SavedSearchItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState('');
 
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
@@ -32,9 +33,12 @@ export function SavedSearchesPage() {
       setLoading(false);
       return;
     }
+    setError('');
     try {
       const res = await marketplaceApi.getSavedSearches();
       setSearches(res.data.data.savedSearches || []);
+    } catch {
+      setError('Could not load saved searches.');
     } finally {
       setLoading(false);
     }
@@ -47,22 +51,27 @@ export function SavedSearchesPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    const res = await marketplaceApi.createSavedSearch({
-      name: name.trim(),
-      query: query.trim(),
-      category,
-      city: city.trim(),
-      maxPrice: maxPrice ? Number(maxPrice) : null,
-      frequency,
-      alertsEnabled: true,
-    });
-    setName('');
-    setQuery('');
-    setMaxPrice('');
-    setFeedback(
-      `Saved "${res.data.data.savedSearch.name}" (${res.data.data.currentMatchCount} active match(es) right now).`
-    );
-    await load();
+    setError('');
+    try {
+      const res = await marketplaceApi.createSavedSearch({
+        name: name.trim(),
+        query: query.trim(),
+        category,
+        city: city.trim(),
+        maxPrice: maxPrice ? Number(maxPrice) : null,
+        frequency,
+        alertsEnabled: true,
+      });
+      setName('');
+      setQuery('');
+      setMaxPrice('');
+      setFeedback(
+        `Saved "${res.data.data.savedSearch.name}" (${res.data.data.currentMatchCount} active match(es) right now).`
+      );
+      await load();
+    } catch {
+      setError('Could not save search alert.');
+    }
   };
 
   if (!isAuthenticated) {
@@ -92,6 +101,12 @@ export function SavedSearchesPage() {
           Track categories, keywords, cities, and price caps with automatic deduplicated alerts.
         </p>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+          {error}
+        </div>
+      )}
 
       {feedback && (
         <div className="rounded-xl border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-4 py-2.5 text-sm text-[var(--color-success-text)]">
@@ -126,7 +141,14 @@ export function SavedSearchesPage() {
           <option value="Computers & Laptops">Computers &amp; Laptops</option>
           <option value="Vehicles">Vehicles</option>
           <option value="Furniture">Furniture</option>
+          <option value="Home Appliances">Home Appliances</option>
           <option value="Fashion">Fashion</option>
+          <option value="Books & Hobbies">Books &amp; Hobbies</option>
+          <option value="Sports Equipment">Sports Equipment</option>
+          <option value="Properties">Properties</option>
+          <option value="Jobs">Jobs</option>
+          <option value="Services">Services</option>
+          <option value="Pets">Pets</option>
         </select>
         <input
           type="text"
@@ -186,9 +208,13 @@ export function SavedSearchesPage() {
                         <button
                           type="button"
                           onClick={async () => {
-                            await marketplaceApi.updateSavedSearch(ss._id, { name: editName });
-                            setEditingId(null);
-                            await load();
+                            try {
+                              await marketplaceApi.updateSavedSearch(ss._id, { name: editName });
+                              setEditingId(null);
+                              await load();
+                            } catch {
+                              setError('Could not rename saved search.');
+                            }
                           }}
                           className="btn-primary rounded-lg px-2.5 py-1 text-xs font-bold"
                         >
@@ -222,10 +248,14 @@ export function SavedSearchesPage() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await marketplaceApi.updateSavedSearch(ss._id, {
-                          alertsEnabled: !ss.alertsEnabled,
-                        });
-                        await load();
+                        try {
+                          await marketplaceApi.updateSavedSearch(ss._id, {
+                            alertsEnabled: !ss.alertsEnabled,
+                          });
+                          await load();
+                        } catch {
+                          setError('Could not update alert status.');
+                        }
                       }}
                       className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-semibold ${
                         ss.alertsEnabled
@@ -239,10 +269,14 @@ export function SavedSearchesPage() {
                     <select
                       value={ss.frequency}
                       onChange={async (e) => {
-                        await marketplaceApi.updateSavedSearch(ss._id, {
-                          frequency: e.target.value as 'INSTANT' | 'DAILY' | 'WEEKLY',
-                        });
-                        await load();
+                        try {
+                          await marketplaceApi.updateSavedSearch(ss._id, {
+                            frequency: e.target.value as 'INSTANT' | 'DAILY' | 'WEEKLY',
+                          });
+                          await load();
+                        } catch {
+                          setError('Could not update alert frequency.');
+                        }
                       }}
                       className="market-input rounded-full px-2.5 py-1 text-[11px]"
                     >
@@ -259,8 +293,12 @@ export function SavedSearchesPage() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await marketplaceApi.deleteSavedSearch(ss._id);
-                        await load();
+                        try {
+                          await marketplaceApi.deleteSavedSearch(ss._id);
+                          await load();
+                        } catch {
+                          setError('Could not delete saved search.');
+                        }
                       }}
                       aria-label="Delete saved search"
                       className="rounded-full p-1.5 text-red-600 hover:bg-red-50"

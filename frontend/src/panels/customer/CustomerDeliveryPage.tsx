@@ -3,17 +3,21 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   BadgeCheck,
+  Calendar,
   CheckCircle2,
   Clock,
   Compass,
   CreditCard,
+  Handshake,
   KeyRound,
   Lock,
   MapPin,
   Navigation,
   Package,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
+  Store,
   Truck,
   UserCheck,
   XCircle,
@@ -34,14 +38,17 @@ import {
   useCustomerToast,
 } from '../../components/customer/CustomerUi';
 import type {
+  CheckoutSummaryData,
   DeliveryBookingItem,
   DeliveryMethodType,
   DeliveryPricingConfig,
   DeliveryQuotationResponse,
+  DeliveryRequestItem,
   DeliveryVehicleConfig,
   DeliveryVehicleType,
   ListingItem,
   OrderItem,
+  OrderTrackingResponse,
 } from '../../types/seller.types';
 
 const DELIVERY_METHODS_META: Array<{
@@ -126,6 +133,7 @@ export function CustomerDeliveryPage() {
 
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [bookings, setBookings] = useState<DeliveryBookingItem[]>([]);
+  const [deliveryRequests, setDeliveryRequests] = useState<DeliveryRequestItem[]>([]);
   const [vehicles, setVehicles] = useState<DeliveryVehicleConfig[]>([]);
   const [pricingConfig, setPricingConfig] = useState<DeliveryPricingConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -135,7 +143,38 @@ export function CustomerDeliveryPage() {
   const [selectedOrderId, setSelectedOrderId] = useState(paramOrderId);
   const [selectedListingDetail, setSelectedListingDetail] = useState<ListingItem | null>(null);
   const [selectedMethod, setSelectedMethod] = useState<DeliveryMethodType>('SWAYYSL_DELIVERY');
+  const [deliverySpeed, setDeliverySpeed] = useState<'STANDARD' | 'EXPRESS'>('STANDARD');
   const [savingMethod, setSavingMethod] = useState(false);
+
+  // Non-SWAYYSL method scheduling & arrangement forms
+  const [pickupScheduleForm, setPickupScheduleForm] = useState({
+    preferredDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+    timeSlot: '11:00 AM - 1:00 PM',
+    notes: '',
+  });
+  const [mutualForm, setMutualForm] = useState({
+    meetingLocation: '',
+    proposedDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+    proposedTime: '05:00 PM',
+    notes: '',
+  });
+
+  // Final Checkout & Razorpay Success / Retry State
+  const [checkoutSummary, setCheckoutSummary] = useState<CheckoutSummaryData | null>(null);
+  const [paymentFailureMsg, setPaymentFailureMsg] = useState('');
+  const [lastPaymentAttemptId, setLastPaymentAttemptId] = useState('');
+  const [payingOrder, setPayingOrder] = useState(false);
+  const [orderSuccessData, setOrderSuccessData] = useState<{
+    orderNumber: string;
+    orderId: string;
+    paymentId: string;
+    productTitle: string;
+    amountPaid: number;
+    deliveryMethod: string;
+    estimatedDeliveryAt?: string | null;
+  } | null>(null);
+  const [trackingOrderId, setTrackingOrderId] = useState(paramOrderId);
+  const [orderTracking, setOrderTracking] = useState<OrderTrackingResponse | null>(null);
 
   // Location & Quote Form
   const [pickupForm, setPickupForm] = useState({
@@ -178,10 +217,11 @@ export function CustomerDeliveryPage() {
   const loadAll = useCallback(async () => {
     setError('');
     try {
-      const [ordersRes, bookingsRes, cfgRes] = await Promise.all([
+      const [ordersRes, bookingsRes, cfgRes, reqRes] = await Promise.all([
         sellerApi.getBuyerOrders(),
         deliveryApi.getMyBookings(),
         deliveryApi.getVehiclesAndConfig(),
+        deliveryApi.getMyDeliveryRequests().catch(() => null),
       ]);
       const fetchedOrders = ordersRes.data.data.orders || [];
       const fetchedBookings = bookingsRes.data.data.deliveries || [];
@@ -189,6 +229,9 @@ export function CustomerDeliveryPage() {
       setBookings(fetchedBookings);
       setVehicles(cfgRes.data.data.vehicles || []);
       setPricingConfig(cfgRes.data.data.pricingConfig || null);
+      if (reqRes?.data?.data?.deliveryRequests) {
+        setDeliveryRequests(reqRes.data.data.deliveryRequests);
+      }
 
       if (paramBookingId && fetchedBookings.some((b) => b._id === paramBookingId)) {
         setSelectedBookingId(paramBookingId);
@@ -229,6 +272,32 @@ export function CustomerDeliveryPage() {
     () => orders.find((o) => o._id === selectedOrderId) || null,
     [orders, selectedOrderId]
   );
+
+  const activeOrderDeliveryRequest = useMemo(() => {
+    if (!activeOrder) return null;
+    return (
+      deliveryRequests.find((r) => {
+        const oid = typeof r.orderId === 'object' && r.orderId ? r.orderId._id : String(r.orderId || '');
+        return oid === activeOrder._id && !['CANCELLED'].includes(r.deliveryStatus);
+      }) || null
+    );
+  }, [activeOrder, deliveryRequests]);
+
+  const loadOrderTrackingDetail = useCallback(async (oid: string) => {
+    if (!oid) return;
+    try {
+      const res = await deliveryApi.getOrderTracking(oid);
+      setOrderTracking(res.data.data);
+    } catch {
+      setOrderTracking(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'ACTIVE' && trackingOrderId) {
+      loadOrderTrackingDetail(trackingOrderId);
+    }
+  }, [activeTab, trackingOrderId, loadOrderTrackingDetail]);
 
   // Orders eligible for selecting delivery method or booking SWAYYSL delivery
   const bookableOrders = useMemo(() => {
@@ -366,6 +435,9 @@ export function CustomerDeliveryPage() {
   const handleSaveDeliveryMethod = async (method: DeliveryMethodType) => {
     if (!activeOrder) return;
     setSelectedMethod(method);
+    setOrderSuccessData(null);
+    setPaymentFailureMsg('');
+    setCheckoutSummary(null);
     setSavingMethod(true);
     try {
       await sellerApi.selectDeliveryMethod(activeOrder._id, {
@@ -379,16 +451,203 @@ export function CustomerDeliveryPage() {
           phone: dropoffForm.phone,
         },
       });
-      if (method !== 'SWAYYSL_DELIVERY') {
-        pushToast(`Order confirmed with ${method.replace(/_/g, ' ')}. Check My Orders or Chat with Seller.`);
-        await loadAll();
+      if (method === 'SWAYYSL_DELIVERY') {
+        pushToast('SWAYYSL Delivery selected! Enter delivery address, choose speed & compare vehicles below.');
       } else {
-        pushToast('SWAYYSL Delivery selected! Confirm pickup/drop-off addresses and choose a vehicle below.');
+        pushToast(`${method.replace(/_/g, ' ')} selected — complete details below & submit for Seller confirmation.`);
       }
     } catch (err) {
       pushToast(extractApiError(err, 'Could not update delivery method.'), 'error');
     } finally {
       setSavingMethod(false);
+    }
+  };
+
+  const handleSubmitNonSwayyslRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeOrder) return;
+    setSavingMethod(true);
+    setPaymentFailureMsg('');
+    try {
+      await deliveryApi.createDeliveryRequest({
+        orderId: activeOrder._id,
+        deliveryMethod: selectedMethod,
+        ...(selectedMethod === 'SELLER_DELIVERY'
+          ? {
+              deliveryAddress: {
+                fullName: dropoffForm.fullName || user?.name || 'Customer',
+                phone: dropoffForm.phone || user?.phone || '',
+                addressLine: dropoffForm.addressLine,
+                city: dropoffForm.city,
+                state: dropoffForm.state,
+                pincode: dropoffForm.pincode,
+              },
+            }
+          : {}),
+        ...(selectedMethod === 'SELF_PICKUP' ? { pickupSchedule: pickupScheduleForm } : {}),
+        ...(selectedMethod === 'MUTUAL_ARRANGEMENT' ? { mutualArrangement: mutualForm } : {}),
+      });
+      pushToast(
+        `${selectedMethod.replace(/_/g, ' ')} request sent to Seller for confirmation.`
+      );
+      await loadAll();
+    } catch (err) {
+      pushToast(extractApiError(err, 'Could not submit delivery request.'), 'error');
+    } finally {
+      setSavingMethod(false);
+    }
+  };
+
+  const handleConfirmDeliveryRequestByBuyer = async (approveCharges = true) => {
+    if (!activeOrderDeliveryRequest) return;
+    setSavingMethod(true);
+    try {
+      await deliveryApi.confirmDeliveryRequest(activeOrderDeliveryRequest._id, {
+        approveCharges,
+      });
+      pushToast(
+        approveCharges
+          ? 'Confirmed! Proceed to Final Checkout Summary & Payment.'
+          : 'Proposed seller delivery fee declined.'
+      );
+      await loadAll();
+    } catch (err) {
+      pushToast(extractApiError(err, 'Could not update delivery confirmation.'), 'error');
+    } finally {
+      setSavingMethod(false);
+    }
+  };
+
+  const handlePrepareCheckoutAndPay = async (confirmUpdatedCharges = false) => {
+    if (!activeOrder) return;
+    setPayingOrder(true);
+    setPaymentFailureMsg('');
+    try {
+      // Save SWAYYSL DeliveryRequest first if user chose SWAYYSL_DELIVERY and hasn't saved request for this vehicle yet
+      if (selectedMethod === 'SWAYYSL_DELIVERY' && selectedQuote && selectedQuote.eligible) {
+        await deliveryApi.createDeliveryRequest({
+          orderId: activeOrder._id,
+          deliveryMethod: 'SWAYYSL_DELIVERY',
+          deliverySpeed,
+          vehicleCategory: selectedQuote.vehicleType,
+          pickupAddress: {
+            contactName: pickupForm.contactName,
+            addressLine: pickupForm.addressLine || pickupForm.city,
+            city: pickupForm.city,
+            state: pickupForm.state,
+            pincode: pickupForm.pincode,
+          },
+          deliveryAddress: {
+            fullName: dropoffForm.fullName || user?.name || 'Customer',
+            phone: dropoffForm.phone || user?.phone || '',
+            addressLine: dropoffForm.addressLine,
+            city: dropoffForm.city,
+            state: dropoffForm.state,
+            pincode: dropoffForm.pincode,
+          },
+          pickupCoordinates: {
+            lat: pickupForm.lat ? Number(pickupForm.lat) : undefined,
+            lng: pickupForm.lng ? Number(pickupForm.lng) : undefined,
+          },
+          deliveryCoordinates: {
+            lat: dropoffForm.lat ? Number(dropoffForm.lat) : undefined,
+            lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
+          },
+        });
+      }
+
+      const coRes = await sellerApi.checkoutOrder({
+        orderId: activeOrder._id,
+        confirmUpdatedCharges,
+      });
+      setCheckoutSummary(coRes.data.data.summary);
+
+      const payOrderRes = await sellerApi.createPaymentOrder({
+        orderId: activeOrder._id,
+        confirmUpdatedCharges,
+        forceNewAttempt: Boolean(paymentFailureMsg || lastPaymentAttemptId),
+      });
+      const payData = payOrderRes.data.data;
+      setLastPaymentAttemptId(payData.paymentId);
+
+      if (payData.alreadyPaid && payData.order) {
+        setOrderSuccessData({
+          orderNumber: payData.order.orderNumber,
+          orderId: payData.order._id,
+          paymentId: payData.payment?.razorpayPaymentId || payData.paymentNumber || payData.paymentId,
+          productTitle: activeOrder.listingId?.title || activeOrder.productSnapshot?.title || 'Product',
+          amountPaid: payData.order.totalAmount,
+          deliveryMethod: activeOrder.deliveryMethod || selectedMethod,
+          estimatedDeliveryAt: activeOrderDeliveryRequest?.estimatedDeliveryAt || null,
+        });
+        await loadAll();
+        return;
+      }
+
+      if (!payData.razorpayConfigured || !(payData.keyId || payData.razorpayKeyId) || !payData.razorpayOrderId) {
+        pushToast('Razorpay Test Mode credentials missing on backend.', 'error');
+        return;
+      }
+
+      await openRazorpayCheckout({
+        keyId: payData.keyId || payData.razorpayKeyId!,
+        orderId: payData.razorpayOrderId,
+        amountInRupees: payData.amount,
+        currency: payData.currency || 'INR',
+        name: 'SWAYYSL Marketplace Checkout',
+        description: `Order #${payData.orderNumber} (${(activeOrder.deliveryMethod || selectedMethod).replace(/_/g, ' ')})`,
+        prefill: {
+          name: dropoffForm.fullName || user?.name,
+          email: user?.email,
+          contact: dropoffForm.phone || user?.phone,
+        },
+        onSuccess: async (resp) => {
+          try {
+            const vRes = await sellerApi.verifyRazorpayPayment({
+              orderId: activeOrder._id,
+              paymentId: payData.paymentId,
+              razorpayOrderId: resp.razorpay_order_id,
+              razorpayPaymentId: resp.razorpay_payment_id,
+              razorpaySignature: resp.razorpay_signature,
+            });
+            const confirmedOrd = vRes.data.data.order;
+            setOrderSuccessData({
+              orderNumber: confirmedOrd.orderNumber,
+              orderId: confirmedOrd._id,
+              paymentId: resp.razorpay_payment_id,
+              productTitle: activeOrder.listingId?.title || activeOrder.productSnapshot?.title || 'Product',
+              amountPaid: confirmedOrd.totalAmount,
+              deliveryMethod: confirmedOrd.deliveryMethod || selectedMethod,
+              estimatedDeliveryAt: activeOrderDeliveryRequest?.estimatedDeliveryAt || null,
+            });
+            setTrackingOrderId(confirmedOrd._id);
+            pushToast(`Order #${confirmedOrd.orderNumber} confirmed! Payment verified.`);
+            await loadAll();
+          } catch (vErr) {
+            const msg = extractApiError(vErr, 'Payment signature verification failed.');
+            setPaymentFailureMsg(msg);
+            pushToast(msg, 'error');
+          }
+        },
+        onFailure: async (reason) => {
+          await sellerApi
+            .failRazorpayPayment({
+              orderId: activeOrder._id,
+              paymentId: payData.paymentId,
+              razorpayOrderId: payData.razorpayOrderId,
+              reason,
+            })
+            .catch(() => {});
+          setPaymentFailureMsg(reason || 'Payment failed or cancelled. Click Retry Payment to try again safely.');
+          pushToast(`Payment not completed: ${reason}`, 'error');
+        },
+      });
+    } catch (err) {
+      const msg = extractApiError(err, 'Could not complete checkout.');
+      setPaymentFailureMsg(msg);
+      pushToast(msg, 'error');
+    } finally {
+      setPayingOrder(false);
     }
   };
 
@@ -427,6 +686,7 @@ export function CustomerDeliveryPage() {
           lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
         },
         waitingMinutes: Number(waitingMinutes) || 0,
+        deliverySpeed,
       });
       const q = res.data.data;
       setQuoteData(q);
@@ -968,6 +1228,24 @@ export function CustomerDeliveryPage() {
                         </div>
                       </div>
 
+                      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/50 px-4 py-3 text-xs">
+                        <span className="font-bold text-[var(--color-text)]">Delivery Tier:</span>
+                        {(['STANDARD', 'EXPRESS'] as const).map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => setDeliverySpeed(tier)}
+                            className={`rounded-full px-3.5 py-1.5 font-bold transition ${
+                              deliverySpeed === tier
+                                ? 'bg-orange-600 text-white shadow-xs'
+                                : 'bg-white text-slate-700 border border-[var(--color-border)] hover:border-orange-300'
+                            }`}
+                          >
+                            {tier === 'STANDARD' ? 'Standard Speed' : 'Express Priority (+35%)'}
+                          </button>
+                        ))}
+                      </div>
+
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <input
                           value={instructions}
@@ -1154,13 +1432,19 @@ export function CustomerDeliveryPage() {
                                     </div>
                                     <button
                                       type="button"
-                                      disabled={bookingBusy}
-                                      onClick={handleConfirmAndBookDelivery}
+                                      disabled={bookingBusy || payingOrder}
+                                      onClick={() =>
+                                        paymentMethod === 'COD_DELIVERY'
+                                          ? handleConfirmAndBookDelivery()
+                                          : handlePrepareCheckoutAndPay(true)
+                                      }
                                       className="w-full rounded-full bg-orange-600 px-5 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-orange-700 disabled:opacity-60"
                                     >
-                                      {bookingBusy
-                                        ? 'Processing Booking...'
-                                        : 'Confirm Vehicle & Proceed to Payment'}
+                                      {bookingBusy || payingOrder
+                                        ? 'Processing Checkout...'
+                                        : paymentMethod === 'COD_DELIVERY'
+                                          ? 'Confirm Vehicle & Book COD Delivery'
+                                          : 'Confirm Vehicle & Pay Now (Razorpay)'}
                                     </button>
                                   </div>
                                 </div>
@@ -1172,6 +1456,370 @@ export function CustomerDeliveryPage() {
                     )}
                   </div>
                 )}
+
+                {/* Step 3B: SELLER_DELIVERY / SELF_PICKUP / MUTUAL_ARRANGEMENT Confirmation Forms */}
+                {selectedMethod !== 'SWAYYSL_DELIVERY' && (
+                  <div className="customer-card p-5 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--color-text)]">
+                          {selectedMethod === 'SELLER_DELIVERY' && <Store className="h-4 w-4 text-orange-600" />}
+                          {selectedMethod === 'SELF_PICKUP' && <Calendar className="h-4 w-4 text-orange-600" />}
+                          {selectedMethod === 'MUTUAL_ARRANGEMENT' && <Handshake className="h-4 w-4 text-orange-600" />}
+                          <span>
+                            3.{' '}
+                            {selectedMethod === 'SELLER_DELIVERY'
+                              ? 'Request Seller-Managed Delivery'
+                              : selectedMethod === 'SELF_PICKUP'
+                                ? 'Schedule Verified Self Pickup Slot'
+                                : 'Propose Mutual Meetup Arrangement'}
+                          </span>
+                        </h2>
+                        <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
+                          Requires Seller confirmation before unlocking Final Checkout &amp; Payment. No third-party rider will be assigned.
+                        </p>
+                      </div>
+                      {activeOrderDeliveryRequest && (
+                        <StatusBadge
+                          label={activeOrderDeliveryRequest.deliveryStatus.replace(/_/g, ' ')}
+                          tone={
+                            activeOrderDeliveryRequest.deliveryStatus === 'ACCEPTED'
+                              ? 'success'
+                              : activeOrderDeliveryRequest.deliveryStatus === 'REJECTED'
+                                ? 'danger'
+                                : 'warning'
+                          }
+                        />
+                      )}
+                    </div>
+
+                    <form onSubmit={handleSubmitNonSwayyslRequest} className="space-y-4">
+                      {selectedMethod === 'SELLER_DELIVERY' && (
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <input
+                            required
+                            value={dropoffForm.fullName}
+                            onChange={(e) => setDropoffForm((p) => ({ ...p, fullName: e.target.value }))}
+                            placeholder="Receiver Full Name"
+                            className="customer-input rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            required
+                            value={dropoffForm.phone}
+                            onChange={(e) => setDropoffForm((p) => ({ ...p, phone: e.target.value }))}
+                            placeholder="Receiver Phone"
+                            className="customer-input rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            required
+                            value={dropoffForm.addressLine}
+                            onChange={(e) => setDropoffForm((p) => ({ ...p, addressLine: e.target.value }))}
+                            placeholder="Full Delivery Address"
+                            className="customer-input sm:col-span-2 rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            required
+                            value={dropoffForm.city}
+                            onChange={(e) => setDropoffForm((p) => ({ ...p, city: e.target.value }))}
+                            placeholder="City"
+                            className="customer-input rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            required
+                            value={dropoffForm.pincode}
+                            onChange={(e) => setDropoffForm((p) => ({ ...p, pincode: e.target.value }))}
+                            placeholder="6-digit PIN Code"
+                            className="customer-input rounded-xl px-3 py-2 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      {selectedMethod === 'SELF_PICKUP' && (
+                        <div className="space-y-3">
+                          <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+                            <p className="font-bold text-slate-900">Verified Seller Pickup Hub</p>
+                            <p className="mt-0.5">
+                              {pickupForm.contactName} — {pickupForm.addressLine || pickupForm.city}, {pickupForm.city}{' '}
+                              {pickupForm.state} {pickupForm.pincode}
+                            </p>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-3">
+                            <input
+                              type="date"
+                              required
+                              value={pickupScheduleForm.preferredDate}
+                              onChange={(e) =>
+                                setPickupScheduleForm((p) => ({ ...p, preferredDate: e.target.value }))
+                              }
+                              className="customer-input rounded-xl px-3 py-2 text-xs"
+                            />
+                            <select
+                              value={pickupScheduleForm.timeSlot}
+                              onChange={(e) =>
+                                setPickupScheduleForm((p) => ({ ...p, timeSlot: e.target.value }))
+                              }
+                              className="customer-input rounded-xl px-3 py-2 text-xs"
+                            >
+                              <option value="10:00 AM - 12:00 PM">10:00 AM - 12:00 PM</option>
+                              <option value="11:00 AM - 1:00 PM">11:00 AM - 1:00 PM</option>
+                              <option value="2:00 PM - 5:00 PM">2:00 PM - 5:00 PM</option>
+                              <option value="5:00 PM - 8:00 PM">5:00 PM - 8:00 PM</option>
+                            </select>
+                            <input
+                              value={pickupScheduleForm.notes}
+                              onChange={(e) => setPickupScheduleForm((p) => ({ ...p, notes: e.target.value }))}
+                              placeholder="Pickup note (optional)"
+                              className="customer-input rounded-xl px-3 py-2 text-xs"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedMethod === 'MUTUAL_ARRANGEMENT' && (
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <input
+                            required
+                            value={mutualForm.meetingLocation}
+                            onChange={(e) => setMutualForm((p) => ({ ...p, meetingLocation: e.target.value }))}
+                            placeholder="Safe Meetup Location (Metro / Mall / Hub)"
+                            className="customer-input sm:col-span-3 rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            type="date"
+                            required
+                            value={mutualForm.proposedDate}
+                            onChange={(e) => setMutualForm((p) => ({ ...p, proposedDate: e.target.value }))}
+                            className="customer-input rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            required
+                            value={mutualForm.proposedTime}
+                            onChange={(e) => setMutualForm((p) => ({ ...p, proposedTime: e.target.value }))}
+                            placeholder="Preferred Time (e.g. 05:00 PM)"
+                            className="customer-input rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            value={mutualForm.notes}
+                            onChange={(e) => setMutualForm((p) => ({ ...p, notes: e.target.value }))}
+                            placeholder="Handover note (optional)"
+                            className="customer-input rounded-xl px-3 py-2 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={savingMethod}
+                        className="customer-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold disabled:opacity-60"
+                      >
+                        {savingMethod ? 'Submitting Request...' : 'Send Delivery Request to Seller'}
+                      </button>
+                    </form>
+
+                    {/* Active Request Status, Buyer Fee Approval & Counter-Proposal Box */}
+                    {activeOrderDeliveryRequest &&
+                      activeOrderDeliveryRequest.deliveryMethod === selectedMethod && (
+                        <div className="space-y-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/40 p-4 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-[var(--color-text)]">
+                              Request Status: {activeOrderDeliveryRequest.deliveryStatus.replace(/_/g, ' ')}
+                            </span>
+                            {activeOrderDeliveryRequest.pickupOtp && (
+                              <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1 font-mono font-black text-emerald-700">
+                                <KeyRound className="h-3.5 w-3.5" /> Collection OTP: {activeOrderDeliveryRequest.pickupOtp}
+                              </span>
+                            )}
+                          </div>
+
+                          {activeOrderDeliveryRequest.deliveryStatus === 'PENDING_SELLER_CONFIRMATION' && (
+                            <p className="text-amber-700 font-semibold">
+                              Waiting for Seller confirmation. Checkout unlocks as soon as Seller confirms.
+                            </p>
+                          )}
+
+                          {activeOrderDeliveryRequest.deliveryStatus === 'REJECTED' && (
+                            <p className="text-red-700 font-semibold">
+                              Rejected by Seller: {activeOrderDeliveryRequest.rejectionReason || 'Choose another option above.'}
+                            </p>
+                          )}
+
+                          {activeOrderDeliveryRequest.chargeApprovalStatus === 'PENDING_BUYER_APPROVAL' && (
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3">
+                              <div>
+                                <p className="font-bold text-amber-900">
+                                  Seller Proposed Delivery Fee: ₹{Number(activeOrderDeliveryRequest.deliveryCharge || 0).toLocaleString('en-IN')}
+                                </p>
+                                <p className="text-[11px] text-amber-800">
+                                  Approve updated delivery charges to confirm Final Checkout.
+                                </p>
+                              </div>
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  disabled={savingMethod}
+                                  onClick={() => handleConfirmDeliveryRequestByBuyer(true)}
+                                  className="rounded-full bg-emerald-600 px-3.5 py-1.5 font-bold text-white"
+                                >
+                                  Approve Fee &amp; Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingMethod}
+                                  onClick={() => handleConfirmDeliveryRequestByBuyer(false)}
+                                  className="rounded-full bg-red-600 px-3.5 py-1.5 font-bold text-white"
+                                >
+                                  Decline
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {activeOrderDeliveryRequest.deliveryMethod === 'MUTUAL_ARRANGEMENT' &&
+                            activeOrderDeliveryRequest.deliveryStatus === 'REQUESTED' &&
+                            activeOrderDeliveryRequest.mutualArrangement?.lastProposedBy === 'SELLER' && (
+                              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-300 bg-orange-50 p-3">
+                                <div>
+                                  <p className="font-bold text-orange-900">
+                                    Seller Counter-Proposal: {activeOrderDeliveryRequest.mutualArrangement.meetingLocation} on{' '}
+                                    {activeOrderDeliveryRequest.mutualArrangement.proposedDate} at{' '}
+                                    {activeOrderDeliveryRequest.mutualArrangement.proposedTime}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={savingMethod}
+                                  onClick={() => handleConfirmDeliveryRequestByBuyer(true)}
+                                  className="rounded-full bg-orange-600 px-4 py-1.5 font-bold text-white"
+                                >
+                                  Confirm Meetup
+                                </button>
+                              </div>
+                            )}
+
+                          {activeOrderDeliveryRequest.deliveryStatus === 'ACCEPTED' &&
+                            activeOrder.paymentStatus !== 'PAID' && (
+                              <div className="mt-2 rounded-2xl border border-orange-200 bg-white p-4 space-y-2.5">
+                                <h3 className="text-sm font-extrabold text-[var(--color-text)]">
+                                  4. Final Checkout Summary
+                                </h3>
+                                <div className="flex justify-between">
+                                  <span>Product Price</span>
+                                  <span>₹{(checkoutSummary?.productPrice ?? activeOrder.itemPrice).toLocaleString('en-IN')}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span>Delivery Charges ({selectedMethod.replace(/_/g, ' ')})</span>
+                                  <span>₹{(checkoutSummary?.deliveryCharges ?? activeOrderDeliveryRequest.deliveryCharge ?? 0).toLocaleString('en-IN')}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span>Applicable Taxes</span>
+                                  <span>₹{(checkoutSummary?.taxAmount ?? activeOrderDeliveryRequest.taxAmount ?? 0).toLocaleString('en-IN')}</span>
+                                </div>
+                                <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-extrabold text-orange-700">
+                                  <span>Total Payable</span>
+                                  <span>
+                                    ₹
+                                    {(
+                                      checkoutSummary?.totalPayable ??
+                                      activeOrder.itemPrice +
+                                        Number(activeOrderDeliveryRequest.deliveryCharge || 0) +
+                                        Number(activeOrderDeliveryRequest.taxAmount || 0)
+                                    ).toLocaleString('en-IN')}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={payingOrder}
+                                  onClick={() => handlePrepareCheckoutAndPay(true)}
+                                  className="mt-2 w-full rounded-full bg-orange-600 px-5 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-orange-700 disabled:opacity-60"
+                                >
+                                  {payingOrder ? 'Initializing Razorpay...' : 'Confirm Final Amount & Pay Now'}
+                                </button>
+                              </div>
+                            )}
+                        </div>
+                      )}
+                  </div>
+                )}
+
+                {/* Safe Payment Failure Retry Notice */}
+                {paymentFailureMsg && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">
+                    <div>
+                      <p className="font-bold">Payment Attempt Incomplete</p>
+                      <p className="mt-0.5">{paymentFailureMsg}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={payingOrder}
+                      onClick={() => handlePrepareCheckoutAndPay(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-4 py-2 font-bold text-white hover:bg-red-700"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Retry Payment Safely
+                    </button>
+                  </div>
+                )}
+
+                {/* Order Confirmation Success Banner */}
+                {orderSuccessData && (
+                  <div className="customer-card border-2 border-emerald-500 bg-emerald-50/70 p-6 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-600 text-white">
+                          <CheckCircle2 className="h-6 w-6" />
+                        </div>
+                        <div>
+                          <h2 className="text-base font-extrabold text-emerald-950">
+                            Order Confirmed &amp; Payment Verified!
+                          </h2>
+                          <p className="text-xs text-emerald-800">
+                            Order #{orderSuccessData.orderNumber} · Payment ID: {orderSuccessData.paymentId}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-bold text-white">
+                        PAID · ₹{orderSuccessData.amountPaid.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div className="grid gap-3 rounded-xl bg-white p-3.5 text-xs sm:grid-cols-3">
+                      <div>
+                        <p className="text-slate-500">Product</p>
+                        <p className="font-bold text-slate-900">{orderSuccessData.productTitle}</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Delivery Method</p>
+                        <p className="font-bold text-slate-900">
+                          {orderSuccessData.deliveryMethod.replace(/_/g, ' ')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Estimated Delivery</p>
+                        <p className="font-bold text-slate-900">
+                          {orderSuccessData.estimatedDeliveryAt
+                            ? new Date(orderSuccessData.estimatedDeliveryAt).toLocaleString('en-IN')
+                            : 'Scheduled per confirmation'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTrackingOrderId(orderSuccessData.orderId);
+                          setActiveTab('ACTIVE');
+                        }}
+                        className="customer-btn-primary inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold"
+                      >
+                        <Truck className="h-3.5 w-3.5" /> Track Order Live
+                      </button>
+                      <Link
+                        to="/"
+                        className="customer-btn-secondary inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold"
+                      >
+                        Continue Shopping
+                      </Link>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1180,7 +1828,7 @@ export function CustomerDeliveryPage() {
         /* ACTIVE TRACKING OR HISTORY TAB */
         (() => {
           const visibleList = activeTab === 'ACTIVE' ? activeDeliveries : historicalDeliveries;
-          if (visibleList.length === 0) {
+          if (visibleList.length === 0 && !orderTracking) {
             return (
               <EmptyStateCard
                 icon={Truck}
@@ -1190,6 +1838,54 @@ export function CustomerDeliveryPage() {
                 actionTo={bookableOrders.length > 0 ? undefined : '/buyer/offers'}
                 onAction={bookableOrders.length > 0 ? () => setActiveTab('BOOK') : undefined}
               />
+            );
+          }
+
+          if (visibleList.length === 0 && orderTracking) {
+            return (
+              <div className="customer-card p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border)] pb-4">
+                  <div>
+                    <h2 className="text-base font-extrabold text-[var(--color-text)]">
+                      Live Order Tracking — #{orderTracking.order.orderNumber}
+                    </h2>
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      Method: {orderTracking.deliveryMethod.replace(/_/g, ' ')} · Status: {orderTracking.order.status.replace(/_/g, ' ')}
+                    </p>
+                  </div>
+                  <StatusBadge label={`Payment: ${orderTracking.order.paymentStatus}`} tone="success" />
+                </div>
+                {orderTracking.pickupOtpForBuyer && (
+                  <div className="flex items-center justify-between rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs">
+                    <div>
+                      <p className="font-bold text-emerald-950">Collection Verification OTP</p>
+                      <p className="text-emerald-800">Share this code with the Seller ONLY when inspecting &amp; collecting your item.</p>
+                    </div>
+                    <span className="rounded-xl bg-white px-4 py-2 font-mono text-lg font-black text-emerald-700">
+                      {orderTracking.pickupOtpForBuyer}
+                    </span>
+                  </div>
+                )}
+                <div className="grid gap-3 sm:grid-cols-5">
+                  {orderTracking.timeline.map((stage, i) => (
+                    <div
+                      key={stage.key}
+                      className={`rounded-2xl border p-3 text-center text-xs ${
+                        stage.completed
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                          : stage.state === 'active'
+                            ? 'border-orange-400 bg-orange-50 text-orange-900'
+                            : 'border-[var(--color-border)] bg-slate-50 text-slate-400'
+                      }`}
+                    >
+                      <p className="font-extrabold">
+                        {i + 1}. {stage.label}
+                      </p>
+                      <p className="mt-0.5 text-[10px] uppercase">{stage.state}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
             );
           }
 

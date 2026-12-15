@@ -51,16 +51,20 @@ export function HelpCenterPage() {
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback('');
-    const res = await marketplaceApi.createCustomerDispute({
-      type,
-      category: type === 'DISPUTE' ? 'Order Dispute' : 'Customer Help',
-      subject: subject.trim(),
-      description: description.trim(),
-    });
-    setSubject('');
-    setDescription('');
-    setFeedback(`Created ticket ${res.data.data.ticket.ticketNumber}. Track updates below or inside Buyer Hub.`);
-    await loadTickets();
+    try {
+      const res = await marketplaceApi.createCustomerDispute({
+        type,
+        category: type === 'DISPUTE' ? 'Order Dispute' : 'Customer Help',
+        subject: subject.trim(),
+        description: description.trim(),
+      });
+      setSubject('');
+      setDescription('');
+      setFeedback(`Created ticket ${res.data.data.ticket.ticketNumber}. Track updates below or inside Buyer Hub.`);
+      await loadTickets();
+    } catch {
+      setFeedback('Could not submit support ticket. Please verify details and try again.');
+    }
   };
 
   const filteredPages = pages.filter(

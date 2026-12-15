@@ -7,6 +7,7 @@ import {
   resolveSellerTenant,
 } from '../middleware/sellerTenant.middleware.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
+import { requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Guard seller analytics routes with auth, tenant context, approved seller check & VIEW_ANALYTICS permission
@@ -16,6 +17,7 @@ const router = Router();
 router.use(
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.VIEW_ANALYTICS)

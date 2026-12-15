@@ -27,13 +27,14 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
 import { emitAdminEvent } from '../socket/index.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { requireCustomerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Authenticate user and ensure active account on all customer endpoints
 // @layer   Router Middleware
 // @access  Private (Active Authenticated Users)
 // Ye middleware customer routes par JWT auth aur active account check enforce karta hai.
-router.use(authenticate, requireActiveAccount);
+router.use(authenticate, requireActiveAccount, requireCustomerPanel);
 
 // @desc    Fetch listings saved to logged-in user's wishlist across marketplace roles
 // @route   GET /api/customer/wishlist
@@ -41,7 +42,7 @@ router.use(authenticate, requireActiveAccount);
 // Ye route customer module ke 'getWishlist' operation se related hai — logged-in user dwara favourited products seller details ke saath return karta hai bina non-buyer roles ko 403 diye.
 router.get(
   '/wishlist',
-  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  authorizeRoles(USER_ROLES.BUYER),
   asyncHandler(async (req, res) => {
     const items = await Listing.find({ favouritedBy: req.user._id })
       .sort({ updatedAt: -1 })
@@ -52,11 +53,31 @@ router.get(
   })
 );
 
-// @desc    Restrict remaining customer dashboard routes to accounts carrying the BUYER role
+// @desc    Allow unified account profile endpoints for BUYER/SELLER/ADMIN/SUPER_ADMIN while enforcing BUYER on buyer-only customer routes
 // @layer   Router Middleware
-// @access  Private (Buyer)
-// Ye middleware wishlist ke baad wale customer dashboard routes par BUYER role enforce karta hai.
-router.use(authorizeRoles(USER_ROLES.BUYER));
+// @access  Private (Scoped)
+// Ye middleware unified profile actions (avatar, addresses, preferences, data-export, delete-request) par sabhi active marketplace roles allow karta hai jabki baaki customer routes par BUYER role enforce karta hai.
+const allowUnifiedProfileRoles = authorizeRoles(
+  USER_ROLES.BUYER,
+  USER_ROLES.SELLER,
+  USER_ROLES.ADMIN,
+  USER_ROLES.SUPER_ADMIN
+);
+const requireBuyerOnlyRole = authorizeRoles(USER_ROLES.BUYER);
+router.use((req, res, next) => {
+  const path = req.path || '';
+  const isSharedAccountRoute =
+    path === '/avatar' ||
+    path === '/preferences' ||
+    path === '/data-export' ||
+    path === '/delete-request' ||
+    path === '/addresses' ||
+    path.startsWith('/addresses/');
+  if (isSharedAccountRoute) {
+    return allowUnifiedProfileRoles(req, res, next);
+  }
+  return requireBuyerOnlyRole(req, res, next);
+});
 
 // @desc    Validation schema for adding a buyer shipping address
 // @layer   Validator Schema

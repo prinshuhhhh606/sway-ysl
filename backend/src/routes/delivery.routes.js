@@ -1,14 +1,18 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { ApiError } from '../utils/ApiError.js';
 import { authenticate } from '../middleware/auth.middleware.js';
 import { authRateLimiter } from '../middleware/rateLimit.middleware.js';
 import { authorizeRoles, requireApprovedRider } from '../middleware/role.middleware.js';
+import { requireAdminPermission } from '../middleware/adminPermission.middleware.js';
+import { ADMIN_PERMISSIONS } from '../models/AdminRole.js';
 import { resolveSellerTenant } from '../middleware/sellerTenant.middleware.js';
 import { uploadOptionalApplicationDocumentMiddleware } from '../middleware/upload.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { DELIVERY_STATUSES } from '../models/Delivery.js';
 import { VEHICLE_TYPES } from '../models/Vehicle.js';
 import { USER_ROLES } from '../models/User.js';
+import { fastPublicCache } from '../utils/fastCache.js';
 import * as deliveryController from '../controllers/delivery.controller.js';
 
 const router = Router();
@@ -149,7 +153,15 @@ const reasonSchema = z.object({
 // @route   GET /api/delivery/vehicles
 // @access  Public
 // Ye public endpoint buyers aur rider registration form ko 4 vehicle categories aur rates dikhata hai.
-router.get('/vehicles', deliveryController.getDeliveryVehiclesAndConfig);
+router.get(
+  '/vehicles',
+  fastPublicCache({
+    namespace: 'deliveryVehicles:',
+    ttlMs: 30000,
+    cacheControl: 'public, max-age=20, stale-while-revalidate=40',
+  }),
+  deliveryController.getDeliveryVehiclesAndConfig
+);
 
 // @desc    Submit new Delivery Partner registration request to Admin without creating User until Admin approval
 // @route   POST /api/delivery/rider/apply
@@ -185,8 +197,16 @@ router.get('/my-bookings', deliveryController.getMyDeliveryBookings);
 
 router.get(
   '/seller/orders',
-  authorizeRoles(USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
   resolveSellerTenant,
+  (req, _res, next) => {
+    if (
+      req.isStaffMember ||
+      req.user.hasAnyRole(USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN)
+    ) {
+      return next();
+    }
+    return next(new ApiError(403, 'Seller or authorized staff access required'));
+  },
   deliveryController.getSellerDeliveries
 );
 
@@ -218,6 +238,17 @@ router.post('/:id/pickup', requireApprovedRider, validate(otpSchema), deliveryCo
 router.post('/:id/transit', requireApprovedRider, deliveryController.markInTransit);
 router.post('/:id/location', requireApprovedRider, validate(locationUpdateSchema), deliveryController.updateLocation);
 router.post('/:id/verify-otp', requireApprovedRider, validate(otpSchema), deliveryController.verifyOtpComplete);
-router.post('/:id/fail', validate(reasonSchema), deliveryController.markFailed);
+const requireApprovedRiderOrPermittedAdmin = (req, res, next) => {
+  if (req.user?.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN)) {
+    return requireAdminPermission(
+      ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+      ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+      ADMIN_PERMISSIONS.MANAGE_USERS
+    )(req, res, next);
+  }
+  return requireApprovedRider(req, res, next);
+};
+
+router.post('/:id/fail', requireApprovedRiderOrPermittedAdmin, validate(reasonSchema), deliveryController.markFailed);
 
 export default router;

@@ -30,6 +30,8 @@ const deliveryPricingSchema = new mongoose.Schema(
     },
     serviceablePincodes: { type: [String], default: [] },
     maxServiceDistanceKm: { type: Number, default: 150, min: 5, max: 1000 },
+    waitingChargePerMinute: { type: Number, default: 2, min: 0, max: 200 },
+    enforceServiceableZones: { type: Boolean, default: true },
     taxRate: { type: Number, default: 0.05, min: 0, max: 0.5 },
     platformDeliveryFeeRate: { type: Number, default: 0.1, min: 0, max: 0.5 },
     riderAssignmentTimeoutSeconds: { type: Number, default: 180, min: 30, max: 3600 },
@@ -38,6 +40,7 @@ const deliveryPricingSchema = new mongoose.Schema(
     otpMaxAttempts: { type: Number, default: 5, min: 2, max: 15 },
     allowCodDelivery: { type: Boolean, default: false },
     freeCancellationWindowMinutes: { type: Number, default: 30, min: 0, max: 1440 },
+    updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     policySummary: {
       type: String,
       trim: true,

@@ -7,12 +7,16 @@ import { Seller } from '../models/Seller.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { createNotification } from './notification.service.js';
 import { ApiError } from '../utils/ApiError.js';
+import { getFastCache, setFastCache } from '../utils/fastCache.js';
 
 // @desc    Collect seller user IDs who are suspended, inactive, or rejected so public feeds exclude them
 // @layer   Service Helper
 // @access  Internal
 // Ye helper suspended/rejected/inactive sellers ke user IDs list karta hai taaki public discovery mein unke ads na dikhe.
 export async function getExcludedPublicSellerIds() {
+  const cached = getFastCache('excluded:sellers');
+  if (cached) return cached;
+
   const [restrictedSellers, inactiveUsers] = await Promise.all([
     Seller.find({
       $or: [
@@ -27,7 +31,9 @@ export async function getExcludedPublicSellerIds() {
   for (const id of [...restrictedSellers, ...inactiveUsers]) {
     if (id) map.set(id.toString(), id);
   }
-  return Array.from(map.values());
+  const result = Array.from(map.values());
+  setFastCache('excluded:sellers', result, 15000);
+  return result;
 }
 
 // @desc    Construct base Mongo filter matching only ACTIVE, non-expired listings from eligible sellers
@@ -175,7 +181,7 @@ export async function notifyPriceDropForListing(listing, previousPrice) {
 export async function evaluateSavedSearchesForListing(listing) {
   if (!listing || listing.status !== LISTING_STATUSES.ACTIVE) return 0;
 
-  const activeSearches = await SavedSearch.find({ alertsEnabled: true, frequency: 'INSTANT' }).limit(250);
+  const activeSearches = await SavedSearch.find({ alertsEnabled: true, frequency: 'INSTANT' }).limit(1000);
   let matchedCount = 0;
 
   for (const ss of activeSearches) {
@@ -189,11 +195,15 @@ export async function evaluateSavedSearchesForListing(listing) {
     if (ss.condition && ss.condition !== 'ALL' && ss.condition !== listing.condition) continue;
     if (ss.minPrice !== null && ss.minPrice !== undefined && listing.price < ss.minPrice) continue;
     if (ss.maxPrice !== null && ss.maxPrice !== undefined && listing.price > ss.maxPrice) continue;
-    if (
-      ss.city &&
-      listing.location?.city &&
-      !listing.location.city.toLowerCase().includes(ss.city.toLowerCase())
-    ) {
+    if (ss.city) {
+      const listingCity = String(listing.location?.city || '').toLowerCase();
+      if (!listingCity || !listingCity.includes(ss.city.toLowerCase())) continue;
+    }
+    if (ss.state) {
+      const listingState = String(listing.location?.state || '').toLowerCase();
+      if (!listingState || !listingState.includes(ss.state.toLowerCase())) continue;
+    }
+    if (ss.pincode && String(listing.location?.pincode || '').trim() !== String(ss.pincode).trim()) {
       continue;
     }
     if (ss.query && ss.query.trim()) {
@@ -323,21 +333,25 @@ export async function getDiscoveryCollections(viewerUser = null, params = {}) {
       Listing.find(activeFilter)
         .sort({ viewsCount: -1, favouritesCount: -1, enquiriesCount: -1 })
         .limit(8)
-        .populate(POPULATE_SPEC),
+        .populate(POPULATE_SPEC)
+        .lean(),
       Listing.find(activeFilter)
         .sort({ publishedAt: -1, createdAt: -1 })
         .limit(8)
-        .populate(POPULATE_SPEC),
+        .populate(POPULATE_SPEC)
+        .lean(),
       Listing.find({ ...activeFilter, price: { $gt: 0, $lte: 20000 } })
         .sort({ price: 1, 'activePromotion.boostScore': -1 })
         .limit(8)
-        .populate(POPULATE_SPEC),
+        .populate(POPULATE_SPEC)
+        .lean(),
       Listing.find({ ...activeFilter, 'activePromotion.boostScore': { $gt: 0 } })
         .sort({ 'activePromotion.boostScore': -1, createdAt: -1 })
         .limit(8)
-        .populate(POPULATE_SPEC),
-      viewerUser ? BrowsingHistory.findOne({ userId: viewerUser._id }) : null,
-      viewerUser ? SavedSearch.find({ userId: viewerUser._id }).limit(10) : [],
+        .populate(POPULATE_SPEC)
+        .lean(),
+      viewerUser ? BrowsingHistory.findOne({ userId: viewerUser._id }).lean() : null,
+      viewerUser ? SavedSearch.find({ userId: viewerUser._id }).limit(10).lean() : [],
     ]);
 
   let nearby = [];
@@ -354,9 +368,10 @@ export async function getDiscoveryCollections(viewerUser = null, params = {}) {
       },
     })
       .limit(8)
-      .populate(POPULATE_SPEC);
+      .populate(POPULATE_SPEC)
+      .lean();
     nearby = geoRaw.map((doc) => {
-      const obj = doc.toObject();
+      const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
       if (obj.geo?.coordinates?.length === 2) {
         obj.distanceKm = haversineDistanceKm(
           refLat,
@@ -376,7 +391,8 @@ export async function getDiscoveryCollections(viewerUser = null, params = {}) {
       })
         .sort({ createdAt: -1 })
         .limit(8)
-        .populate(POPULATE_SPEC);
+        .populate(POPULATE_SPEC)
+        .lean();
     }
   }
 
@@ -388,7 +404,9 @@ export async function getDiscoveryCollections(viewerUser = null, params = {}) {
       _id: { $in: ids },
       ...(excludedIds.length ? { sellerId: { $nin: excludedIds } } : {}),
       status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.SOLD] },
-    }).populate(POPULATE_SPEC);
+    })
+      .populate(POPULATE_SPEC)
+      .lean();
     const rvMap = new Map(rvDocs.map((d) => [d._id.toString(), d]));
     recentlyViewed = ids.map((id) => rvMap.get(id.toString())).filter(Boolean);
   }
@@ -415,7 +433,8 @@ export async function getDiscoveryCollections(viewerUser = null, params = {}) {
     })
       .sort({ 'activePromotion.boostScore': -1, viewsCount: -1, createdAt: -1 })
       .limit(8)
-      .populate(POPULATE_SPEC);
+      .populate(POPULATE_SPEC)
+      .lean();
   }
 
   // Fallback to curated popular + fresh listings when user has no history
@@ -449,7 +468,9 @@ export async function getDiscoveryCollections(viewerUser = null, params = {}) {
 // @access  Public
 // Ye function discovery service ke 'getSimilarAndAlternativeListings' operation se related hai — product page par similar ads, budget alternatives aur seller ke baaki products laata hai.
 export async function getSimilarAndAlternativeListings(listingId) {
-  const base = await Listing.findById(listingId).select('category subcategory price brand location.city sellerId');
+  const base = await Listing.findById(listingId)
+    .select('category subcategory price brand location.city sellerId')
+    .lean();
   if (!base) throw new ApiError(404, 'Listing not found');
   const excludedIds = await getExcludedPublicSellerIds();
   const baseActive = buildPublicActiveFilter(excludedIds);
@@ -463,7 +484,8 @@ export async function getSimilarAndAlternativeListings(listingId) {
     })
       .sort({ 'activePromotion.boostScore': -1, viewsCount: -1 })
       .limit(4)
-      .populate(POPULATE_SPEC),
+      .populate(POPULATE_SPEC)
+      .lean(),
     Listing.find({
       ...baseActive,
       _id: { $ne: base._id },
@@ -472,7 +494,8 @@ export async function getSimilarAndAlternativeListings(listingId) {
     })
       .sort({ price: -1 })
       .limit(4)
-      .populate(POPULATE_SPEC),
+      .populate(POPULATE_SPEC)
+      .lean(),
     excludedIds.some((id) => id.toString() === base.sellerId.toString())
       ? Promise.resolve([])
       : Listing.find({
@@ -482,7 +505,8 @@ export async function getSimilarAndAlternativeListings(listingId) {
         })
           .sort({ createdAt: -1 })
           .limit(4)
-          .populate(POPULATE_SPEC),
+          .populate(POPULATE_SPEC)
+          .lean(),
   ]);
 
   return { similar, alternatives, moreFromSeller };
@@ -505,7 +529,8 @@ export async function compareListingsByIds(ids = []) {
     status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.SOLD] },
   })
     .populate('sellerId', 'name profileImage location.city')
-    .populate('sellerProfileId', 'displayName ratingAverage ratingCount isVerifiedSeller businessVerified kycStatus');
+    .populate('sellerProfileId', 'displayName ratingAverage ratingCount isVerifiedSeller businessVerified kycStatus')
+    .lean();
 
   const specSet = new Set();
   for (const item of items) {

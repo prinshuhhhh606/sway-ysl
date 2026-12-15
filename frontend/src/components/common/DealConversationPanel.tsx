@@ -12,11 +12,20 @@ function getDealStatus(deal: DealItem): DealStatus {
   if (deal.status) return deal.status;
   if (deal.completionStatus === 'COMPLETED') return 'COMPLETED';
   if (deal.completionStatus === 'CANCELLED') return 'CANCELLED';
+  if (deal.completionStatus === 'SELLER_CONFIRMED') return 'SELLER_CONFIRMED';
   return 'CONFIRMED';
 }
 
 function statusStyle(status: DealStatus) {
-  if (status === 'CONFIRMED' || status === 'COMPLETED') {
+  if (
+    status === 'SELLER_CONFIRMED' ||
+    status === 'CUSTOMER_PROCEEDING' ||
+    status === 'ORDER_CREATED' ||
+    status === 'PAYMENT_PENDING' ||
+    status === 'PAYMENT_CONFIRMED' ||
+    status === 'CONFIRMED' ||
+    status === 'COMPLETED'
+  ) {
     return 'bg-emerald-50 text-emerald-700';
   }
   if (status === 'REJECTED' || status === 'CANCELLED') {
@@ -29,10 +38,12 @@ export function DealConversationPanel({
   conversation,
   currentUser,
   offers = [],
+  onDealsChange,
 }: {
   conversation: ConversationItem;
   currentUser: { id: string; name?: string } | null;
   offers?: OfferItem[];
+  onDealsChange?: (deals: DealItem[]) => void;
 }) {
   const { connected, onDealUpdated } = useSellerSocket();
   const navigate = useNavigate();
@@ -40,12 +51,19 @@ export function DealConversationPanel({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState('');
   const [proceedingOffer, setProceedingOffer] = useState(false);
+  const [proceedingDealId, setProceedingDealId] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [agreedPrice, setAgreedPrice] = useState('');
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const actionLock = useRef(false);
 
-  const isBuyer = conversation.roleInConversation === 'buyer';
+  const listingSellerId =
+    typeof conversation.listing?.sellerId === 'string' ? conversation.listing.sellerId : '';
+  const isBuyer =
+    conversation.roleInConversation === 'buyer' ||
+    (conversation.roleInConversation !== 'seller' &&
+      Boolean(currentUser?.id && listingSellerId && listingSellerId !== currentUser.id));
   const currentRole = isBuyer ? 'BUYER' : 'SELLER';
   const buyerName = isBuyer ? currentUser?.name || 'Buyer' : conversation.otherUser?.name || 'Buyer';
   const sellerName = isBuyer ? conversation.otherUser?.name || 'Seller' : currentUser?.name || 'Seller';
@@ -54,20 +72,43 @@ export function DealConversationPanel({
     [offers]
   );
   const activeDeal = deals.find((deal) =>
-    ['PENDING_CONFIRMATION', 'CONFIRMED'].includes(getDealStatus(deal))
+    [
+      'NEGOTIATING',
+      'PENDING_CONFIRMATION',
+      'SELLER_CONFIRMED',
+      'CUSTOMER_PROCEEDING',
+      'ORDER_CREATED',
+      'PAYMENT_PENDING',
+      'PAYMENT_CONFIRMED',
+      'CONFIRMED',
+    ].includes(getDealStatus(deal))
   );
+  const confirmedDeal = deals.find((deal) =>
+    [
+      'SELLER_CONFIRMED',
+      'CUSTOMER_PROCEEDING',
+      'ORDER_CREATED',
+      'PAYMENT_PENDING',
+      'PAYMENT_CONFIRMED',
+      'CONFIRMED',
+    ].includes(getDealStatus(deal))
+  );
+  const isPendingStatus = (status: DealStatus) =>
+    status === 'NEGOTIATING' || status === 'PENDING_CONFIRMATION';
 
   const loadDeals = useCallback(async () => {
     try {
       const response = await dealsApi.getConversationDeals(conversation._id);
-      setDeals(response.data.data.deals || []);
+      const list = response.data.data.deals || [];
+      setDeals(list);
+      onDealsChange?.(list);
       setError('');
     } catch (loadError) {
       setError(extractApiError(loadError, 'Could not load deal confirmations.'));
     } finally {
       setLoading(false);
     }
-  }, [conversation._id]);
+  }, [conversation._id, onDealsChange]);
 
   useEffect(() => {
     setLoading(true);
@@ -91,6 +132,7 @@ export function DealConversationPanel({
       : conversation.listing.price;
     setAgreedPrice(String(suggestedPrice || ''));
     setError('');
+    setModalError('');
     setModalOpen(true);
   };
 
@@ -98,35 +140,47 @@ export function DealConversationPanel({
     if (actionLock.current) return;
     const price = Number(agreedPrice);
     if (!Number.isFinite(price) || price < 1) {
-      setError('Enter a valid agreed price.');
+      setModalError('Enter a valid agreed price (at least ₹1).');
       return;
     }
     actionLock.current = true;
     setSubmitting('create');
     setError('');
+    setModalError('');
     try {
+      const acceptedOfferPrice = acceptedOffer
+        ? Number(acceptedOffer.counterPrice || acceptedOffer.offeredPrice)
+        : 0;
       await dealsApi.createDeal({
         listingId: conversation.listing._id,
         conversationId: conversation._id,
         finalAgreedPrice: price,
+        ...(acceptedOffer && acceptedOfferPrice === price ? { offerId: acceptedOffer._id } : {}),
       });
       setModalOpen(false);
       await loadDeals();
     } catch (requestError) {
-      setError(extractApiError(requestError, 'Could not request deal confirmation.'));
+      const msg = extractApiError(requestError, 'Could not request deal confirmation.');
+      setModalError(msg);
+      void loadDeals();
     } finally {
       actionLock.current = false;
       setSubmitting('');
     }
   };
 
-  const respond = async (deal: DealItem, decision: 'accept' | 'reject' | 'cancel' | 'complete') => {
+  const respond = async (
+    deal: DealItem,
+    decision: 'accept' | 'seller-confirm' | 'reject' | 'cancel' | 'complete'
+  ) => {
     if (actionLock.current) return;
     actionLock.current = true;
     setSubmitting(deal._id);
     setError('');
     try {
       if (decision === 'accept') await dealsApi.acceptDeal(deal._id, deal.finalAgreedPrice);
+      if (decision === 'seller-confirm')
+        await dealsApi.confirmSellerDeal(deal._id, deal.finalAgreedPrice);
       if (decision === 'reject') await dealsApi.rejectDeal(deal._id);
       if (decision === 'cancel') await dealsApi.cancelDeal(deal._id);
       if (decision === 'complete') await dealsApi.confirmCompletion(deal._id);
@@ -147,7 +201,8 @@ export function DealConversationPanel({
   );
 
   const handleProceedToBuy = async () => {
-    if (!acceptedOffer || proceedingOffer) return;
+    if (!acceptedOffer || proceedingOffer || actionLock.current) return;
+    actionLock.current = true;
     setProceedingOffer(true);
     setError('');
     try {
@@ -157,9 +212,35 @@ export function DealConversationPanel({
     } catch (proceedError) {
       setError(extractApiError(proceedError, 'Could not initialize order checkout from accepted offer.'));
     } finally {
+      actionLock.current = false;
       setProceedingOffer(false);
     }
   };
+
+  const handleProceedToBuyDeal = async (deal: DealItem) => {
+    if (proceedingDealId || actionLock.current) return;
+    actionLock.current = true;
+    setProceedingDealId(deal._id);
+    setError('');
+    try {
+      const res = await sellerApi.createOrderFromDeal(deal._id);
+      const orderId = res.data.data.order?._id;
+      navigate(orderId ? `/buyer/delivery?orderId=${orderId}` : '/buyer/delivery');
+    } catch (proceedError) {
+      setError(extractApiError(proceedError, 'Could not proceed to buy for this confirmed deal.'));
+      void loadDeals();
+    } finally {
+      actionLock.current = false;
+      setProceedingDealId('');
+    }
+  };
+
+  const canProceedHeader = isBuyer && (Boolean(confirmedDeal) || Boolean(acceptedOffer));
+  const headerPrice = confirmedDeal
+    ? confirmedDeal.finalAgreedPrice
+    : acceptedOffer
+      ? Number(acceptedOffer.counterPrice || acceptedOffer.offeredPrice)
+      : 0;
 
   return (
     <section className="border-b border-slate-100 bg-white px-4 py-3">
@@ -171,19 +252,19 @@ export function DealConversationPanel({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {isBuyer && acceptedOffer && (
+          {canProceedHeader && (
             <button
               type="button"
-              disabled={proceedingOffer}
-              onClick={handleProceedToBuy}
+              disabled={proceedingOffer || Boolean(proceedingDealId)}
+              onClick={() =>
+                confirmedDeal ? void handleProceedToBuyDeal(confirmedDeal) : void handleProceedToBuy()
+              }
               className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-60"
             >
               <ShoppingBag className="h-3.5 w-3.5" />
-              {proceedingOffer
-                ? 'Creating Order...'
-                : `Proceed to Buy (₹${Number(
-                    acceptedOffer.counterPrice || acceptedOffer.offeredPrice
-                  ).toLocaleString('en-IN')})`}
+              {proceedingOffer || Boolean(proceedingDealId)
+                        ? 'Creating Order...'
+                : `Proceed to Buy (₹${Number(headerPrice).toLocaleString('en-IN')})`}
             </button>
           )}
           {canStart && (
@@ -221,7 +302,9 @@ export function DealConversationPanel({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-slate-800">
-                      {status === 'CONFIRMED' ? 'Deal Confirmed!' : 'Deal request'}
+                      {status === 'SELLER_CONFIRMED' || status === 'CONFIRMED'
+                        ? 'Seller Confirmed Deal!'
+                        : 'Deal request'}
                     </p>
                     <p className="mt-1 text-[11px] text-slate-600">
                       Product: {conversation.listing.title}
@@ -232,16 +315,16 @@ export function DealConversationPanel({
                     <p className="text-[11px] text-slate-600">
                       Buyer: {buyerName} · Seller: {sellerName}
                     </p>
-                    {status === 'PENDING_CONFIRMATION' && (
+                    {isPendingStatus(status) && (
                       <p className="mt-1 text-[11px] text-amber-700">
                         {initiatedByMe
                           ? 'Waiting for the other participant to accept or reject.'
                           : 'Review the proposed price and choose whether to accept.'}
                       </p>
                     )}
-                    {status === 'CONFIRMED' && (
+                    {(status === 'SELLER_CONFIRMED' || status === 'CONFIRMED') && (
                       <p className="mt-1 text-[11px] text-emerald-700">
-                        Status: CONFIRMED
+                        Status: SELLER_CONFIRMED
                         {completionConfirmedByOther && !completionConfirmedByMe
                           ? ' · The other participant confirmed completion; please confirm after the exchange.'
                           : ''}
@@ -265,7 +348,10 @@ export function DealConversationPanel({
                   </span>
                 </div>
 
-                {status === 'PENDING_CONFIRMATION' && !initiatedByMe && (
+                {isPendingStatus(status) &&
+                  currentRole === 'BUYER' &&
+                  deal.initiatedByRole === 'SELLER' &&
+                  !deal.buyerConfirmedAt && (
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -286,7 +372,23 @@ export function DealConversationPanel({
                     </button>
                   </div>
                 )}
-                {status === 'PENDING_CONFIRMATION' && initiatedByMe && (
+                {isPendingStatus(status) &&
+                  currentRole === 'SELLER' &&
+                  !deal.sellerConfirmedAt &&
+                  (deal.initiatedByRole === 'BUYER' || Boolean(deal.buyerConfirmedAt)) && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(submitting)}
+                        onClick={() => respond(deal, 'seller-confirm')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                      >
+                        <Check className="h-3 w-3" />
+                        {submitting === deal._id ? 'Confirming…' : 'Confirm Deal'}
+                      </button>
+                    </div>
+                  )}
+                {isPendingStatus(status) && initiatedByMe && (
                   <button
                     type="button"
                     disabled={Boolean(submitting)}
@@ -296,15 +398,39 @@ export function DealConversationPanel({
                     Cancel request
                   </button>
                 )}
-                {status === 'CONFIRMED' && !completionConfirmedByMe && (
-                  <button
-                    type="button"
-                    disabled={Boolean(submitting)}
-                    onClick={() => respond(deal, 'complete')}
-                    className="mt-3 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-emerald-700 disabled:opacity-50"
-                  >
-                    {submitting === deal._id ? 'Working…' : 'Confirm completion'}
-                  </button>
+                {(status === 'SELLER_CONFIRMED' ||
+                  status === 'CUSTOMER_PROCEEDING' ||
+                  status === 'ORDER_CREATED' ||
+                  status === 'PAYMENT_PENDING' ||
+                  status === 'PAYMENT_CONFIRMED' ||
+                  status === 'CONFIRMED') && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {isBuyer && (
+                      <button
+                        type="button"
+                      disabled={proceedingOffer || Boolean(proceedingDealId)}
+                        onClick={() => void handleProceedToBuyDeal(deal)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-50"
+                      >
+                        <ShoppingBag className="h-3.5 w-3.5" />
+                        {proceedingOffer || proceedingDealId === deal._id
+                          ? 'Creating Order…'
+                          : deal.orderId
+                            ? 'Proceed to Buy / Delivery'
+                            : 'Proceed to Buy'}
+                      </button>
+                    )}
+                    {!deal.orderId && !completionConfirmedByMe && (
+                      <button
+                        type="button"
+                        disabled={Boolean(submitting)}
+                        onClick={() => respond(deal, 'complete')}
+                        className="rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-emerald-700 disabled:opacity-50"
+                      >
+                        {submitting === deal._id ? 'Working…' : 'Confirm completion'}
+                      </button>
+                    )}
+                  </div>
                 )}
               </article>
             );
@@ -313,11 +439,21 @@ export function DealConversationPanel({
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 p-4">
-          <div
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 p-4"
+          onClick={() => {
+            if (submitting !== 'create') setModalOpen(false);
+          }}
+        >
+          <form
             role="dialog"
             aria-modal="true"
             aria-labelledby="deal-confirm-title"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void requestConfirmation();
+            }}
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3">
@@ -332,8 +468,9 @@ export function DealConversationPanel({
               <button
                 type="button"
                 aria-label="Close confirmation"
+                disabled={submitting === 'create'}
                 onClick={() => setModalOpen(false)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -357,9 +494,13 @@ export function DealConversationPanel({
               <input
                 type="number"
                 min="1"
-                step="1"
+                step="any"
+                required
                 value={agreedPrice}
-                onChange={(event) => setAgreedPrice(event.target.value)}
+                onChange={(event) => {
+                  setAgreedPrice(event.target.value);
+                  if (modalError) setModalError('');
+                }}
                 className="customer-input mt-1 w-full rounded-xl px-3 py-2 text-sm"
               />
             </label>
@@ -367,6 +508,14 @@ export function DealConversationPanel({
               Are you sure you want to confirm this deal for ₹
               {Number(agreedPrice || 0).toLocaleString('en-IN')}?
             </p>
+            {modalError && (
+              <p
+                role="alert"
+                className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700"
+              >
+                {modalError}
+              </p>
+            )}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
@@ -377,15 +526,14 @@ export function DealConversationPanel({
                 Go back
               </button>
               <button
-                type="button"
+                type="submit"
                 disabled={submitting === 'create'}
-                onClick={requestConfirmation}
-                className="customer-btn-primary rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                className="inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-[#ff4d8d] to-[#e91e63] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:brightness-105 disabled:opacity-50"
               >
                 {submitting === 'create' ? 'Sending…' : 'Send confirmation request'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </section>

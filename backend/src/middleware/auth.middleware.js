@@ -1,6 +1,7 @@
 import { ApiError } from '../utils/ApiError.js';
 import { verifyAccessToken } from '../services/token.service.js';
 import { User } from '../models/User.js';
+import { ACTIVE_PANELS } from '../models/User.js';
 
 // @desc    Verify mandatory JWT Bearer or accessToken cookie and attach active User & effective roles to req
 // @layer   Middleware
@@ -31,6 +32,7 @@ export async function authenticate(req, _res, next) {
 
     req.user = user;
     req.userRoles = user.getEffectiveRoles();
+    req.activePanel = user.activePanel || ACTIVE_PANELS.CUSTOMER;
     return next();
   } catch (error) {
     return next(new ApiError(401, 'Invalid or expired access token'));
@@ -45,11 +47,15 @@ export function requireActiveAccount(req, _res, next) {
   if (!req.user) {
     return next(new ApiError(401, 'Authentication required'));
   }
+
   if (!req.user.isActive) {
     return next(new ApiError(403, 'Your account has been suspended'));
   }
+
   return next();
 }
+
+export const authenticateUser = authenticate;
 
 // @desc    Opportunistically parse valid JWT token for public routes without failing guest requests
 // @layer   Middleware

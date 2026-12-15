@@ -9,13 +9,14 @@ import {
 } from '../middleware/sellerTenant.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { STAFF_PERMISSIONS, STAFF_ROLES } from '../models/SellerStaff.js';
+import { requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Require authenticated active account for all seller staff endpoints
 // @layer   Router Middleware
 // @access  Private (Authenticated User)
 // Ye middleware staff invitation accept karne aur team endpoints se pehle active JWT session check karta hai.
-router.use(authenticate, requireActiveAccount);
+router.use(authenticate, requireActiveAccount, requireSellerPanel);
 
 // @desc    Validation schema for inviting a staff team member to a seller store
 // @layer   Validator Schema

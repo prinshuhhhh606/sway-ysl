@@ -136,7 +136,7 @@ router.put(
     const allowed = [
       'serviceableCities',
       'serviceablePincodes',
-      'maxDistanceKm',
+      'maxServiceDistanceKm',
       'riderSearchRadiusKm',
       'riderAssignmentTimeoutSeconds',
       'waitingChargePerMinute',
@@ -150,6 +150,9 @@ router.put(
     const updates = {};
     for (const k of allowed) {
       if (req.body?.[k] !== undefined) updates[k] = req.body[k];
+    }
+    if (updates.maxServiceDistanceKm === undefined && req.body?.maxDistanceKm !== undefined) {
+      updates.maxServiceDistanceKm = Number(req.body.maxDistanceKm);
     }
 
     const pricingConfig = await DeliveryPricing.findOneAndUpdate(

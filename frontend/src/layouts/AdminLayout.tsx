@@ -15,6 +15,7 @@ import { useAuth } from '../context/AuthContext';
 import { ThemeToggleButton } from '../components/common/ThemeToggle';
 import { adminEnterpriseApi } from '../api/adminEnterprise.api';
 import { hasUserRole } from '../types/auth.types';
+import { prefetchRoute } from '../utils/routeLoaders';
 import {
   ADMIN_NAV_ITEMS,
   hasAdminPermission,
@@ -88,6 +89,8 @@ export function AdminLayout() {
             key={item.section}
             to={`/admin?section=${item.section}`}
             onClick={closeMobile}
+            onMouseEnter={() => prefetchRoute('/admin')}
+            onFocus={() => prefetchRoute('/admin')}
             title={isCollapsed ? item.label : undefined}
             className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 font-semibold transition ${
               active
@@ -105,6 +108,8 @@ export function AdminLayout() {
         <Link
           to="/super-admin"
           onClick={closeMobile}
+          onMouseEnter={() => prefetchRoute('/super-admin')}
+          onFocus={() => prefetchRoute('/super-admin')}
           title={isCollapsed ? 'Super Admin Console' : undefined}
           className="mt-3 flex items-center gap-2.5 rounded-xl border border-[var(--color-border)] px-3 py-2.5 font-bold text-[var(--color-primary)] hover:bg-[var(--color-surface-soft)]"
         >

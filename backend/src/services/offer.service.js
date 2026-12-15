@@ -99,8 +99,16 @@ async function syncChatOfferCard({
 
   emitToConversation(conv._id, 'message:new', msg);
   emitToUser(receiverId, 'message:new', msg);
-  emitToUser(receiverId, 'offer:updated', { offerId: offer._id, status: offer.status });
-  emitToUser(senderId, 'offer:updated', { offerId: offer._id, status: offer.status });
+  emitToUser(receiverId, 'offer:updated', {
+    offerId: offer._id,
+    conversationId: conv._id.toString(),
+    status: offer.status,
+  });
+  emitToUser(senderId, 'offer:updated', {
+    offerId: offer._id,
+    conversationId: conv._id.toString(),
+    status: offer.status,
+  });
 
   return { conv, msg };
 }
@@ -450,11 +458,16 @@ export async function rejectOffer(offerId, actorUser, sellerTenantId = null, rea
   if (!isSellerSide && !isBuyerSide) {
     throw new ApiError(403, 'Not authorized to reject this offer');
   }
-  if (isSellerSide && offer.status === OFFER_STATUSES.PENDING) {
+  if (isSellerSide && [OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED].includes(offer.status)) {
     await assertApprovedSellerProfile(offer.sellerId);
   }
   if (![OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED].includes(offer.status)) {
     throw new ApiError(400, `Cannot reject an offer in ${offer.status} state`);
+  }
+  if (offer.expiresAt && offer.expiresAt < new Date()) {
+    offer.status = OFFER_STATUSES.EXPIRED;
+    await offer.save();
+    throw new ApiError(400, 'This offer has expired');
   }
 
   offer.status = OFFER_STATUSES.REJECTED;
@@ -538,6 +551,11 @@ export async function counterOffer(offerId, actorUser, sellerTenantId, payload) 
   if (![OFFER_STATUSES.PENDING, OFFER_STATUSES.COUNTERED].includes(offer.status)) {
     throw new ApiError(400, `Cannot counter an offer in ${offer.status} state`);
   }
+  if (offer.expiresAt && offer.expiresAt < new Date()) {
+    offer.status = OFFER_STATUSES.EXPIRED;
+    await offer.save();
+    throw new ApiError(400, 'This offer has expired');
+  }
 
   const listing = await Listing.findById(offer.listingId);
   if (!listing) throw new ApiError(404, 'Listing not found');
@@ -551,7 +569,6 @@ export async function counterOffer(offerId, actorUser, sellerTenantId, payload) 
   const counterAmt = Number(payload.counterPrice);
   const recipientId = isSellerSide ? offer.buyerId : offer.sellerId;
 
-  offer.previousOfferId = offer._id;
   offer.counterPrice = counterAmt;
   offer.lastActionByRole = actorRole;
   offer.negotiationRound = (offer.negotiationRound || 1) + 1;

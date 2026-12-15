@@ -45,6 +45,7 @@ import { ProductCard } from '../../components/public/ProductCard';
 import { ViewportVideo } from '../../components/common/ViewportVideo';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { usePageMeta } from '../../utils/usePageMeta';
+import { prefetchRoute } from '../../utils/routeLoaders';
 import type { ListingItem } from '../../types/seller.types';
 
 const CATEGORIES = [
@@ -126,7 +127,14 @@ const DEFAULT_CITY_OPTIONS = [
   'Kolkata',
 ];
 
-const QUICK_TAGS = ['Mobiles', 'Fashion', 'Laptops', 'Cars', 'Furniture', 'Electronics'];
+const QUICK_TAGS = [
+  { label: 'Mobiles', category: 'Mobiles & Tablets' },
+  { label: 'Fashion', category: 'Fashion' },
+  { label: 'Laptops', category: 'Computers & Laptops' },
+  { label: 'Cars', category: 'Vehicles' },
+  { label: 'Furniture', category: 'Furniture' },
+  { label: 'Electronics', category: 'Electronics' },
+];
 
 const VOICE_EXAMPLES = [
   {
@@ -175,19 +183,19 @@ const CURATED_BANNERS = [
     title: 'Tech & Gadgets',
     desc: 'Verified phones, laptops & audio gear.',
     image: '/images/cat-electronics.jpg',
-    to: '/?q=Electronics',
+    to: '/?category=Electronics#listings-results',
   },
   {
     title: 'Fashion & Style',
     desc: 'Curated outfits, bags & accessories.',
     image: '/images/cat-fashion.jpg',
-    to: '/?q=Fashion',
+    to: '/?category=Fashion#listings-results',
   },
   {
     title: 'Aesthetic Home',
     desc: 'Modern furniture & cozy decor pieces.',
     image: '/images/cat-furniture.jpg',
-    to: '/?q=Furniture',
+    to: '/?category=Furniture#listings-results',
   },
 ];
 
@@ -208,7 +216,7 @@ const SELECTED_WORK_LEFT: SelectedWorkItem[] = [
     id: 'work-strategy-motion',
     caption: 'Without strategy, even beautiful design is just noise — classic Pontiac motion study',
     aspect: 'tall',
-    to: '/?q=Cars',
+    to: '/?category=Vehicles#listings-results',
     image: '/images/selected-work-1-poster.jpg',
     video: '/videos/selected-work-1.mp4',
     fallbackVideo: 'https://v1.pinimg.com/videos/iht/expMp4/31/f6/48/31f648ea8e69c61c71c7891aaa382fc8_720w.mp4',
@@ -217,7 +225,7 @@ const SELECTED_WORK_LEFT: SelectedWorkItem[] = [
     id: 'work-living-objects',
     caption: 'Sculptural home accents and textured lounge pieces crafted for modern spaces',
     aspect: 'compact',
-    to: '/?q=Furniture',
+    to: '/?category=Furniture#listings-results',
     image: '/images/selected-work-3-poster.jpg',
     video: '/videos/selected-work-3.mp4',
     fallbackVideo: 'https://v1.pinimg.com/videos/iht/expMp4/e4/1e/08/e41e0861d9ac6d2c8f939935e199bbcb_720w.mp4',
@@ -226,7 +234,7 @@ const SELECTED_WORK_LEFT: SelectedWorkItem[] = [
     id: 'work-boutique-collection',
     caption: 'New in store — cozy tailored layers, plaid textures and curated boutique looks',
     aspect: 'compact',
-    to: '/?q=Fashion',
+    to: '/?category=Fashion#listings-results',
     image: '/images/selected-work-5-poster.jpg',
     video: '/videos/selected-work-5.mp4',
     fallbackVideo: 'https://v1.pinimg.com/videos/iht/expMp4/30/54/a6/3054a61b96103ffa52ee09f2aa09072c_720w.mp4',
@@ -238,7 +246,7 @@ const SELECTED_WORK_RIGHT: SelectedWorkItem[] = [
     id: 'work-fashion-archive',
     caption: 'Interactive 3D fashion & sneaker showcase — shop curated street style effortlessly',
     aspect: 'tall',
-    to: '/?q=Fashion',
+    to: '/?category=Fashion#listings-results',
     image: '/images/selected-work-2-poster.jpg',
     video: '/videos/selected-work-2.mp4',
     fallbackVideo: 'https://v1.pinimg.com/videos/iht/expMp4/28/52/db/2852dbfb5898179374986022459a0258_720w.mp4',
@@ -247,7 +255,7 @@ const SELECTED_WORK_RIGHT: SelectedWorkItem[] = [
     id: 'work-architectural-living',
     caption: 'Modern residential spaces & architectural living inspirations curated near you',
     aspect: 'tall',
-    to: '/?q=Furniture',
+    to: '/?category=Furniture#listings-results',
     image: '/images/selected-work-4-poster.jpg',
     video: '/videos/selected-work-4.mp4',
     fallbackVideo: 'https://v1.pinimg.com/videos/iht/expMp4/73/b8/d3/73b8d36352e202cd794c911a3634fd04_720w.mp4',
@@ -479,7 +487,10 @@ export function HomePage() {
         setPublicListings(listRes.data.data.items || []);
         setDiscovery(discRes.data.data);
       })
-      .catch(() => setPublicListings([]))
+      .catch(() => {
+        setPublicListings([]);
+        setSavedNotice('Could not refresh marketplace listings right now. Try reloading.');
+      })
       .finally(() => setLoadingListings(false));
   }, [queryTerm, categoryFilter, cityFilter, pincodeFilter, latFilter, lngFilter, radiusFilter, condition, minPrice, maxPrice, includeSold, sort]);
 
@@ -489,22 +500,26 @@ export function HomePage() {
       return;
     }
     const label = [categoryFilter || 'All', queryTerm || '', cityFilter || ''].filter(Boolean).join(' · ') || 'My Local Search';
-    await marketplaceApi.createSavedSearch({
-      name: label.slice(0, 80),
-      query: queryTerm,
-      category: categoryFilter || 'ALL',
-      city: cityFilter,
-      pincode: pincodeFilter,
-      condition,
-      minPrice: minPrice ? Number(minPrice) : null,
-      maxPrice: maxPrice ? Number(maxPrice) : null,
-      radiusKm: radiusFilter ? Number(radiusFilter) : null,
-      lat: latFilter ? Number(latFilter) : null,
-      lng: lngFilter ? Number(lngFilter) : null,
-      alertsEnabled: true,
-      frequency: 'INSTANT',
-    });
-    setSavedNotice(`Saved "${label}" — alerts active in Saved Searches.`);
+    try {
+      await marketplaceApi.createSavedSearch({
+        name: label.slice(0, 80),
+        query: queryTerm,
+        category: categoryFilter || 'ALL',
+        city: cityFilter,
+        pincode: pincodeFilter,
+        condition,
+        minPrice: minPrice ? Number(minPrice) : null,
+        maxPrice: maxPrice ? Number(maxPrice) : null,
+        radiusKm: radiusFilter ? Number(radiusFilter) : null,
+        lat: latFilter ? Number(latFilter) : null,
+        lng: lngFilter ? Number(lngFilter) : null,
+        alertsEnabled: true,
+        frequency: 'INSTANT',
+      });
+      setSavedNotice(`Saved "${label}" — alerts active in Saved Searches.`);
+    } catch {
+      setSavedNotice('Could not save this search alert right now.');
+    }
   };
 
   const handleApplyStructuredAiSearch = () => {
@@ -531,7 +546,7 @@ export function HomePage() {
       {/* Editorial Full-Bleed Video Hero Banner */}
       <section className="relative flex min-h-[520px] items-center overflow-hidden border-b border-[var(--color-border)]/70 transition-colors duration-200 lg:min-h-[600px]">
         <ViewportVideo
-          preload="auto"
+          poster="/images/hero-bg-poster.jpg"
           aria-hidden="true"
           className="motion-silk-video absolute inset-0 h-full w-full object-cover object-right md:object-center"
           sources={[
@@ -565,11 +580,11 @@ export function HomePage() {
             <div className="mt-6 flex max-w-xl flex-wrap gap-2">
               {QUICK_TAGS.map((tag) => (
                 <Link
-                  key={tag}
-                  to={`/?q=${encodeURIComponent(tag)}`}
+                  key={tag.label}
+                  to={`/?category=${encodeURIComponent(tag.category)}#listings-results`}
                   className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)]/95 px-3.5 py-1.5 text-xs font-medium text-[var(--color-text)] shadow-xs transition hover:-translate-y-0.5 hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
                 >
-                  {tag}
+                  {tag.label}
                 </Link>
               ))}
             </div>
@@ -577,6 +592,8 @@ export function HomePage() {
             <div className="mt-8 flex flex-wrap items-center gap-3.5">
               <Link
                 to="/register"
+                onMouseEnter={() => prefetchRoute('/register')}
+                onFocus={() => prefetchRoute('/register')}
                 className="btn-primary inline-flex items-center gap-2 rounded-full px-6 py-3.5 text-sm font-semibold shadow-lg transition hover:-translate-y-0.5"
               >
                 <span>Start Buying &amp; Selling</span>
@@ -584,6 +601,8 @@ export function HomePage() {
               </Link>
               <Link
                 to="/voice-assistant"
+                onMouseEnter={() => prefetchRoute('/voice-assistant')}
+                onFocus={() => prefetchRoute('/voice-assistant')}
                 className="btn-soft inline-flex items-center gap-2 rounded-full px-6 py-3.5 text-sm font-semibold shadow-sm transition hover:-translate-y-0.5"
               >
                 <Mic className="h-4 w-4 text-[var(--color-primary)]" />
@@ -611,7 +630,7 @@ export function HomePage() {
                   </span>
                 </div>
                 <Link
-                  to="/?q=Electronics"
+                  to="/?category=Electronics#listings-results"
                   className="inline-flex items-center gap-0.5 text-xs font-semibold text-[var(--color-primary)] transition hover:underline"
                 >
                   <span>Tech</span>
@@ -621,7 +640,6 @@ export function HomePage() {
 
               <div className="overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]">
                 <ViewportVideo
-                  preload="auto"
                   poster="/images/hero-speaker-poster.jpg"
                   aria-label="Featured Bluetooth speaker interactive showcase"
                   className="aspect-[4/3] w-full object-cover"
@@ -1265,14 +1283,18 @@ export function HomePage() {
                 {/* Quick Voice Shortcut Chips */}
                 <div className="mt-5 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                   {[
-                    { label: 'Mobile Phones', q: 'Mobiles' },
-                    { label: 'Second Hand Cars', q: 'Cars' },
-                    { label: 'Trendy Clothes', q: 'Fashion' },
-                    { label: 'Any Product', q: 'All' },
+                    { label: 'Mobile Phones', category: 'Mobiles & Tablets' },
+                    { label: 'Second Hand Cars', category: 'Vehicles' },
+                    { label: 'Trendy Clothes', category: 'Fashion' },
+                    { label: 'Any Product', category: 'ALL' },
                   ].map((chip) => (
                     <Link
                       key={chip.label}
-                      to={chip.q === 'All' ? '/?sort=featured' : `/?q=${encodeURIComponent(chip.q)}`}
+                      to={
+                        chip.category === 'ALL'
+                          ? '/?sort=featured#listings-results'
+                          : `/?category=${encodeURIComponent(chip.category)}#listings-results`
+                      }
                       className="inline-flex items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--color-text)] shadow-xs transition hover:-translate-y-0.5 hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
                     >
                       {chip.label}
@@ -1489,7 +1511,7 @@ export function HomePage() {
 
           <div className="mt-16 flex justify-center sm:mt-24">
             <Link
-              to="/?q=All"
+              to="/?sort=featured#listings-results"
               className="inline-flex items-center justify-center rounded-full border border-[#ffc2dc]/45 px-8 py-4 text-sm font-medium text-white transition-all duration-300 hover:border-white hover:bg-white hover:text-[#6e0f38] sm:text-base"
             >
               View all projects
@@ -1543,7 +1565,7 @@ export function HomePage() {
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               <Link
-                to="/?q=Cars"
+                to="/?category=Vehicles#listings-results"
                 className="btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
               >
                 <span>Explore Rides</span>
@@ -1597,6 +1619,8 @@ export function HomePage() {
             </div>
             <Link
               to="/safety"
+              onMouseEnter={() => prefetchRoute('/safety')}
+              onFocus={() => prefetchRoute('/safety')}
               className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff4d8d] to-[#e91e63] px-5 py-2.5 text-xs font-bold text-white shadow-md transition hover:-translate-y-0.5 hover:brightness-105"
             >
               <span>Trust &amp; Safety Center</span>
@@ -1652,6 +1676,8 @@ export function HomePage() {
                 <Link
                   key={panel.title}
                   to={panel.to}
+                  onMouseEnter={() => prefetchRoute(panel.to)}
+                  onFocus={() => prefetchRoute(panel.to)}
                   className="group relative flex flex-col items-center justify-between rounded-3xl border border-[var(--color-border)] bg-[linear-gradient(180deg,var(--color-surface)_0%,var(--color-surface-soft)_100%)] p-5 text-center shadow-xs transition hover:-translate-y-1 hover:border-[var(--color-primary)] hover:shadow-lg"
                 >
                   <span

@@ -118,14 +118,19 @@ export function ProfilePage() {
   };
 
   const handleExportData = async () => {
-    const res = await marketplaceApi.exportAccountData();
-    const blob = new Blob([JSON.stringify(res.data.data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `swayysl-account-export.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setErrorMessage('');
+    try {
+      const res = await marketplaceApi.exportAccountData();
+      const blob = new Blob([JSON.stringify(res.data.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `swayysl-account-export.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setErrorMessage('Could not export account data.');
+    }
   };
 
   return (
@@ -218,8 +223,12 @@ export function ProfilePage() {
                 type="button"
                 onClick={async () => {
                   if (!a._id) return;
-                  const res = await marketplaceApi.deleteAddress(a._id);
-                  if (user) setUser({ ...user, savedAddresses: res.data.data.savedAddresses || [] });
+                  try {
+                    const res = await marketplaceApi.deleteAddress(a._id);
+                    if (user) setUser({ ...user, savedAddresses: res.data.data.savedAddresses || [] });
+                  } catch {
+                    setErrorMessage('Could not remove saved address.');
+                  }
                 }}
                 className="text-red-600"
               >
@@ -261,12 +270,17 @@ export function ProfilePage() {
           <button
             type="button"
             onClick={async () => {
-              const res = await marketplaceApi.updatePreferences({
-                notificationPreferences: { savedSearchAlerts, priceDropAlerts },
-                privacyPreferences: { shareActivityForRecommendations: shareActivity },
-              });
-              setUser(res.data.data.user);
-              setStatusMessage('Privacy & alert preferences updated.');
+              setErrorMessage('');
+              try {
+                const res = await marketplaceApi.updatePreferences({
+                  notificationPreferences: { savedSearchAlerts, priceDropAlerts },
+                  privacyPreferences: { shareActivityForRecommendations: shareActivity },
+                });
+                setUser(res.data.data.user);
+                setStatusMessage('Privacy & alert preferences updated.');
+              } catch {
+                setErrorMessage('Could not save privacy and notification preferences.');
+              }
             }}
             className="btn-primary rounded-full px-5 py-2 text-xs font-bold"
           >
@@ -290,8 +304,16 @@ export function ProfilePage() {
             <button
               type="button"
               onClick={async () => {
-                await marketplaceApi.requestAccountDeletion({ password: deletePassword, reason: 'User requested' });
-                await logout();
+                setErrorMessage('');
+                try {
+                  await marketplaceApi.requestAccountDeletion({ password: deletePassword, reason: 'User requested' });
+                  await logout();
+                } catch (err: unknown) {
+                  setErrorMessage(
+                    (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+                      'Account deletion verification failed.'
+                  );
+                }
               }}
               className="rounded-full bg-red-600 px-4 py-1.5 font-bold text-white"
             >

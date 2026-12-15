@@ -71,6 +71,19 @@ export const acceptDeal = asyncHandler(async (req, res) => {
   res.status(200).json(new ApiResponse(200, { deal }, 'Deal confirmed by both participants'));
 });
 
+// @desc    Seller confirms negotiated deal and reserves listing inventory
+// @route   PATCH /api/deals/:id/seller-confirm
+// @access  Private (Approved Seller)
+export const confirmSellerDeal = asyncHandler(async (req, res) => {
+  const deal = await dealService.confirmSellerDeal(
+    req.params.id,
+    req.user,
+    req.sellerTenantId,
+    req.body
+  );
+  res.status(200).json(new ApiResponse(200, { deal }, 'Seller deal confirmation recorded'));
+});
+
 // @desc    Reject Deal Proposal Request From Counterparty
 // @route   PATCH /api/deals/:id/reject
 // @access  Private (Deal Buyer or Seller)

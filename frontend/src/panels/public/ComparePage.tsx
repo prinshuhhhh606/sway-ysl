@@ -16,6 +16,7 @@ export function ComparePage() {
 
   const { compareIds, removeFromCompare, clearCompare } = useCompare();
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [data, setData] = useState<{
     items: ListingItem[];
     specKeys: string[];
@@ -30,10 +31,11 @@ export function ComparePage() {
       return;
     }
     setLoading(true);
+    setError('');
     marketplaceApi
       .compareListings(compareIds)
       .then((res) => setData(res.data.data))
-      .catch(() => {})
+      .catch(() => setError('Could not load product comparison details.'))
       .finally(() => setLoading(false));
   }, [compareIds]);
 
@@ -41,6 +43,11 @@ export function ComparePage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-10 sm:px-6">
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+          {error}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-serif-display flex items-center gap-2 text-3xl font-bold text-[var(--color-text)]">

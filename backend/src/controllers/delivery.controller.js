@@ -62,6 +62,7 @@ export const bookDelivery = asyncHandler(async (req, res) => {
   const result = await deliveryService.createDeliveryBooking(req.user, req.body, {
     ip: req.ip,
     userAgent: req.get('user-agent') || '',
+    idempotencyKey: req.headers['idempotency-key']?.toString().trim() || '',
   });
   const statusCode = result.idempotent ? 200 : 201;
   res

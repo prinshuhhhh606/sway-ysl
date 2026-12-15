@@ -13,7 +13,22 @@ import {
   useCustomerToast,
 } from '../../components/customer/CustomerUi';
 
-const CATEGORIES = ['ALL', 'Mobiles', 'Electronics', 'Laptops', 'Cars', 'Bikes', 'Furniture', 'Fashion', 'Books'];
+const CATEGORIES = [
+  'ALL',
+  'Mobiles & Tablets',
+  'Electronics',
+  'Computers & Laptops',
+  'Vehicles',
+  'Furniture',
+  'Home Appliances',
+  'Fashion',
+  'Books & Hobbies',
+  'Sports Equipment',
+  'Properties',
+  'Jobs',
+  'Services',
+  'Pets',
+];
 
 export function CustomerSavedSearchesPage() {
   usePageMeta({

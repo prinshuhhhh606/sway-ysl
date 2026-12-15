@@ -17,10 +17,17 @@ export const DEAL_METHODS = Object.freeze({
 // @access  Internal (Direct Deal Flow)
 // Ye constants Deal model ke 'deal status enum' operation se related hai — direct deal ke confirmation aur cancellation states define karta hai.
 export const DEAL_STATUSES = Object.freeze({
+  NEGOTIATING: 'NEGOTIATING',
   PENDING_CONFIRMATION: 'PENDING_CONFIRMATION',
+  SELLER_CONFIRMED: 'SELLER_CONFIRMED',
+  CUSTOMER_PROCEEDING: 'CUSTOMER_PROCEEDING',
+  ORDER_CREATED: 'ORDER_CREATED',
+  PAYMENT_PENDING: 'PAYMENT_PENDING',
+  PAYMENT_CONFIRMED: 'PAYMENT_CONFIRMED',
   CONFIRMED: 'CONFIRMED',
   REJECTED: 'REJECTED',
   CANCELLED: 'CANCELLED',
+  EXPIRED: 'EXPIRED',
   COMPLETED: 'COMPLETED',
 });
 
@@ -91,12 +98,18 @@ const dealSchema = new mongoose.Schema(
       ref: 'Offer',
       default: null,
     },
+    orderId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Order',
+      default: null,
+    },
     conversationId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Conversation',
       default: null,
     },
     finalAgreedPrice: { type: Number, required: true, min: 1 },
+    agreedPrice: { type: Number, min: 1, default: null },
     currency: { type: String, enum: ['INR'], default: 'INR', required: true },
     status: { type: String, enum: Object.values(DEAL_STATUSES), index: true },
     expiresAt: { type: Date, default: null, index: true },
@@ -119,6 +132,10 @@ const dealSchema = new mongoose.Schema(
     cancellationReason: { type: String, trim: true, default: '', maxlength: 500 },
     buyerConfirmedAt: { type: Date, default: null },
     sellerConfirmedAt: { type: Date, default: null },
+    confirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    confirmedAt: { type: Date, default: null },
+    customerProceededAt: { type: Date, default: null },
+    orderCreatedAt: { type: Date, default: null },
     buyerCompletedAt: { type: Date, default: null },
     sellerCompletedAt: { type: Date, default: null },
     completionClaimedAt: { type: Date, default: null },

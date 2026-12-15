@@ -17,7 +17,7 @@ import { deliveryApi } from '../../api/delivery.api';
 import { sellerApi } from '../../api/seller.api';
 import { useSellerSocket } from '../../context/SellerSocketContext';
 import { usePageMeta } from '../../utils/usePageMeta';
-import type { DeliveryBookingItem, OrderItem } from '../../types/seller.types';
+import type { DeliveryBookingItem, DeliveryRequestItem, OrderItem } from '../../types/seller.types';
 
 function badgeColor(status: string): string {
   if (status === 'DELIVERED' || status === 'PICKED_UP') {
@@ -40,20 +40,35 @@ export function SellerDeliveriesPage() {
 
   const { onLogisticsDeliveryUpdated } = useSellerSocket();
   const [deliveries, setDeliveries] = useState<DeliveryBookingItem[]>([]);
+  const [deliveryRequests, setDeliveryRequests] = useState<DeliveryRequestItem[]>([]);
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'ACTIVE' | 'AWAITING_CUSTOMER' | 'COMPLETED'>('ACTIVE');
+  const [feedback, setFeedback] = useState('');
+  const [tab, setTab] = useState<'ACTIVE' | 'REQUESTS' | 'AWAITING_CUSTOMER' | 'COMPLETED'>('ACTIVE');
+
+  const [feeInputs, setFeeInputs] = useState<Record<string, string>>({});
+  const [etaDaysInputs, setEtaDaysInputs] = useState<Record<string, string>>({});
+  const [counterForms, setCounterForms] = useState<
+    Record<string, { meetingLocation: string; proposedDate: string; proposedTime: string }>
+  >({});
+  const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
+  const [rejectInputs, setRejectInputs] = useState<Record<string, string>>({});
+  const [busyReqId, setBusyReqId] = useState('');
 
   const loadData = useCallback(async () => {
     setError('');
     try {
-      const [delRes, ordRes] = await Promise.all([
+      const [delRes, ordRes, reqRes] = await Promise.all([
         deliveryApi.getSellerDeliveries(),
         sellerApi.getSellerOrders(),
+        deliveryApi.getSellerDeliveryRequests().catch(() => null),
       ]);
       setDeliveries(delRes.data.data.deliveries || []);
       setOrders(ordRes.data.data.items || []);
+      if (reqRes?.data?.data?.deliveryRequests) {
+        setDeliveryRequests(reqRes.data.data.deliveryRequests);
+      }
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -63,6 +78,75 @@ export function SellerDeliveriesPage() {
       setLoading(false);
     }
   }, []);
+
+  const handleAcceptRequest = async (req: DeliveryRequestItem, useCounter = false) => {
+    setBusyReqId(req._id);
+    setFeedback('');
+    try {
+      const counter = counterForms[req._id];
+      const payload =
+        req.deliveryMethod === 'SELLER_DELIVERY'
+          ? {
+              deliveryCharge: Number(feeInputs[req._id] ?? req.deliveryCharge ?? 0),
+              estimatedDays: Number(etaDaysInputs[req._id] || 3),
+            }
+          : req.deliveryMethod === 'MUTUAL_ARRANGEMENT' && useCounter && counter
+            ? {
+                meetingLocation: counter.meetingLocation || req.mutualArrangement?.meetingLocation,
+                proposedDate: counter.proposedDate || req.mutualArrangement?.proposedDate,
+                proposedTime: counter.proposedTime || req.mutualArrangement?.proposedTime,
+              }
+            : {};
+      await deliveryApi.acceptDeliveryRequest(req._id, payload);
+      setFeedback(`Updated delivery request #${req.orderReference}.`);
+      await loadData();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not accept delivery request.'
+      );
+    } finally {
+      setBusyReqId('');
+    }
+  };
+
+  const handleRejectRequest = async (req: DeliveryRequestItem) => {
+    const reason = (rejectInputs[req._id] || 'Unavailable for selected delivery method').trim();
+    setBusyReqId(req._id);
+    try {
+      await deliveryApi.rejectDeliveryRequest(req._id, reason);
+      setFeedback(`Declined delivery request #${req.orderReference}.`);
+      await loadData();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not reject delivery request.'
+      );
+    } finally {
+      setBusyReqId('');
+    }
+  };
+
+  const handleVerifyHandoverOtp = async (req: DeliveryRequestItem) => {
+    const otp = (otpInputs[req._id] || '').trim();
+    if (!/^[0-9]{6}$/.test(otp)) {
+      setError('Enter the 6-digit handover OTP shown by the buyer.');
+      return;
+    }
+    setBusyReqId(req._id);
+    try {
+      await deliveryApi.verifyHandoverOtp(req._id, otp);
+      setFeedback(`Handover verified for #${req.orderReference}! Order marked Delivered.`);
+      await loadData();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Invalid handover OTP.'
+      );
+    } finally {
+      setBusyReqId('');
+    }
+  };
 
   useEffect(() => {
     loadData();
@@ -78,6 +162,13 @@ export function SellerDeliveriesPage() {
   const activeDeliveries = useMemo(
     () => deliveries.filter((d) => !['DELIVERED', 'CANCELLED', 'REFUNDED', 'FAILED'].includes(d.status)),
     [deliveries]
+  );
+  const pendingConfirmRequests = useMemo(
+    () =>
+      deliveryRequests.filter(
+        (r) => r.deliveryMethod !== 'SWAYYSL_DELIVERY' && !['REJECTED', 'CANCELLED'].includes(r.deliveryStatus)
+      ),
+    [deliveryRequests]
   );
   const completedDeliveries = useMemo(
     () => deliveries.filter((d) => ['DELIVERED', 'CANCELLED', 'REFUNDED', 'FAILED'].includes(d.status)),
@@ -150,6 +241,7 @@ export function SellerDeliveriesPage() {
         {(
           [
             ['ACTIVE', `Active Riders & Pickups (${activeDeliveries.length})`],
+            ['REQUESTS', `Delivery & Pickup Confirmations (${pendingConfirmRequests.length})`],
             ['AWAITING_CUSTOMER', `Confirmed / Awaiting Method (${awaitingOrders.length})`],
             ['COMPLETED', `Completed & Closed (${completedDeliveries.length})`],
           ] as const
@@ -169,6 +261,12 @@ export function SellerDeliveriesPage() {
         ))}
       </div>
 
+      {feedback && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-semibold text-emerald-800">
+          {feedback}
+        </div>
+      )}
+
       {error && (
         <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-700">
           {error}
@@ -179,6 +277,247 @@ export function SellerDeliveriesPage() {
         <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
           Loading seller deliveries...
         </div>
+      ) : tab === 'REQUESTS' ? (
+        pendingConfirmRequests.length === 0 ? (
+          <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+            No pending Seller Delivery, Self Pickup, or Mutual Arrangement requests right now.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {pendingConfirmRequests.map((req) => {
+              const linkedOrder = typeof req.orderId === 'object' ? req.orderId : null;
+              const isPaidOrder = linkedOrder?.paymentStatus === 'PAID';
+              return (
+                <div key={req._id} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs space-y-3 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <p className="text-sm font-extrabold text-slate-900">
+                        Order #{req.orderReference} · {req.deliveryMethod.replace(/_/g, ' ')}
+                      </p>
+                      <p className="text-slate-500">
+                        Item: {typeof req.listingId === 'object' ? req.listingId?.title : 'Listing'} · Buyer:{' '}
+                        {typeof req.buyerId === 'object' ? req.buyerId?.name : 'Customer'}
+                      </p>
+                    </div>
+                    <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${badgeColor(req.deliveryStatus)}`}>
+                      {req.deliveryStatus.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+
+                  {req.deliveryMethod === 'SELLER_DELIVERY' && (
+                    <div className="rounded-2xl bg-slate-50 p-3 space-y-2">
+                      <p>
+                        <strong>Drop-off:</strong> {req.deliveryAddress?.fullName} — {req.deliveryAddress?.addressLine},{' '}
+                        {req.deliveryAddress?.city} {req.deliveryAddress?.postalCode}
+                      </p>
+                      {req.deliveryStatus === 'PENDING_SELLER_CONFIRMATION' && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="number"
+                            min="0"
+                            value={feeInputs[req._id] ?? String(req.deliveryCharge ?? 0)}
+                            onChange={(e) => setFeeInputs((p) => ({ ...p, [req._id]: e.target.value }))}
+                            placeholder="Delivery Fee (₹)"
+                            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 w-36"
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            max="30"
+                            value={etaDaysInputs[req._id] ?? '3'}
+                            onChange={(e) => setEtaDaysInputs((p) => ({ ...p, [req._id]: e.target.value }))}
+                            placeholder="Est Days"
+                            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 w-28"
+                          />
+                          <button
+                            type="button"
+                            disabled={busyReqId === req._id}
+                            onClick={() => handleAcceptRequest(req)}
+                            className="rounded-full bg-orange-600 px-4 py-1.5 font-bold text-white"
+                          >
+                            Accept &amp; Quote Fee
+                          </button>
+                          <input
+                            type="text"
+                            value={rejectInputs[req._id] || ''}
+                            onChange={(e) => setRejectInputs((p) => ({ ...p, [req._id]: e.target.value }))}
+                            placeholder="Reject reason"
+                            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5"
+                          />
+                          <button
+                            type="button"
+                            disabled={busyReqId === req._id}
+                            onClick={() => handleRejectRequest(req)}
+                            className="rounded-full bg-red-600 px-3.5 py-1.5 font-bold text-white"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      )}
+                      {req.chargeApprovalStatus === 'PENDING_BUYER_APPROVAL' && (
+                        <p className="font-semibold text-amber-700">
+                          Waiting for Buyer to approve proposed ₹{req.deliveryCharge} delivery fee.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {req.deliveryMethod === 'SELF_PICKUP' && (
+                    <div className="rounded-2xl bg-slate-50 p-3 space-y-2">
+                      <p>
+                        <strong>Requested Pickup Slot:</strong> {req.pickupSchedule?.preferredDate} ·{' '}
+                        {req.pickupSchedule?.timeSlot}
+                      </p>
+                      {req.deliveryStatus === 'PENDING_SELLER_CONFIRMATION' && (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={busyReqId === req._id}
+                            onClick={() => handleAcceptRequest(req)}
+                            className="rounded-full bg-emerald-600 px-4 py-1.5 font-bold text-white"
+                          >
+                            Confirm Pickup Slot &amp; Issue OTP
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyReqId === req._id}
+                            onClick={() => handleRejectRequest(req)}
+                            className="rounded-full bg-red-600 px-3.5 py-1.5 font-bold text-white"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {req.deliveryMethod === 'MUTUAL_ARRANGEMENT' && (
+                    <div className="rounded-2xl bg-slate-50 p-3 space-y-2">
+                      <p>
+                        <strong>Proposed Meetup:</strong> {req.mutualArrangement?.meetingLocation} on{' '}
+                        {req.mutualArrangement?.proposedDate} at {req.mutualArrangement?.proposedTime}
+                      </p>
+                      {req.deliveryStatus === 'PENDING_SELLER_CONFIRMATION' && (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={busyReqId === req._id}
+                              onClick={() => handleAcceptRequest(req, false)}
+                              className="rounded-full bg-emerald-600 px-4 py-1.5 font-bold text-white"
+                            >
+                              Accept Meetup Proposal
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyReqId === req._id}
+                              onClick={() => handleRejectRequest(req)}
+                              className="rounded-full bg-red-600 px-3.5 py-1.5 font-bold text-white"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                          <div className="grid gap-2 sm:grid-cols-4 pt-1">
+                            <input
+                              value={
+                                counterForms[req._id]?.meetingLocation ??
+                                req.mutualArrangement?.meetingLocation ??
+                                ''
+                              }
+                              onChange={(e) =>
+                                setCounterForms((p) => ({
+                                  ...p,
+                                  [req._id]: {
+                                    meetingLocation: e.target.value,
+                                    proposedDate:
+                                      p[req._id]?.proposedDate ?? req.mutualArrangement?.proposedDate ?? '',
+                                    proposedTime:
+                                      p[req._id]?.proposedTime ?? req.mutualArrangement?.proposedTime ?? '',
+                                  },
+                                }))
+                              }
+                              placeholder="Counter Location"
+                              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5"
+                            />
+                            <input
+                              type="date"
+                              value={
+                                counterForms[req._id]?.proposedDate ?? req.mutualArrangement?.proposedDate ?? ''
+                              }
+                              onChange={(e) =>
+                                setCounterForms((p) => ({
+                                  ...p,
+                                  [req._id]: {
+                                    meetingLocation:
+                                      p[req._id]?.meetingLocation ?? req.mutualArrangement?.meetingLocation ?? '',
+                                    proposedDate: e.target.value,
+                                    proposedTime:
+                                      p[req._id]?.proposedTime ?? req.mutualArrangement?.proposedTime ?? '',
+                                  },
+                                }))
+                              }
+                              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5"
+                            />
+                            <input
+                              value={
+                                counterForms[req._id]?.proposedTime ?? req.mutualArrangement?.proposedTime ?? ''
+                              }
+                              onChange={(e) =>
+                                setCounterForms((p) => ({
+                                  ...p,
+                                  [req._id]: {
+                                    meetingLocation:
+                                      p[req._id]?.meetingLocation ?? req.mutualArrangement?.meetingLocation ?? '',
+                                    proposedDate:
+                                      p[req._id]?.proposedDate ?? req.mutualArrangement?.proposedDate ?? '',
+                                    proposedTime: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Counter Time"
+                              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyReqId === req._id}
+                              onClick={() => handleAcceptRequest(req, true)}
+                              className="rounded-full bg-orange-600 px-3 py-1.5 font-bold text-white"
+                            >
+                              Send Counter-Proposal
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {isPaidOrder &&
+                    ['SELF_PICKUP', 'MUTUAL_ARRANGEMENT'].includes(req.deliveryMethod) &&
+                    !req.pickupOtpVerifiedAt && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-orange-200 bg-orange-50 p-3">
+                        <span className="font-bold text-orange-900">Verify Buyer Handover OTP:</span>
+                        <input
+                          value={otpInputs[req._id] || ''}
+                          onChange={(e) => setOtpInputs((p) => ({ ...p, [req._id]: e.target.value }))}
+                          placeholder="6-digit OTP"
+                          maxLength={6}
+                          className="rounded-xl border border-orange-200 bg-white px-3 py-1.5 font-mono w-32"
+                        />
+                        <button
+                          type="button"
+                          disabled={busyReqId === req._id}
+                          onClick={() => handleVerifyHandoverOtp(req)}
+                          className="rounded-full bg-orange-600 px-4 py-1.5 font-bold text-white"
+                        >
+                          Verify OTP &amp; Mark Collected
+                        </button>
+                      </div>
+                    )}
+                </div>
+              );
+            })}
+          </div>
+        )
       ) : tab === 'AWAITING_CUSTOMER' ? (
         awaitingOrders.length === 0 ? (
           <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">

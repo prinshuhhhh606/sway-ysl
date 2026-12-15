@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -21,16 +21,8 @@ export function SellerLoginPage() {
   const navigate = useNavigate();
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState('');
-  const [googleEnabled, setGoogleEnabled] = useState(false);
   const [requires2fa, setRequires2fa] = useState(false);
   const [totpCode, setTotpCode] = useState('');
-
-  useEffect(() => {
-    sellerApi
-      .getProviders()
-      .then((res) => setGoogleEnabled(Boolean(res.data.data.googleLoginConfigured)))
-      .catch(() => setGoogleEnabled(false));
-  }, []);
 
   const {
     register,
@@ -55,7 +47,7 @@ export function SellerLoginPage() {
         return;
       }
       setSession(res.data.data.user, res.data.data.accessToken);
-      navigate('/seller', { replace: true });
+      navigate('/buyer', { replace: true });
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -178,16 +170,6 @@ export function SellerLoginPage() {
                   : 'Sign In to Seller Dashboard'}
             </button>
           </form>
-
-          {googleEnabled && (
-            <button
-              type="button"
-              onClick={() => sellerApi.getProviders()}
-              className="seller-btn-secondary mt-3 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold"
-            >
-              Continue with Google
-            </button>
-          )}
 
           <p className="mt-6 text-center text-sm text-slate-500">
             New to SWAYYSL Seller Studio?{' '}

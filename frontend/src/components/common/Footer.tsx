@@ -18,7 +18,7 @@ import {
 import { marketplaceApi } from '../../api/marketplace.api';
 import { getBackendOrigin } from '../../utils/mediaUrl';
 import { BrandBagMark } from './Navbar';
-import { ViewportVideo } from './ViewportVideo';
+import { prefetchRoute } from '../../utils/routeLoaders';
 
 export function Footer() {
   const navigate = useNavigate();
@@ -82,12 +82,14 @@ export function Footer() {
 
   return (
     <footer className="cv-auto relative overflow-hidden border-t border-[var(--color-border)] bg-[linear-gradient(160deg,color-mix(in_srgb,var(--color-hero-from)_96%,transparent)_0%,color-mix(in_srgb,var(--color-hero-via)_95%,transparent)_52%,color-mix(in_srgb,var(--color-bg)_98%,transparent)_100%)] text-[var(--color-text)] transition-colors duration-200">
-      {/* Viewport-Aware Ambient Silk Backdrop */}
-      <ViewportVideo
-        poster="/images/hero-bg-poster.jpg"
+      {/* Lightweight Poster Backdrop (avoids buffering 7MB+ video on every page) */}
+      <img
+        src="/images/hero-bg-poster.jpg"
+        alt=""
         aria-hidden="true"
-        className="motion-silk-video pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20"
-        sources={[{ src: '/videos/hero-bg.mp4', type: 'video/mp4' }]}
+        loading="lazy"
+        decoding="async"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-15"
       />
 
       <div className="relative z-10 mx-auto max-w-7xl px-4 pt-10 pb-8 sm:px-6 lg:pt-14">
@@ -269,15 +271,15 @@ export function Footer() {
                 <Briefcase className="h-4 w-4 text-[var(--color-primary)]" /> Workspace
               </h3>
               <ul className="mt-3 space-y-2 text-xs text-[var(--color-text-muted)]">
-                <li><Link to="/buyer" className="transition hover:text-[var(--color-primary)]">Customer Panel</Link></li>
-                <li><Link to="/buyer/delivery" className="transition hover:text-[var(--color-primary)]">Book Delivery Vehicle</Link></li>
-                <li><Link to="/seller" className="transition hover:text-[var(--color-primary)]">Seller Panel</Link></li>
-                <li><Link to="/seller/register" className="transition hover:text-[var(--color-primary)]">Seller Register</Link></li>
-                <li><Link to="/rider/login" className="transition hover:text-[var(--color-primary)]">Delivery Partner Login</Link></li>
-                <li><Link to="/rider/register" className="transition hover:text-[var(--color-primary)]">Delivery Partner Register</Link></li>
-                <li><Link to="/admin" className="transition hover:text-[var(--color-primary)]">Admin Panel</Link></li>
-                <li><Link to="/super-admin" className="transition hover:text-[var(--color-primary)]">Super Admin Panel</Link></li>
-                <li><Link to="/login" className="transition hover:text-[var(--color-primary)]">Sign In / Register</Link></li>
+                <li><Link to="/buyer" onMouseEnter={() => prefetchRoute('/buyer')} className="transition hover:text-[var(--color-primary)]">Customer Panel</Link></li>
+                <li><Link to="/buyer/delivery" onMouseEnter={() => prefetchRoute('/buyer/delivery')} className="transition hover:text-[var(--color-primary)]">Book Delivery Vehicle</Link></li>
+                <li><Link to="/become-seller" onMouseEnter={() => prefetchRoute('/become-seller')} className="transition hover:text-[var(--color-primary)]">Seller Panel</Link></li>
+                <li><Link to="/seller/register" onMouseEnter={() => prefetchRoute('/seller/register')} className="transition hover:text-[var(--color-primary)]">Seller Register</Link></li>
+                <li><Link to="/rider/login" onMouseEnter={() => prefetchRoute('/rider/login')} className="transition hover:text-[var(--color-primary)]">Delivery Partner Login</Link></li>
+                <li><Link to="/rider/register" onMouseEnter={() => prefetchRoute('/rider/register')} className="transition hover:text-[var(--color-primary)]">Delivery Partner Register</Link></li>
+                <li><Link to="/admin" onMouseEnter={() => prefetchRoute('/admin')} className="transition hover:text-[var(--color-primary)]">Admin Panel</Link></li>
+                <li><Link to="/super-admin" onMouseEnter={() => prefetchRoute('/super-admin')} className="transition hover:text-[var(--color-primary)]">Super Admin Panel</Link></li>
+                <li><Link to="/login" onMouseEnter={() => prefetchRoute('/login')} className="transition hover:text-[var(--color-primary)]">Sign In / Register</Link></li>
               </ul>
             </div>
 

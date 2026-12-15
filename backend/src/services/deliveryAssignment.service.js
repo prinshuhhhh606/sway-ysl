@@ -62,6 +62,27 @@ export async function findNearestEligibleRider({ delivery, excludeRiderIds = [] 
 
   const scored = candidates
     .map((rider) => {
+      const cap = rider.dimensionsCapacity;
+      if (cap) {
+        const sortedItemDims = [
+          physicalSpecs.lengthCm,
+          physicalSpecs.widthCm,
+          physicalSpecs.heightCm,
+        ].sort((a, b) => b - a);
+        const sortedRiderDims = [
+          Number(cap.lengthCm || 0),
+          Number(cap.widthCm || 0),
+          Number(cap.heightCm || 0),
+        ].sort((a, b) => b - a);
+        if (
+          sortedRiderDims[0] > 0 &&
+          (sortedItemDims[0] > sortedRiderDims[0] ||
+            sortedItemDims[1] > sortedRiderDims[1] ||
+            sortedItemDims[2] > sortedRiderDims[2])
+        ) {
+          return null;
+        }
+      }
       const rLat = rider.currentLocation?.lat;
       const rLng = rider.currentLocation?.lng;
       let distKm = null;
@@ -246,4 +267,38 @@ export async function dispatchDeliveryToNextRider(deliveryId, { note = '', exclu
   });
 
   return updated;
+}
+
+// @desc    Trigger automatic dispatch for queued PENDING_ASSIGNMENT bookings when a verified rider comes online or frees up
+// @layer   Assignment Engine
+// @access  Internal
+// Ye helper rider ke online/free hote hi PENDING_ASSIGNMENT queue me wait kar rahi matching bookings ko auto-dispatch karta hai.
+export async function retryPendingDeliveriesForRider(rider) {
+  if (
+    !rider ||
+    rider.verificationStatus !== RIDER_VERIFICATION_STATUSES.APPROVED ||
+    !rider.isOnline ||
+    !rider.isAvailable ||
+    rider.activeDeliveryId
+  ) {
+    return null;
+  }
+
+  const queued = await Delivery.find({
+    status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+    vehicleType: rider.vehicleType,
+    rejectedRiderIds: { $ne: rider._id },
+  })
+    .sort({ createdAt: 1 })
+    .limit(5);
+
+  for (const candidateDelivery of queued) {
+    const dispatched = await dispatchDeliveryToNextRider(candidateDelivery._id, {
+      note: `Auto-dispatched once rider ${rider.fullName} came online/available`,
+    });
+    if (dispatched?.riderId && dispatched.riderId.toString() === rider._id.toString()) {
+      return dispatched;
+    }
+  }
+  return null;
 }

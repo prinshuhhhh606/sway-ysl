@@ -7,6 +7,7 @@ import { validate } from '../middleware/validate.middleware.js';
 import { switchActiveRoleSchema } from '../validators/auth.validator.js';
 import { updateProfileSchema } from '../validators/user.validator.js';
 import { USER_ROLES } from '../models/User.js';
+import { requireCustomerPanel, requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 
@@ -46,6 +47,7 @@ router.post(
 router.get(
   '/buyer-dashboard',
   authorizeRoles(USER_ROLES.BUYER),
+  requireCustomerPanel,
   userController.getBuyerDashboard
 );
 
@@ -56,6 +58,7 @@ router.get(
 router.get(
   '/seller-dashboard',
   resolveSellerTenant,
+  requireSellerPanel,
   requireApprovedSeller,
   userController.getSellerDashboard
 );

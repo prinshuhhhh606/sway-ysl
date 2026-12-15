@@ -167,10 +167,22 @@ export async function initiateDirectDeal(actorUser, sellerTenantId, payload) {
   if (listing.status === LISTING_STATUSES.SOLD || listing.inventoryStatus === INVENTORY_STATUSES.SOLD) {
     throw new ApiError(409, 'This listing has already been sold');
   }
-  if (listing.status !== LISTING_STATUSES.ACTIVE) {
+
+  const now = new Date();
+  const activeBuyerReservation = await Reservation.findOne({
+    listingId: listing._id,
+    buyerId: conversation.buyerId,
+    status: RESERVATION_STATUSES.ACTIVE,
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+  });
+
+  if (
+    listing.status !== LISTING_STATUSES.ACTIVE &&
+    !(listing.status === LISTING_STATUSES.RESERVED && activeBuyerReservation)
+  ) {
     throw new ApiError(400, 'Deal requests can only be started on active listings');
   }
-  if (listing.expiresAt && listing.expiresAt <= new Date()) {
+  if (listing.expiresAt && listing.expiresAt <= now) {
     throw new ApiError(409, 'This listing has expired');
   }
   if (
@@ -179,7 +191,7 @@ export async function initiateDirectDeal(actorUser, sellerTenantId, payload) {
   ) {
     throw new ApiError(400, 'Conversation participants do not match the listing');
   }
-  if (!hasAvailableInventory(listing)) {
+  if (!hasAvailableInventory(listing) && !activeBuyerReservation) {
     throw new ApiError(409, 'This listing is not currently available');
   }
 
@@ -200,7 +212,11 @@ export async function initiateDirectDeal(actorUser, sellerTenantId, payload) {
     offerDoc = await Offer.findOne({
       _id: offerId,
       listingId: listing._id,
-      conversationId: conversation._id,
+      $or: [
+        { conversationId: conversation._id },
+        { conversationId: null },
+        { conversationId: { $exists: false } },
+      ],
       buyerId: conversation.buyerId,
       sellerId: conversation.sellerId,
       status: OFFER_STATUSES.ACCEPTED,
@@ -232,10 +248,46 @@ export async function initiateDirectDeal(actorUser, sellerTenantId, payload) {
   }
 
   const activeDealKey = `${listing._id}:${conversation._id}`;
-  const existingOpenDeal = await Deal.findOne({ activeDealKey });
+  let existingOpenDeal = await Deal.findOne({ activeDealKey });
+  if (existingOpenDeal) {
+    const isTerminalStatus = [
+      DEAL_STATUSES.CANCELLED,
+      DEAL_STATUSES.REJECTED,
+      DEAL_STATUSES.EXPIRED,
+      DEAL_STATUSES.COMPLETED,
+    ].includes(existingOpenDeal.status);
+    const isExpiredPending =
+      [DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION].includes(
+        existingOpenDeal.status
+      ) &&
+      existingOpenDeal.expiresAt &&
+      existingOpenDeal.expiresAt <= now;
+
+    if (isTerminalStatus || isExpiredPending) {
+      await Deal.updateOne(
+        { _id: existingOpenDeal._id },
+        {
+          ...(isExpiredPending
+            ? {
+                $set: {
+                  status: DEAL_STATUSES.EXPIRED,
+                  completionStatus: DEAL_COMPLETION_STATUSES.CANCELLED,
+                  cancellationReason: 'Deal confirmation request expired',
+                  cancelledAt: now,
+                },
+              }
+            : {}),
+          $unset: { activeDealKey: 1 },
+        }
+      );
+      existingOpenDeal = null;
+    }
+  }
   if (existingOpenDeal) {
     if (
-      existingOpenDeal.status === DEAL_STATUSES.PENDING_CONFIRMATION &&
+      [DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION].includes(
+        existingOpenDeal.status
+      ) &&
       existingOpenDeal.initiatedBy?.toString() ===
         (isBuyerActor ? conversation.buyerId : conversation.sellerId).toString() &&
       existingOpenDeal.finalAgreedPrice === agreedPrice
@@ -265,7 +317,7 @@ export async function initiateDirectDeal(actorUser, sellerTenantId, payload) {
       conversationId: conversation._id,
       finalAgreedPrice: agreedPrice,
       currency: 'INR',
-      status: DEAL_STATUSES.PENDING_CONFIRMATION,
+      status: DEAL_STATUSES.NEGOTIATING,
       expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
       activeDealKey,
       dealMethod: Object.values(DEAL_METHODS).includes(dealMethod)
@@ -275,10 +327,10 @@ export async function initiateDirectDeal(actorUser, sellerTenantId, payload) {
       meetupLocation: meetupLocation.trim(),
       meetupNote: meetupNote.trim(),
       buyerConfirmedAt: isBuyerActor ? new Date() : null,
-      sellerConfirmedAt: isSellerActor ? new Date() : null,
+      sellerConfirmedAt: null,
       history: [
         {
-          status: DEAL_STATUSES.PENDING_CONFIRMATION,
+          status: DEAL_STATUSES.NEGOTIATING,
           actorId: actorUser._id,
           actorRole,
           note: `Deal confirmation requested for ₹${agreedPrice.toLocaleString('en-IN')}`,
@@ -289,7 +341,9 @@ export async function initiateDirectDeal(actorUser, sellerTenantId, payload) {
     if (!duplicateKeyError(error)) throw error;
     const duplicate = await Deal.findOne({ activeDealKey });
     if (
-      duplicate?.status === DEAL_STATUSES.PENDING_CONFIRMATION &&
+      [DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION].includes(
+        duplicate?.status
+      ) &&
       duplicate.initiatedBy?.toString() === initiatedBy.toString() &&
       duplicate.finalAgreedPrice === agreedPrice
     ) {
@@ -350,10 +404,10 @@ async function assertPendingDealNotExpired(deal) {
 
   const now = new Date();
   const expiredDeal = await Deal.findOneAndUpdate(
-    { _id: deal._id, status: DEAL_STATUSES.PENDING_CONFIRMATION, expiresAt: { $lte: now } },
+    { _id: deal._id, status: DEAL_STATUSES.NEGOTIATING, expiresAt: { $lte: now } },
     {
       $set: {
-        status: DEAL_STATUSES.CANCELLED,
+        status: DEAL_STATUSES.EXPIRED,
         completionStatus: DEAL_COMPLETION_STATUSES.CANCELLED,
         cancellationReason: 'Deal confirmation request expired',
         cancelledAt: now,
@@ -361,7 +415,7 @@ async function assertPendingDealNotExpired(deal) {
       $unset: { activeDealKey: 1 },
       $push: {
         history: {
-          status: DEAL_STATUSES.CANCELLED,
+          status: DEAL_STATUSES.EXPIRED,
           actorId: deal.initiatedBy,
           actorRole: deal.initiatedByRole,
           note: 'Deal confirmation request expired',
@@ -381,6 +435,168 @@ async function assertPendingDealNotExpired(deal) {
   throw new ApiError(410, 'Deal confirmation request has expired');
 }
 
+// @desc    Seller confirms a negotiated deal and atomically reserves one listing unit
+// @layer   Service
+// @access  Private (Approved Seller)
+export async function confirmSellerDeal(dealId, actorUser, sellerTenantId = null, payload = {}) {
+  const deal = await Deal.findById(dealId);
+  if (!deal) throw new ApiError(404, 'Deal not found');
+
+  const { isSeller } = resolveActorSide(deal, actorUser._id, sellerTenantId);
+  if (!isSeller) {
+    throw new ApiError(403, 'Only the listing seller can confirm this deal');
+  }
+  if (
+    ![DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION].includes(deal.status)
+  ) {
+    if (
+      deal.status === DEAL_STATUSES.SELLER_CONFIRMED &&
+      deal.confirmedBy?.toString() === deal.sellerId.toString()
+    ) {
+      return deal;
+    }
+    throw new ApiError(409, `Cannot confirm a ${deal.status || deal.completionStatus} deal`);
+  }
+  if (deal.sellerConfirmedAt) {
+    throw new ApiError(409, 'Seller has already confirmed this deal');
+  }
+  if (deal.initiatedByRole === 'SELLER' && !deal.buyerConfirmedAt) {
+    throw new ApiError(409, 'The buyer must accept the seller-proposed deal first');
+  }
+  if (payload.agreedPrice !== undefined && Number(payload.agreedPrice) !== deal.finalAgreedPrice) {
+    throw new ApiError(409, 'Seller confirmation must use the negotiated deal price');
+  }
+
+  await assertPendingDealNotExpired(deal);
+  const now = new Date();
+  const activeBuyerReservation = await Reservation.findOne({
+    listingId: deal.listingId,
+    buyerId: deal.buyerId,
+    status: RESERVATION_STATUSES.ACTIVE,
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+  });
+
+  const listing = await Listing.findOne({
+    _id: deal.listingId,
+    sellerId: deal.sellerId,
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+    ...(activeBuyerReservation
+      ? {
+          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+          $expr: { $gte: [{ $ifNull: ['$inventoryQuantity', 1] }, 1] },
+        }
+      : {
+          status: LISTING_STATUSES.ACTIVE,
+          $expr: {
+            $gt: [
+              { $subtract: [{ $ifNull: ['$inventoryQuantity', 1] }, { $ifNull: ['$reservedQuantity', 0] }] },
+              0,
+            ],
+          },
+        }),
+  });
+  if (!listing) {
+    throw new ApiError(409, 'This listing is no longer available for seller confirmation');
+  }
+
+  const sellerProfile = await Seller.findOne({ userId: deal.sellerId }).select(
+    'approvalStatus suspensionStatus isActive'
+  );
+  if (
+    !sellerProfile ||
+    sellerProfile.isActive === false ||
+    sellerProfile.suspensionStatus === 'SUSPENDED' ||
+    sellerProfile.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
+  ) {
+    throw new ApiError(403, 'Seller is not currently active or approved');
+  }
+
+  let reservedNewUnit = false;
+  if (!activeBuyerReservation) {
+    const reservedListing = await Listing.findOneAndUpdate(
+      {
+        _id: deal.listingId,
+        sellerId: deal.sellerId,
+        status: LISTING_STATUSES.ACTIVE,
+        $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+        $expr: {
+          $gt: [
+            { $subtract: [{ $ifNull: ['$inventoryQuantity', 1] }, { $ifNull: ['$reservedQuantity', 0] }] },
+            0,
+          ],
+        },
+      },
+      { $inc: { reservedQuantity: 1 } },
+      { returnDocument: 'after' }
+    );
+    if (!reservedListing) {
+      throw new ApiError(409, 'This listing is no longer available');
+    }
+    reservedNewUnit = true;
+    if (Number(reservedListing.reservedQuantity || 0) >= Number(reservedListing.inventoryQuantity || 1)) {
+      await Listing.updateOne(
+        { _id: reservedListing._id },
+        { $set: { inventoryStatus: INVENTORY_STATUSES.RESERVED } }
+      );
+    }
+  }
+
+  try {
+    const updatedDeal = await Deal.findOneAndUpdate(
+      {
+        _id: deal._id,
+        status: deal.status,
+        sellerConfirmedAt: null,
+      },
+      {
+        $set: {
+          status: DEAL_STATUSES.SELLER_CONFIRMED,
+          completionStatus: DEAL_COMPLETION_STATUSES.SELLER_CONFIRMED,
+          agreedPrice: deal.finalAgreedPrice,
+          confirmedBy: deal.sellerId,
+          confirmedAt: now,
+          sellerConfirmedAt: now,
+          expiresAt: null,
+        },
+        $push: {
+          history: {
+            status: DEAL_STATUSES.SELLER_CONFIRMED,
+            actorId: actorUser._id,
+            actorRole: 'SELLER',
+            note: `Seller confirmed the negotiated price of ₹${deal.finalAgreedPrice.toLocaleString('en-IN')}`,
+          },
+        },
+      },
+      { returnDocument: 'after', runValidators: true }
+    );
+    if (!updatedDeal) {
+      throw new ApiError(409, 'Deal confirmation changed during processing');
+    }
+
+    await emitDealSystemMessage({
+      deal: updatedDeal,
+      actorId: deal.sellerId,
+      text: `Seller confirmed the deal!\nProduct: ${listing.title}\nAgreed Price: ₹${deal.finalAgreedPrice.toLocaleString('en-IN')}\nStatus: SELLER_CONFIRMED`,
+    });
+    await createNotification({
+      userId: deal.buyerId,
+      type: NOTIFICATION_TYPES.DEAL_CONFIRMED,
+      category: 'ORDERS',
+      title: `Seller confirmed: ${listing.title}`,
+      body: `The seller confirmed ₹${deal.finalAgreedPrice.toLocaleString('en-IN')}. You can now proceed to buy.`,
+      link: '/buyer/messages',
+      metadata: { dealId: deal._id, listingId: listing._id },
+    });
+    emitDealUpdate(updatedDeal);
+    return updatedDeal;
+  } catch (error) {
+    if (reservedNewUnit) {
+      await releaseDealReservation(deal.listingId);
+    }
+    throw error;
+  }
+}
+
 // @desc    Counterparty ACCEPT/REJECT response on pending deal — locks listing inventory reservation atomically on ACCEPT
 // @layer   Service
 // @access  Private (Counterparty Buyer / Approved Seller)
@@ -396,10 +612,14 @@ export async function respondToDealRequest(dealId, actorUser, sellerTenantId, de
   const actorPrincipalId = isBuyer ? deal.buyerId : deal.sellerId;
   const isInitiator = deal.initiatedBy?.toString() === actorPrincipalId.toString();
   if (isInitiator) {
-    throw new ApiError(403, 'Only the other participant can accept or reject this request');
+    if (!(isBuyer && decision === 'ACCEPT')) {
+      throw new ApiError(403, 'Only the other participant can accept or reject this request');
+    }
   }
-  if (deal.status === DEAL_STATUSES.CONFIRMED && decision === 'ACCEPT') return deal;
-  if (deal.status !== DEAL_STATUSES.PENDING_CONFIRMATION) {
+  if (deal.status === DEAL_STATUSES.SELLER_CONFIRMED && decision === 'ACCEPT') return deal;
+  if (
+    ![DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION].includes(deal.status)
+  ) {
     throw new ApiError(409, `Cannot respond to a ${deal.status || deal.completionStatus} deal`);
   }
 
@@ -409,16 +629,29 @@ export async function respondToDealRequest(dealId, actorUser, sellerTenantId, de
   }
 
   const now = new Date();
+  const activeBuyerReservation = await Reservation.findOne({
+    listingId: deal.listingId,
+    buyerId: deal.buyerId,
+    status: RESERVATION_STATUSES.ACTIVE,
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+  });
   const listing = await Listing.findOne({
     _id: deal.listingId,
-    status: LISTING_STATUSES.ACTIVE,
     $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
-    $expr: {
-      $gt: [
-        { $subtract: [{ $ifNull: ['$inventoryQuantity', 1] }, { $ifNull: ['$reservedQuantity', 0] }] },
-        0,
-      ],
-    },
+    ...(activeBuyerReservation
+      ? {
+          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+          $expr: { $gte: [{ $ifNull: ['$inventoryQuantity', 1] }, 1] },
+        }
+      : {
+          status: LISTING_STATUSES.ACTIVE,
+          $expr: {
+            $gt: [
+              { $subtract: [{ $ifNull: ['$inventoryQuantity', 1] }, { $ifNull: ['$reservedQuantity', 0] }] },
+              0,
+            ],
+          },
+        }),
   });
   if (!listing) throw new ApiError(409, 'This listing is no longer available');
   if (listing.expiresAt && listing.expiresAt <= now) {
@@ -438,88 +671,59 @@ export async function respondToDealRequest(dealId, actorUser, sellerTenantId, de
   }
 
   if (decision === 'ACCEPT') {
-    const reservedListing = await Listing.findOneAndUpdate(
-      {
-        _id: deal.listingId,
-        status: LISTING_STATUSES.ACTIVE,
-        $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
-        $expr: {
-          $gt: [
-            { $subtract: [{ $ifNull: ['$inventoryQuantity', 1] }, { $ifNull: ['$reservedQuantity', 0] }] },
-            0,
-          ],
-        },
-      },
-      {
-        $inc: { reservedQuantity: 1 },
-        $set: { inventoryStatus: INVENTORY_STATUSES.RESERVED },
-      },
-      { returnDocument: 'after' }
-    );
-    if (!reservedListing) throw new ApiError(409, 'This listing is no longer available');
-
-    try {
-      const updatedDeal = await Deal.findOneAndUpdate(
-        {
-          _id: deal._id,
-          status: DEAL_STATUSES.PENDING_CONFIRMATION,
-          expiresAt: { $gt: now },
-        },
-        {
-          $set: {
-            status: DEAL_STATUSES.CONFIRMED,
-            [isBuyer ? 'buyerConfirmedAt' : 'sellerConfirmedAt']: now,
-            expiresAt: null,
-          },
-          $push: {
-            history: {
-              status: DEAL_STATUSES.CONFIRMED,
-              actorId: actorUser._id,
-              actorRole: isBuyer ? 'BUYER' : 'SELLER',
-              note: `Deal accepted at ₹${deal.finalAgreedPrice.toLocaleString('en-IN')}`,
-            },
-          },
-        },
-        { returnDocument: 'after', runValidators: true }
-      );
-      if (!updatedDeal) {
-        throw new ApiError(409, 'Deal request is no longer pending');
-      }
-      deal.status = updatedDeal.status;
-      deal.buyerConfirmedAt = updatedDeal.buyerConfirmedAt;
-      deal.sellerConfirmedAt = updatedDeal.sellerConfirmedAt;
-      deal.expiresAt = null;
-      deal.history = updatedDeal.history;
-      deal.updatedAt = updatedDeal.updatedAt;
-    } catch (error) {
-      await releaseDealReservation(deal.listingId);
-      if (duplicateKeyError(error)) {
-        throw new ApiError(409, 'Another confirmed deal already reserves this listing');
-      }
-      throw error;
+    if (isSeller) {
+      return confirmSellerDeal(dealId, actorUser, sellerTenantId, payload);
+    }
+    if (!isBuyer || deal.initiatedByRole !== 'SELLER' || deal.buyerConfirmedAt) {
+      throw new ApiError(403, 'Only a buyer can accept a seller-proposed deal');
     }
 
+    const updatedDeal = await Deal.findOneAndUpdate(
+      {
+        _id: deal._id,
+        status: deal.status,
+        buyerConfirmedAt: null,
+      },
+      {
+        $set: { buyerConfirmedAt: now },
+        $push: {
+          history: {
+            status: DEAL_STATUSES.NEGOTIATING,
+            actorId: actorUser._id,
+            actorRole: 'BUYER',
+            note: `Buyer accepted the seller-proposed price of ₹${deal.finalAgreedPrice.toLocaleString('en-IN')}`,
+          },
+        },
+      },
+      { returnDocument: 'after', runValidators: true }
+    );
+    if (!updatedDeal) {
+      throw new ApiError(409, 'Deal request changed before buyer acceptance');
+    }
     await emitDealSystemMessage({
-      deal,
-      actorId: actorPrincipalId,
-      text: `Deal Confirmed!\nProduct: ${listing.title}\nAgreed Price: ₹${deal.finalAgreedPrice.toLocaleString('en-IN')}\nStatus: CONFIRMED`,
+      deal: updatedDeal,
+      actorId: deal.buyerId,
+      text: `Buyer accepted the proposed price. Waiting for seller confirmation.`,
     });
     await createNotification({
-      userId: deal.initiatedBy,
+      userId: deal.sellerId,
       type: NOTIFICATION_TYPES.DEAL_CONFIRMED,
       category: 'ORDERS',
-      title: `Deal confirmed: ${listing.title}`,
-      body: `Both participants confirmed ₹${deal.finalAgreedPrice.toLocaleString('en-IN')}.`,
-      link: '/buyer/deals',
+      title: `Buyer accepted: ${listing.title}`,
+      body: `Confirm ₹${deal.finalAgreedPrice.toLocaleString('en-IN')} to make the deal available for purchase.`,
+      link: '/seller/messages',
       metadata: { dealId: deal._id, listingId: listing._id },
     });
-    emitDealUpdate(deal);
-    return deal;
+    emitDealUpdate(updatedDeal);
+    return updatedDeal;
   }
 
   if (decision !== 'REJECT') throw new ApiError(400, 'Unsupported deal response');
   const rejectedDeal = await Deal.findOneAndUpdate(
-    { _id: deal._id, status: DEAL_STATUSES.PENDING_CONFIRMATION },
+    {
+      _id: deal._id,
+      status: { $in: [DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION] },
+    },
     {
       $set: {
         status: DEAL_STATUSES.REJECTED,
@@ -585,7 +789,7 @@ export async function listSellerDeals(sellerId, query = {}) {
 // @layer   Service
 // @access  Private (Deal Participant)
 // Ye function deal service ke 'getDealById' operation se related hai — single direct deal ke participants aur confirmation status load karta hai.
-export async function getDealById(dealId, actorUserId, _actorRole, sellerTenantId = null) {
+export async function getDealById(dealId, actorUserId, actorRole, sellerTenantId = null) {
   const deal = await Deal.findById(dealId)
     .populate('listingId', 'title price images status condition category location')
     .populate('buyerId', 'name profileImage location.city')
@@ -593,8 +797,9 @@ export async function getDealById(dealId, actorUserId, _actorRole, sellerTenantI
     .populate('offerId');
   if (!deal) throw new ApiError(404, 'Direct deal not found');
 
+  const isAdmin = ['ADMIN', 'SUPER_ADMIN'].includes(actorRole);
   const { isBuyer, isSeller } = resolveActorSide(deal, actorUserId, sellerTenantId);
-  if (!isBuyer && !isSeller) {
+  if (!isBuyer && !isSeller && !isAdmin) {
     throw new ApiError(403, 'You do not have permission to access this deal');
   }
   return deal;
@@ -618,14 +823,40 @@ export async function confirmDealCompletion(dealId, actorUser, sellerTenantId = 
   ) {
     throw new ApiError(400, 'Cancelled deal cannot be confirmed');
   }
-  if (deal.status === DEAL_STATUSES.PENDING_CONFIRMATION) {
-    throw new ApiError(409, 'Both participants must confirm the deal before completion');
-  }
-  if (deal.status && deal.status !== DEAL_STATUSES.CONFIRMED) {
-    throw new ApiError(409, 'Only confirmed deals can be completed');
-  }
   if (deal.status === DEAL_STATUSES.COMPLETED || deal.completionStatus === DEAL_COMPLETION_STATUSES.COMPLETED) {
     return deal;
+  }
+  if (
+    [DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION].includes(deal.status)
+  ) {
+    throw new ApiError(409, 'Both participants must confirm the deal before completion');
+  }
+  if (
+    deal.status &&
+    ![
+      DEAL_STATUSES.CONFIRMED,
+      DEAL_STATUSES.SELLER_CONFIRMED,
+      DEAL_STATUSES.CUSTOMER_PROCEEDING,
+      DEAL_STATUSES.ORDER_CREATED,
+      DEAL_STATUSES.PAYMENT_PENDING,
+      DEAL_STATUSES.PAYMENT_CONFIRMED,
+    ].includes(deal.status)
+  ) {
+    throw new ApiError(409, 'Only confirmed deals can be completed');
+  }
+  if (deal.orderId) {
+    const linkedOrder = await Order.findById(deal.orderId).select('status orderNumber');
+    if (
+      linkedOrder &&
+      ![ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED].includes(
+        linkedOrder.status
+      )
+    ) {
+      throw new ApiError(
+        409,
+        `Order ${linkedOrder.orderNumber} is already active for this deal — complete fulfillment via Order/Delivery.`
+      );
+    }
   }
 
   const listing = await Listing.findById(deal.listingId);
@@ -638,7 +869,18 @@ export async function confirmDealCompletion(dealId, actorUser, sellerTenantId = 
     ? DEAL_COMPLETION_STATUSES.BUYER_CONFIRMED
     : DEAL_COMPLETION_STATUSES.SELLER_CONFIRMED;
   const statusFilter = deal.status
-    ? { status: DEAL_STATUSES.CONFIRMED }
+    ? {
+        status: {
+          $in: [
+            DEAL_STATUSES.CONFIRMED,
+            DEAL_STATUSES.SELLER_CONFIRMED,
+            DEAL_STATUSES.CUSTOMER_PROCEEDING,
+            DEAL_STATUSES.ORDER_CREATED,
+            DEAL_STATUSES.PAYMENT_PENDING,
+            DEAL_STATUSES.PAYMENT_CONFIRMED,
+          ],
+        },
+      }
     : { status: { $exists: false } };
 
   const updatedDeal = await Deal.findOneAndUpdate(
@@ -862,7 +1104,9 @@ export async function cancelDirectDeal(dealId, actorUser, sellerTenantId = null,
     throw new ApiError(403, 'Only the initiator can cancel a pending deal request');
   }
   if (deal.status === DEAL_STATUSES.CANCELLED) return deal;
-  if (deal.status !== DEAL_STATUSES.PENDING_CONFIRMATION) {
+  if (
+    ![DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION].includes(deal.status)
+  ) {
     throw new ApiError(409, 'Only pending deal requests can be cancelled');
   }
   await assertPendingDealNotExpired(deal);
@@ -871,7 +1115,7 @@ export async function cancelDirectDeal(dealId, actorUser, sellerTenantId = null,
   const cancelledDeal = await Deal.findOneAndUpdate(
     {
       _id: deal._id,
-      status: DEAL_STATUSES.PENDING_CONFIRMATION,
+      status: { $in: [DEAL_STATUSES.NEGOTIATING, DEAL_STATUSES.PENDING_CONFIRMATION] },
       initiatedBy: actorPrincipalId,
     },
     {

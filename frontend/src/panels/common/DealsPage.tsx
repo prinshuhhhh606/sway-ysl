@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Handshake, MessageSquare, Package } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Handshake, MessageSquare, Package, ShoppingBag } from 'lucide-react';
 import { dealsApi } from '../../api/deals.api';
+import { sellerApi } from '../../api/seller.api';
 import { useSellerSocket } from '../../context/SellerSocketContext';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
+import { extractApiError } from '../../components/customer/CustomerUi';
 import type { DealItem, DealStatus } from '../../types/seller.types';
 
 type DealsPageMode = 'buyer' | 'seller';
@@ -34,10 +36,13 @@ function getStatusStyle(status: DealStatus) {
 
 export function DealsPage({ mode }: { mode: DealsPageMode }) {
   const { connected, onDealUpdated } = useSellerSocket();
+  const navigate = useNavigate();
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [filter, setFilter] = useState<DealFilter>('ALL');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [proceedingId, setProceedingId] = useState('');
+  const proceedingLock = useRef(false);
 
   const loadDeals = useCallback(async () => {
     setError('');
@@ -209,6 +214,34 @@ export function DealsPage({ mode }: { mode: DealsPageMode }) {
                   <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ring-1 ${getStatusStyle(status)}`}>
                     {status.replace(/_/g, ' ')}
                   </span>
+                  {mode === 'buyer' && status === 'CONFIRMED' && (
+                    <button
+                      type="button"
+                      disabled={Boolean(proceedingId)}
+                      onClick={async () => {
+                        if (proceedingLock.current) return;
+                        proceedingLock.current = true;
+                        setProceedingId(deal._id);
+                        setError('');
+                        try {
+                          const res = await sellerApi.createOrderFromDeal(deal._id);
+                          const orderId = res.data.data.order?._id;
+                          navigate(
+                            orderId ? `/buyer/delivery?orderId=${orderId}` : '/buyer/delivery'
+                          );
+                        } catch (err) {
+                          setError(extractApiError(err, 'Could not proceed to buy.'));
+                        } finally {
+                          proceedingLock.current = false;
+                          setProceedingId('');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-60"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" />
+                      {proceedingId === deal._id ? 'Creating Order...' : 'Proceed to Buy'}
+                    </button>
+                  )}
                   {conversationId && (
                     <Link
                       to={`${chatPath}?conversation=${encodeURIComponent(conversationId)}`}

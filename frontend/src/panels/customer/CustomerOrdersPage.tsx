@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
+  CreditCard,
   ExternalLink,
   FileText,
+  KeyRound,
   Package,
   Printer,
   RotateCcw,
@@ -15,9 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { sellerApi } from '../../api/seller.api';
+import { deliveryApi } from '../../api/delivery.api';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { usePageMeta } from '../../utils/usePageMeta';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
+import { openRazorpayCheckout } from '../../utils/razorpayCheckout';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
 import {
   EmptyStateCard,
@@ -26,14 +30,50 @@ import {
   extractApiError,
   useCustomerToast,
 } from '../../components/customer/CustomerUi';
-import type { InvoiceData, OrderItem } from '../../types/seller.types';
+import type {
+  DeliveryRequestItem,
+  InvoiceData,
+  OrderItem,
+  OrderTrackingResponse,
+  PaymentRecordItem,
+} from '../../types/seller.types';
 
-const STATUS_TABS = ['ALL', 'NEW', 'ACCEPTED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RETURN_REQUESTED'];
+const STATUS_TABS = [
+  'ALL',
+  'AWAITING_DELIVERY_SELECTION',
+  'PENDING_PAYMENT',
+  'NEW',
+  'CONFIRMED',
+  'ACCEPTED',
+  'PROCESSING',
+  'READY_FOR_PICKUP',
+  'SHIPPED',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'CANCELLED',
+  'RETURN_REQUESTED',
+];
 
 function statusTone(status: string): 'neutral' | 'success' | 'warning' | 'danger' | 'rose' {
   if (status === 'DELIVERED') return 'success';
-  if (status === 'SHIPPED' || status === 'PROCESSING' || status === 'ACCEPTED') return 'rose';
-  if (status === 'NEW' || status === 'RETURN_REQUESTED') return 'warning';
+  if (
+    status === 'CONFIRMED' ||
+    status === 'SHIPPED' ||
+    status === 'OUT_FOR_DELIVERY' ||
+    status === 'PROCESSING' ||
+    status === 'READY_FOR_PICKUP' ||
+    status === 'ACCEPTED'
+  ) {
+    return 'rose';
+  }
+  if (
+    status === 'AWAITING_DELIVERY_SELECTION' ||
+    status === 'PENDING_PAYMENT' ||
+    status === 'NEW' ||
+    status === 'RETURN_REQUESTED'
+  ) {
+    return 'warning';
+  }
   if (status === 'CANCELLED' || status === 'REJECTED') return 'danger';
   return 'neutral';
 }
@@ -48,6 +88,11 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
   const [searchParams] = useSearchParams();
 
   const [orders, setOrders] = useState<OrderItem[]>([]);
+  const [deliveryRequests, setDeliveryRequests] = useState<DeliveryRequestItem[]>([]);
+  const [payments, setPayments] = useState<PaymentRecordItem[]>([]);
+  const [panelTab, setPanelTab] = useState<'ALL' | 'PENDING_PAYMENTS' | 'DELIVERY_REQUESTS' | 'PAYMENT_HISTORY'>('ALL');
+  const [trackingModal, setTrackingModal] = useState<OrderTrackingResponse | null>(null);
+  const [loadingTracking, setLoadingTracking] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -64,18 +109,40 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
   } | null>(null);
   const [actionReason, setActionReason] = useState('');
   const [submittingAction, setSubmittingAction] = useState(false);
+  const [payingOrderId, setPayingOrderId] = useState('');
 
   const loadOrders = useCallback(async () => {
     setError('');
     try {
-      const res = await sellerApi.getBuyerOrders();
-      setOrders(res.data.data.orders || []);
+      const [ordRes, reqRes, payRes] = await Promise.all([
+        sellerApi.getBuyerOrders(),
+        deliveryApi.getMyDeliveryRequests().catch(() => null),
+        sellerApi.getBuyerPayments().catch(() => null),
+      ]);
+      setOrders(ordRes.data.data.orders || []);
+      if (reqRes?.data?.data?.deliveryRequests) setDeliveryRequests(reqRes.data.data.deliveryRequests);
+      if (payRes?.data?.data?.payments) setPayments(payRes.data.data.payments);
     } catch (err) {
       setError(extractApiError(err, 'Unable to load your orders.'));
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const openTrackingModal = useCallback(
+    async (orderId: string) => {
+      setLoadingTracking(true);
+      try {
+        const res = await sellerApi.getOrderTracking(orderId);
+        setTrackingModal(res.data.data);
+      } catch (err) {
+        pushToast(extractApiError(err, 'Unable to load live tracking timeline.'), 'error');
+      } finally {
+        setLoadingTracking(false);
+      }
+    },
+    [pushToast]
+  );
 
   useEffect(() => {
     loadOrders();
@@ -107,7 +174,14 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
   const filteredOrders = useMemo(() => {
     const q = query.trim().toLowerCase();
     return orders.filter((order) => {
-      if (view === 'orders' && statusFilter !== 'ALL' && order.status !== statusFilter) {
+      if (panelTab === 'PENDING_PAYMENTS') {
+        if (
+          order.paymentStatus === 'PAID' ||
+          ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(order.status)
+        ) {
+          return false;
+        }
+      } else if (view === 'orders' && statusFilter !== 'ALL' && order.status !== statusFilter) {
         return false;
       }
       if (!q) return true;
@@ -116,7 +190,7 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
         order.listingId?.title?.toLowerCase().includes(q)
       );
     });
-  }, [orders, statusFilter, query, view]);
+  }, [orders, statusFilter, query, view, panelTab]);
 
   const handleOrderAction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,6 +215,64 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
       pushToast(extractApiError(err, 'Could not complete order request.'), 'error');
     } finally {
       setSubmittingAction(false);
+    }
+  };
+
+  const handlePayNow = async (order: OrderItem) => {
+    setPayingOrderId(order._id);
+    try {
+      const initRes = await sellerApi.createPaymentOrder({ orderId: order._id, confirmUpdatedCharges: true });
+      const init = initRes.data.data;
+      if (init.alreadyPaid) {
+        pushToast(`Order #${order.orderNumber} is already paid!`);
+        await loadOrders();
+        return;
+      }
+      const keyId = init.keyId || init.razorpayKeyId;
+      if (!init.razorpayConfigured || !keyId || !init.razorpayOrderId) {
+        pushToast('Razorpay Test Mode keys are not configured on backend.', 'error');
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
+        openRazorpayCheckout({
+          keyId,
+          orderId: init.razorpayOrderId!,
+          amountInRupees: init.amount,
+          currency: init.currency || 'INR',
+          description: `Order #${order.orderNumber} — ${order.listingId?.title || 'SWAYYSL Purchase'}`,
+          onSuccess: async (resp) => {
+            try {
+              await sellerApi.verifyRazorpayPayment({
+                orderId: order._id,
+                paymentId: init.paymentId,
+                razorpayOrderId: resp.razorpay_order_id,
+                razorpayPaymentId: resp.razorpay_payment_id,
+                razorpaySignature: resp.razorpay_signature,
+              });
+              resolve();
+            } catch (verifyErr) {
+              reject(verifyErr);
+            }
+          },
+          onFailure: async (reason) => {
+            await sellerApi
+              .failRazorpayPayment({
+                orderId: order._id,
+                paymentId: init.paymentId,
+                razorpayOrderId: init.razorpayOrderId,
+                reason,
+              })
+              .catch(() => {});
+            reject(new Error(reason));
+          },
+        }).catch(reject);
+      });
+      pushToast(`Payment verified and order #${order.orderNumber} confirmed!`);
+      await loadOrders();
+    } catch (err) {
+      pushToast(extractApiError(err, 'Payment was not completed.'), 'error');
+    } finally {
+      setPayingOrderId('');
     }
   };
 
@@ -178,27 +310,158 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
       </div>
 
       {view === 'orders' && (
-        <div className="flex flex-wrap gap-2">
-          {STATUS_TABS.map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setStatusFilter(tab)}
-              className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
-                statusFilter === tab
-                  ? 'border-rose-200 bg-rose-50 text-rose-700'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {tab.replace(/_/g, ' ')}
-            </button>
-          ))}
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ['ALL', `All Orders (${orders.length})`],
+                [
+                  'PENDING_PAYMENTS',
+                  `Pending Payments (${
+                    orders.filter(
+                      (o) =>
+                        o.paymentStatus !== 'PAID' &&
+                        !['CANCELLED', 'REJECTED', 'REFUNDED'].includes(o.status)
+                    ).length
+                  })`,
+                ],
+                ['DELIVERY_REQUESTS', `Delivery Requests (${deliveryRequests.length})`],
+                ['PAYMENT_HISTORY', `Payment History (${payments.length})`],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setPanelTab(k)}
+                className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                  panelTab === k
+                    ? 'bg-orange-600 text-white shadow-xs'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:border-orange-300'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {panelTab === 'ALL' && (
+            <div className="flex flex-wrap gap-2">
+              {STATUS_TABS.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setStatusFilter(tab)}
+                  className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                    statusFilter === tab
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.replace(/_/g, ' ')}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {error && <ErrorRetryBanner message={error} onRetry={loadOrders} />}
 
-      {loading ? (
+      {view === 'orders' && panelTab === 'DELIVERY_REQUESTS' ? (
+        <div className="space-y-3">
+          {deliveryRequests.length === 0 ? (
+            <EmptyStateCard
+              icon={Truck}
+              title="No delivery requests submitted yet"
+              subtitle="Select a delivery option from any order to submit a Seller Delivery, Self Pickup, Mutual Meetup, or SWAYYSL Delivery request."
+              actionLabel="Go to Delivery Hub"
+              actionTo="/buyer/delivery"
+            />
+          ) : (
+            deliveryRequests.map((req) => (
+              <div key={req._id} className="customer-card p-5 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      Order #{req.orderReference} · {req.deliveryMethod.replace(/_/g, ' ')}
+                    </p>
+                    <p className="text-slate-500">
+                      Item: {typeof req.listingId === 'object' ? req.listingId?.title : 'Product'} · Fee: ₹
+                      {Number(req.deliveryCharge || 0).toLocaleString('en-IN')}
+                    </p>
+                  </div>
+                  <StatusBadge
+                    label={req.deliveryStatus.replace(/_/g, ' ')}
+                    tone={
+                      req.deliveryStatus === 'ACCEPTED' || req.deliveryStatus === 'ASSIGNED'
+                        ? 'success'
+                        : req.deliveryStatus === 'REJECTED'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                  />
+                </div>
+                {req.pickupOtp && (
+                  <p className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1 font-mono font-bold text-emerald-700">
+                    <KeyRound className="h-3.5 w-3.5" /> Pickup OTP: {req.pickupOtp}
+                  </p>
+                )}
+                {req.chargeApprovalStatus === 'PENDING_BUYER_APPROVAL' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 p-3">
+                    <span className="font-semibold text-amber-900">
+                      Seller proposed delivery fee: ₹{req.deliveryCharge.toLocaleString('en-IN')}. Approve to unlock checkout.
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deliveryApi.confirmDeliveryRequest(req._id, { approveCharges: true });
+                          pushToast('Updated seller delivery charge approved!');
+                          await loadOrders();
+                        }}
+                        className="rounded-full bg-emerald-600 px-3 py-1 font-bold text-white"
+                      >
+                        Approve Fee
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      ) : view === 'orders' && panelTab === 'PAYMENT_HISTORY' ? (
+        <div className="space-y-3">
+          {payments.length === 0 ? (
+            <EmptyStateCard
+              icon={CreditCard}
+              title="No payment attempts recorded yet"
+              subtitle="Completed, failed, and refunded Razorpay checkout transactions appear here."
+              actionLabel="Browse Marketplace"
+              actionTo="/"
+            />
+          ) : (
+            payments.map((p) => (
+              <div key={p._id} className="customer-card flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
+                <div>
+                  <p className="font-bold text-slate-900">
+                    {p.paymentNumber} (Attempt #{p.attemptNumber}) · ₹{p.amount.toLocaleString('en-IN')}
+                  </p>
+                  <p className="text-slate-500">
+                    Order #{typeof p.orderId === 'object' ? p.orderId?.orderNumber : p.orderId} ·{' '}
+                    {p.razorpayPaymentId || p.razorpayOrderId || p.method}
+                  </p>
+                  {p.failureReason && <p className="text-red-600">{p.failureReason}</p>}
+                </div>
+                <StatusBadge
+                  label={p.status}
+                  tone={p.status === 'SUCCESS' ? 'success' : p.status === 'FAILED' ? 'danger' : 'warning'}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      ) : loading ? (
         <div className="space-y-3">
           {Array.from({ length: 3 }).map((_, i) => (
             <div key={i} className="customer-card p-5">
@@ -226,7 +489,18 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
         <div className="space-y-4">
           {filteredOrders.map((order) => {
             const img = order.listingId?.images?.[0]?.url;
-            const canCancel = order.status === 'NEW' || order.status === 'ACCEPTED';
+            const canCancel = [
+              'AWAITING_DELIVERY_SELECTION',
+              'PENDING_PAYMENT',
+              'NEW',
+              'CONFIRMED',
+              'ACCEPTED',
+              'PROCESSING',
+            ].includes(order.status);
+            const canPayOnline =
+              order.paymentMethod === 'RAZORPAY' &&
+              order.paymentStatus === 'PENDING' &&
+              !['CANCELLED', 'REJECTED', 'REFUNDED'].includes(order.status);
             const canReturn = order.status === 'DELIVERED';
             return (
               <div key={order._id} className="customer-card p-5">
@@ -335,6 +609,15 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
                 {/* Actions */}
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex flex-wrap items-center gap-2">
+                    {!['CANCELLED', 'REJECTED', 'REFUNDED'].includes(order.status) && (
+                      <button
+                        type="button"
+                        onClick={() => openTrackingModal(order._id)}
+                        className="customer-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
+                      >
+                        <Truck className="h-3.5 w-3.5 text-orange-600" /> Track Order
+                      </button>
+                    )}
                     {!['CANCELLED', 'REJECTED', 'REFUNDED', 'DELIVERED'].includes(order.status) && (
                       <Link
                         to={
@@ -345,7 +628,7 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
                         className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-orange-700"
                       >
                         <Truck className="h-3.5 w-3.5" />
-                        {order.deliveryId ? 'Track SWAYYSL Delivery' : 'Choose Gadi & Book Delivery'}
+                        {order.deliveryId ? 'Live Rider Hub' : 'Choose Delivery & Checkout'}
                       </Link>
                     )}
                     <button
@@ -372,6 +655,16 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {canPayOnline && (
+                      <button
+                        type="button"
+                        disabled={payingOrderId === order._id}
+                        onClick={() => handlePayNow(order)}
+                        className="customer-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-60"
+                      >
+                        {payingOrderId === order._id ? 'Processing...' : 'Pay Now'}
+                      </button>
+                    )}
                     {canCancel && (
                       <button
                         type="button"
@@ -401,6 +694,73 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Order Tracking Drawer Modal */}
+      {(loadingTracking || trackingModal) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="customer-card max-h-[90vh] w-full max-w-2xl overflow-y-auto p-6 space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Live Order Tracking {trackingModal ? `#${trackingModal.order.orderNumber}` : ''}
+                </h3>
+                {trackingModal && (
+                  <p className="text-xs text-slate-500">
+                    Delivery Method: {trackingModal.deliveryMethod.replace(/_/g, ' ')} · Order Status:{' '}
+                    {trackingModal.order.status.replace(/_/g, ' ')}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrackingModal(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {loadingTracking || !trackingModal ? (
+              <SkeletonBlock theme="customer" className="h-32 w-full" />
+            ) : (
+              <div className="space-y-4">
+                {(trackingModal.pickupOtpForBuyer || trackingModal.riderDeliveryOtpForBuyer) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 text-xs">
+                    <span className="font-bold text-emerald-900">
+                      {trackingModal.pickupOtpForBuyer ? 'Handover Collection OTP:' : 'Doorstep Delivery OTP:'}
+                    </span>
+                    <span className="rounded-lg bg-white px-3 py-1 font-mono text-base font-black text-emerald-700">
+                      {trackingModal.pickupOtpForBuyer || trackingModal.riderDeliveryOtpForBuyer}
+                    </span>
+                  </div>
+                )}
+                <div className="space-y-2">
+                  {trackingModal.timeline.map((step, i) => (
+                    <div
+                      key={step.key}
+                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs ${
+                        step.completed
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                          : step.state === 'active'
+                            ? 'border-orange-300 bg-orange-50 text-orange-900'
+                            : 'border-slate-200 bg-slate-50 text-slate-400'
+                      }`}
+                    >
+                      <span className="font-bold">
+                        {i + 1}. {step.label}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase">{step.state}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

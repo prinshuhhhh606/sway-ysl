@@ -9,13 +9,19 @@ import { validate } from '../middleware/validate.middleware.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
+import { requireCustomerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Require authenticated active BUYER account for all saved search endpoints
 // @layer   Router Middleware
 // @access  Private (Buyer)
 // Ye middleware saved search alerts routes par active BUYER authentication verify karta hai.
-router.use(authenticate, requireActiveAccount, authorizeRoles(USER_ROLES.BUYER));
+router.use(
+  authenticate,
+  requireActiveAccount,
+  requireCustomerPanel,
+  authorizeRoles(USER_ROLES.BUYER)
+);
 
 // @desc    Validation schema for creating a saved search filter and alert subscription
 // @layer   Validator Schema

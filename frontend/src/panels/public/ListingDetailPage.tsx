@@ -30,6 +30,7 @@ import { useCompare } from '../../context/CompareContext';
 import { useWishlist } from '../../context/WishlistContext';
 import { ProductCard } from '../../components/public/ProductCard';
 import { ListingDetailSkeleton } from '../../components/common/SkeletonLoader';
+import { openRazorpayCheckout } from '../../utils/razorpayCheckout';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { usePageMeta } from '../../utils/usePageMeta';
 import type {
@@ -92,39 +93,55 @@ export function ListingDetailPage() {
 
   useEffect(() => {
     if (!id) return;
+    let active = true;
     setLoading(true);
-    sellerApi
-      .getListingById(id)
-      .then((res) => {
-        const d = res.data.data;
+    setError('');
+
+    Promise.allSettled([
+      sellerApi.getListingById(id),
+      deliveryApi.getVehiclesAndConfig(),
+      marketplaceApi.getSimilarListings(id),
+    ])
+      .then(([listingRes, vehiclesRes, similarRes]) => {
+        if (!active) return;
+
+        if (listingRes.status !== 'fulfilled') {
+          setError('Listing not found or no longer active.');
+          return;
+        }
+
+        const d = listingRes.value.data.data;
         setListing(d.listing);
         setSellerStoreUsername(d.sellerStoreUsername || null);
         setIsOwner(d.isOwner);
         setIsFavourited(d.isFavourited);
         setOfferPrice(String(Math.round(d.listing.price * 0.9)));
-        deliveryApi
-          .getVehiclesAndConfig()
-          .then((vRes) => {
-            const vList = vRes.data.data.vehicles || [];
-            setDeliveryVehicles(vList);
-            const itemWeight = Number((d.listing as { shippingWeightKg?: number | null }).shippingWeightKg || 0);
-            const firstFit =
-              vList.find((v) => !itemWeight || v.maxWeightKg >= itemWeight) || vList[0];
-            if (firstFit) setPreferredVehicle(firstFit.type);
-          })
-          .catch(() => {});
-        marketplaceApi
-          .getSimilarListings(id)
-          .then((sim) =>
-            setSimilarData({
-              similar: sim.data.data.similar || [],
-              alternatives: sim.data.data.alternatives || [],
-            })
-          )
-          .catch(() => {});
+
+        if (vehiclesRes.status === 'fulfilled') {
+          const vList = vehiclesRes.value.data.data.vehicles || [];
+          setDeliveryVehicles(vList);
+          const itemWeight = Number(
+            (d.listing as { shippingWeightKg?: number | null }).shippingWeightKg || 0
+          );
+          const firstFit =
+            vList.find((v) => !itemWeight || v.maxWeightKg >= itemWeight) || vList[0];
+          if (firstFit) setPreferredVehicle(firstFit.type);
+        }
+
+        if (similarRes.status === 'fulfilled') {
+          setSimilarData({
+            similar: similarRes.value.data.data.similar || [],
+            alternatives: similarRes.value.data.data.alternatives || [],
+          });
+        }
       })
-      .catch(() => setError('Listing not found or no longer active.'))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   usePageMeta({
@@ -156,13 +173,17 @@ export function ListingDetailPage() {
     setSendingEnquiry(true);
     setError('');
     try {
-      await sellerApi.sendListingEnquiry(
+      const res = await sellerApi.sendListingEnquiry(
         id,
         enquiryText.trim() || `Hi! I'm interested in "${listing?.title}". Is it available?`
       );
+      const convId = res.data.data?.conversation?._id;
       setEnquiryText('');
       setFeedback('Enquiry sent! Opening your Buyer Hub chat...');
-      setTimeout(() => navigate('/buyer'), 900);
+      setTimeout(
+        () => navigate(convId ? `/buyer/messages?conversation=${convId}` : '/buyer/messages'),
+        700
+      );
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -237,6 +258,50 @@ export function ListingDetailPage() {
       });
       const createdOrder = res.data.data.order;
       setLastPlacedOrderId(createdOrder._id);
+
+      if (paymentMethod === 'RAZORPAY') {
+        const initRes = await sellerApi.initiateOrderPayment(createdOrder._id);
+        const init = initRes.data.data;
+        if (init.razorpayConfigured && init.razorpayKeyId && init.providerOrderId) {
+          await new Promise<void>((resolve, reject) => {
+            openRazorpayCheckout({
+              keyId: init.razorpayKeyId!,
+              orderId: init.providerOrderId!,
+              amountInRupees: init.amount,
+              currency: init.currency || 'INR',
+              description: `${listing?.title || 'SWAYYSL Item'} — Order #${createdOrder.orderNumber}`,
+              onSuccess: async (resp) => {
+                try {
+                  await sellerApi.verifyOrderPayment(createdOrder._id, {
+                    razorpayOrderId: resp.razorpay_order_id,
+                    razorpayPaymentId: resp.razorpay_payment_id,
+                    razorpaySignature: resp.razorpay_signature,
+                  });
+                  resolve();
+                } catch (verifyErr) {
+                  reject(verifyErr);
+                }
+              },
+              onFailure: (reason) => reject(new Error(reason)),
+            }).catch(reject);
+          });
+          if (redirectToDelivery) {
+            navigate(`/buyer/delivery?orderId=${createdOrder._id}&vehicle=${preferredVehicle}`);
+            return;
+          }
+          setFeedback(`Payment verified! Order ${createdOrder.orderNumber} is now CONFIRMED.`);
+          return;
+        }
+        if (redirectToDelivery) {
+          navigate(`/buyer/delivery?orderId=${createdOrder._id}&vehicle=${preferredVehicle}`);
+          return;
+        }
+        setFeedback(
+          `Order ${createdOrder.orderNumber} created in Pending Payment (${init.message || 'complete payment under Buyer Orders once gateway keys are configured'}).`
+        );
+        return;
+      }
+
       if (redirectToDelivery) {
         navigate(`/buyer/delivery?orderId=${createdOrder._id}&vehicle=${preferredVehicle}`);
         return;
@@ -246,7 +311,9 @@ export function ListingDetailPage() {
       );
     } catch (err: unknown) {
       const msg =
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data
+          ?.message ||
+        (err as { message?: string })?.message ||
         'Order could not be placed.';
       setError(msg);
     } finally {
@@ -255,9 +322,13 @@ export function ListingDetailPage() {
   };
 
   const handleShareQr = async () => {
-    if (id) sellerApi.trackListingMetric(id, { type: 'share' }).catch(() => {});
-    const dataUrl = await QRCode.toDataURL(window.location.href, { width: 240, margin: 2 });
-    setQrUrl(dataUrl);
+    try {
+      if (id) sellerApi.trackListingMetric(id, { type: 'share' }).catch(() => {});
+      const dataUrl = await QRCode.toDataURL(window.location.href, { width: 240, margin: 2 });
+      setQrUrl(dataUrl);
+    } catch {
+      setError('Could not generate QR code for this listing.');
+    }
   };
 
   const handleReportFakeListing = async () => {

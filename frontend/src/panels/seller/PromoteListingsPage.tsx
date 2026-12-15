@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Check, Rocket, Sparkles } from 'lucide-react';
 import { sellerApi } from '../../api/seller.api';
+import { openRazorpayCheckout } from '../../utils/razorpayCheckout';
 import type { ListingItem, PromotionItem, PromotionPlanItem } from '../../types/seller.types';
 
 export function PromoteListingsPage() {
@@ -11,28 +12,36 @@ export function PromoteListingsPage() {
   const [promotions, setPromotions] = useState<PromotionItem[]>([]);
   const [selectedListingId, setSelectedListingId] = useState(searchParams.get('listing') || '');
   const [processingKey, setProcessingKey] = useState('');
+  const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
-  const loadData = async () => {
-    const [planRes, listRes, promoRes] = await Promise.all([
-      sellerApi.getPromotionPlans(),
-      sellerApi.getMyListings({ status: 'ACTIVE' }),
-      sellerApi.getSellerPromotions(),
-    ]);
-    setPlans(planRes.data.data.plans || []);
-    const activeItems = listRes.data.data.items || [];
-    setListings(activeItems);
-    if (!selectedListingId && activeItems.length > 0) {
-      setSelectedListingId(activeItems[0]._id);
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [planRes, listRes, promoRes] = await Promise.all([
+        sellerApi.getPromotionPlans(),
+        sellerApi.getMyListings({ status: 'ACTIVE' }),
+        sellerApi.getSellerPromotions(),
+      ]);
+      setPlans(planRes.data.data.plans || []);
+      const activeItems = listRes.data.data.items || [];
+      setListings(activeItems);
+      setSelectedListingId((prev) => prev || activeItems[0]?._id || '');
+      setPromotions(promoRes.data.data.promotions || []);
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Could not load promotion plans or listings.';
+      setError(msg);
+    } finally {
+      setLoading(false);
     }
-    setPromotions(promoRes.data.data.promotions || []);
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadData]);
 
   const handlePromote = async (plan: PromotionPlanItem) => {
     if (!selectedListingId) {
@@ -50,22 +59,44 @@ export function PromoteListingsPage() {
       });
       const { promotion, checkout } = checkoutRes.data.data;
 
-      if (checkout.mode === 'RAZORPAY' && checkout.razorpayKeyId) {
-        setError('Razorpay browser widget requires live Razorpay checkout script.');
-        return;
+      if (checkout.mode === 'RAZORPAY' && checkout.razorpayKeyId && checkout.providerOrderId) {
+        await new Promise<void>((resolve, reject) => {
+          openRazorpayCheckout({
+            keyId: checkout.razorpayKeyId!,
+            orderId: checkout.providerOrderId,
+            amountInRupees: checkout.amount || plan.price,
+            description: `${plan.title} — ${plan.durationDays} days boost`,
+            onSuccess: async (resp) => {
+              try {
+                await sellerApi.verifyPromotion({
+                  promotionId: promotion._id,
+                  razorpayOrderId: resp.razorpay_order_id,
+                  razorpayPaymentId: resp.razorpay_payment_id,
+                  razorpaySignature: resp.razorpay_signature,
+                });
+                resolve();
+              } catch (verifyErr) {
+                reject(verifyErr);
+              }
+            },
+            onFailure: (reason) => reject(new Error(reason)),
+          }).catch(reject);
+        });
+      } else {
+        // Verify promotion payment via server-signed checkout signature
+        await sellerApi.verifyPromotion({
+          promotionId: promotion._id,
+          checkoutSignature: checkout.checkoutSignature,
+        });
       }
-
-      // Verify promotion payment via server-signed checkout signature
-      await sellerApi.verifyPromotion({
-        promotionId: promotion._id,
-        checkoutSignature: checkout.checkoutSignature,
-      });
 
       setFeedback(`${plan.title} activated for ${plan.durationDays} days!`);
       await loadData();
     } catch (err: unknown) {
       const msg =
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data
+          ?.message ||
+        (err as { message?: string })?.message ||
         'Promotion checkout failed.';
       setError(msg);
     } finally {
@@ -117,7 +148,10 @@ export function PromoteListingsPage() {
 
       {/* 5 Promotion Plans */}
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-        {plans.map((plan) => (
+        {loading && plans.length === 0 ? (
+          <div className="seller-card p-6 text-sm text-slate-500">Loading promotion plans...</div>
+        ) : (
+          plans.map((plan) => (
           <div key={plan.key} className="seller-card flex flex-col justify-between p-6">
             <div>
               <div className="flex items-center justify-between">
@@ -154,7 +188,8 @@ export function PromoteListingsPage() {
               <span>{processingKey === plan.key ? 'Activating...' : `Activate ${plan.title}`}</span>
             </button>
           </div>
-        ))}
+          ))
+        )}
       </div>
 
       {/* Promotion Status & History */}

@@ -10,6 +10,7 @@ import {
 import { validate } from '../middleware/validate.middleware.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
 import { LEAD_PRIORITIES, LEAD_STATUSES } from '../models/BuyerLead.js';
+import { requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Enforce auth, tenant resolution, seller approval & MANAGE_LEADS permission on CRM lead routes
@@ -19,6 +20,7 @@ const router = Router();
 router.use(
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_LEADS)

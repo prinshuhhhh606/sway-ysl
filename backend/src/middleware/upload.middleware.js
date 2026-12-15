@@ -94,7 +94,11 @@ export function hasValidMagicBytes(buffer, mimeType) {
     return buffer.subarray(0, 4).toString('ascii') === 'OggS';
   }
   if (mimeType === 'audio/wav') {
-    return buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF';
+    return (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WAVE'
+    );
   }
   if (mimeType === 'audio/mpeg') {
     return (
@@ -374,7 +378,10 @@ export async function persistPrivateKycUpload(file) {
 export function resolvePrivateUploadPath(relPath = '') {
   const clean = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
   const resolved = path.resolve(PRIVATE_UPLOADS_DIR, clean);
-  if (!resolved.startsWith(PRIVATE_UPLOADS_DIR)) {
+  if (
+    resolved !== PRIVATE_UPLOADS_DIR &&
+    !resolved.startsWith(`${PRIVATE_UPLOADS_DIR}${path.sep}`)
+  ) {
     throw new ApiError(400, 'Invalid private file path');
   }
   return resolved;

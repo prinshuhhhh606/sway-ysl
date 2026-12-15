@@ -2,8 +2,16 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { authApi, type LoginPayload, type RegisterPayload } from '../api/auth.api';
 import { setAccessToken } from '../api/axiosInstance';
 import type { User } from '../types/auth.types';
+import type { ActivePanel } from '../types/auth.types';
 
 let sessionRestorePromise: ReturnType<typeof authApi.refresh> | null = null;
+
+function broadcastAuthState(message: { type: 'panel-changed'; user: User } | { type: 'logout' }) {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel('swayysl-auth-panel');
+  channel.postMessage(message);
+  channel.close();
+}
 
 function refreshSessionOnce() {
   if (!sessionRestorePromise) {
@@ -23,6 +31,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   switchRole: (activeRole: 'BUYER' | 'SELLER') => Promise<User>;
+  activePanel: ActivePanel;
   setUser: (user: User | null) => void;
   setSession: (user: User, accessToken: string) => void;
 }
@@ -32,6 +41,8 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  const activePanel = user?.activePanel || 'CUSTOMER';
 
   useEffect(() => {
     let active = true;
@@ -55,8 +66,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
     restoreSession();
+    const onSessionExpired = () => {
+      if (active) setUser(null);
+    };
+    const panelChannel =
+      typeof BroadcastChannel !== 'undefined'
+        ? new BroadcastChannel('swayysl-auth-panel')
+        : null;
+    if (panelChannel) {
+      panelChannel.onmessage = (event: MessageEvent) => {
+        if (!active) return;
+        if (event.data?.type === 'logout') {
+          setAccessToken(null);
+          setUser(null);
+          return;
+        }
+        if (event.data?.type === 'panel-changed' && event.data.user) {
+          setUser(event.data.user as User);
+        }
+      };
+    }
+    window.addEventListener('swayysl:session-expired', onSessionExpired);
     return () => {
       active = false;
+      panelChannel?.close();
+      window.removeEventListener('swayysl:session-expired', onSessionExpired);
     };
   }, []);
 
@@ -80,6 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setAccessToken(null);
       setUser(null);
+      broadcastAuthState({ type: 'logout' });
     }
   }
 
@@ -92,12 +127,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const res = await authApi.switchActiveRole(activeRole);
     setAccessToken(res.data.data.accessToken);
     setUser(res.data.data.user);
+    broadcastAuthState({ type: 'panel-changed', user: res.data.data.user });
     return res.data.data.user;
   }
 
   function setSession(nextUser: User, accessToken: string) {
     setAccessToken(accessToken);
     setUser(nextUser);
+    broadcastAuthState({ type: 'panel-changed', user: nextUser });
   }
 
   return (
@@ -111,6 +148,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logout,
         refreshUser,
         switchRole,
+        activePanel,
         setUser,
         setSession,
       }}

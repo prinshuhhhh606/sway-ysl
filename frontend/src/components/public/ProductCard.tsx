@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useCompare } from '../../context/CompareContext';
 import { useWishlist } from '../../context/WishlistContext';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
+import { prefetchRoute } from '../../utils/routeLoaders';
 import type { ListingItem } from '../../types/seller.types';
 
 interface ProductCardProps {
@@ -65,13 +66,19 @@ export function ProductCard({
 
   return (
     <div className="market-card group relative flex flex-col overflow-hidden p-3 transition hover:-translate-y-1 hover:border-[var(--color-primary)]">
-      <Link to={`/listings/${item._id}`} className="block flex-1">
+      <Link
+        to={`/listings/${item._id}`}
+        onMouseEnter={() => prefetchRoute('/listings/preview')}
+        onFocus={() => prefetchRoute('/listings/preview')}
+        className="block flex-1"
+      >
         <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-[var(--color-surface-soft)]">
           {cover && !imgFailed ? (
             <img
               src={resolveMediaUrl(cover.url)}
               alt={item.title}
               loading="lazy"
+              decoding="async"
               onError={() => setImgFailed(true)}
               className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
             />

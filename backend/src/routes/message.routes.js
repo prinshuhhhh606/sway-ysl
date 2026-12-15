@@ -9,13 +9,17 @@ import {
   uploadSingleImageMiddleware,
   uploadVoiceMiddleware,
 } from '../middleware/upload.middleware.js';
+import {
+  requirePanelRole,
+  requireSellerPanel,
+} from '../middleware/panel.middleware.js';
 
 const router = Router();
 // @desc    Require authenticated user for all messaging and conversation routes
 // @layer   Router Middleware
 // @access  Private (Authenticated User)
 // Ye middleware chat module ke sabhi endpoints par JWT authentication enforce karta hai.
-router.use(authenticate);
+router.use(authenticate, requirePanelRole);
 
 // @desc    Validation schema for sending chat text or media attachments
 // @layer   Validator Schema
@@ -43,13 +47,23 @@ router.get('/conversations', messageController.getConversations);
 // @route   GET /api/messages/quick-replies
 // @access  Private (Seller Tenant)
 // Ye route message module ke 'getQuickReplies' operation se related hai — seller ke saved fast-reply chat templates load karta hai.
-router.get('/quick-replies', resolveSellerTenant, messageController.getQuickReplies);
+router.get(
+  '/quick-replies',
+  requireSellerPanel,
+  resolveSellerTenant,
+  messageController.getQuickReplies
+);
 
 // @desc    Update seller's saved quick-reply templates
 // @route   PUT /api/messages/quick-replies
 // @access  Private (Seller Tenant)
 // Ye route message module ke 'updateQuickReplies' operation se related hai — seller ke custom quick-reply templates save/update karta hai.
-router.put('/quick-replies', resolveSellerTenant, messageController.updateQuickReplies);
+router.put(
+  '/quick-replies',
+  requireSellerPanel,
+  resolveSellerTenant,
+  messageController.updateQuickReplies
+);
 
 // @desc    Upload an image attachment for chat sharing
 // @route   POST /api/messages/upload-image

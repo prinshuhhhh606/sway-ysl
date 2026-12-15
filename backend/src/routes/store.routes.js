@@ -4,6 +4,7 @@ import * as storeController from '../controllers/store.controller.js';
 import { authenticate, optionalAuthenticate } from '../middleware/auth.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { fastPublicCache } from '../utils/fastCache.js';
+import { requireCustomerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 
@@ -32,18 +33,34 @@ router.get(
 // @route   POST /api/store/:username/follow
 // @access  Private (Authenticated User)
 // Ye route store module ke 'followStore' operation se related hai — buyer ko seller store follow ya unfollow karne deta hai.
-router.post('/:username/follow', authenticate, storeController.followStore);
+router.post(
+  '/:username/follow',
+  authenticate,
+  requireCustomerPanel,
+  storeController.followStore
+);
 
 // @desc    Send an enquiry message to a seller storefront
 // @route   POST /api/store/:username/contact
 // @access  Private (Authenticated User)
 // Ye route store module ke 'contactStore' operation se related hai — storefront se direct seller ko message/lead bhejta hai.
-router.post('/:username/contact', authenticate, storeController.contactStore);
+router.post(
+  '/:username/contact',
+  authenticate,
+  requireCustomerPanel,
+  storeController.contactStore
+);
 
 // @desc    Submit a fraud or policy violation report against a seller storefront
 // @route   POST /api/store/:username/report
 // @access  Private (Authenticated User)
 // Ye route store module ke 'reportStore' operation se related hai — seller shop ke khilaf report complaint register karta hai.
-router.post('/:username/report', authenticate, validate(reportSchema), storeController.reportStore);
+router.post(
+  '/:username/report',
+  authenticate,
+  requireCustomerPanel,
+  validate(reportSchema),
+  storeController.reportStore
+);
 
 export default router;

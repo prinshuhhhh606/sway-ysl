@@ -247,11 +247,11 @@ export async function getPlatformReportsSummary() {
     PlatformReport.find()
       .sort({ createdAt: -1 })
       .limit(40)
-      .populate('reporterId', 'name email')
-      .populate('targetListingId', 'title status')
-      .populate('targetUserId', 'name email'),
+      .populate('reporterId', 'name email'),
     SupportTicket.find().sort({ createdAt: -1 }).limit(30).populate('userId', 'name email'),
-    PlatformReport.countDocuments({ status: { $in: ['OPEN', 'UNDER_REVIEW'] } }),
+    PlatformReport.countDocuments({
+      status: { $in: ['NEW', 'UNDER_REVIEW', 'ACTION_REQUIRED'] },
+    }),
     SupportTicket.countDocuments({ status: { $in: ['OPEN', 'IN_PROGRESS'] } }),
     PlatformConfig.findOne({ key: 'GLOBAL' }),
   ]);

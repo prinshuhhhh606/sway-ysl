@@ -1,16 +1,25 @@
-import { useEffect, useRef, type VideoHTMLAttributes } from 'react';
+import { useEffect, useRef, useState, type VideoHTMLAttributes } from 'react';
 
 interface ViewportVideoProps extends VideoHTMLAttributes<HTMLVideoElement> {
   sources?: Array<{ src: string; type?: string }>;
 }
 
+function shouldConserveBandwidth(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (navigator as unknown as { connection?: { saveData?: boolean; effectiveType?: string } })
+    .connection;
+  return Boolean(
+    conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g'
+  );
+}
+
 /**
- * Plays video smoothly only while visible in the viewport (via IntersectionObserver)
- * and pauses automatically off-screen / when tab is hidden to keep page scrolling at 60fps.
+ * Streams video only when near/inside the viewport and pauses automatically off-screen
+ * or when tab is hidden so initial page paint and navigation stay ultra-fast.
  */
 export function ViewportVideo({
   sources,
-  preload = 'metadata',
+  preload = 'none',
   muted = true,
   loop = true,
   playsInline = true,
@@ -19,6 +28,7 @@ export function ViewportVideo({
   ...rest
 }: ViewportVideoProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [sourcesAttached, setSourcesAttached] = useState(false);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -27,7 +37,7 @@ export function ViewportVideo({
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) {
+    if (prefersReduced || shouldConserveBandwidth()) {
       el.pause();
       return;
     }
@@ -45,10 +55,14 @@ export function ViewportVideo({
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
-        inView = Boolean(entry?.isIntersecting);
+        const visible = Boolean(entry?.isIntersecting);
+        if (visible) {
+          setSourcesAttached(true);
+        }
+        inView = visible;
         syncPlayback();
       },
-      { rootMargin: '120px 0px', threshold: 0.05 }
+      { rootMargin: '220px 0px', threshold: 0.01 }
     );
 
     observer.observe(el);
@@ -67,13 +81,14 @@ export function ViewportVideo({
       muted={muted}
       loop={loop}
       playsInline={playsInline}
-      preload={preload}
+      preload={sourcesAttached ? preload : 'none'}
       className={className}
       {...rest}
     >
-      {sources?.map((s) => (
-        <source key={s.src} src={s.src} type={s.type || 'video/mp4'} />
-      ))}
+      {sourcesAttached &&
+        sources?.map((s) => (
+          <source key={s.src} src={s.src} type={s.type || 'video/mp4'} />
+        ))}
       {children}
     </video>
   );

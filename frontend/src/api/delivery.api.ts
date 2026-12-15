@@ -3,11 +3,14 @@ import type { ApiEnvelope } from '../types/auth.types';
 import type {
   DeliveryBookingItem,
   DeliveryBoyItem,
+  DeliveryMethodType,
   DeliveryPricingConfig,
   DeliveryQuotationResponse,
+  DeliveryRequestItem,
   DeliveryVehicleConfig,
   DeliveryVehicleType,
   OrderItem,
+  OrderTrackingResponse,
 } from '../types/seller.types';
 
 export interface AddressLocationPayload {
@@ -36,7 +39,89 @@ export const deliveryApi = {
     pickup?: Partial<AddressLocationPayload>;
     dropoff?: Partial<AddressLocationPayload>;
     waitingMinutes?: number;
+    deliverySpeed?: 'STANDARD' | 'EXPRESS';
   }) => apiClient.post<ApiEnvelope<DeliveryQuotationResponse>>('/delivery/quote', payload),
+
+  // Delivery Request Workflow (all 4 methods)
+  createDeliveryRequest: (payload: {
+    orderId: string;
+    deliveryMethod: DeliveryMethodType;
+    deliverySpeed?: 'STANDARD' | 'EXPRESS';
+    vehicleCategory?: DeliveryVehicleType | null;
+    deliveryAddress?: Partial<AddressLocationPayload>;
+    pickupAddress?: Partial<AddressLocationPayload>;
+    deliveryCoordinates?: { lat?: number; lng?: number };
+    pickupCoordinates?: { lat?: number; lng?: number };
+    pickupSchedule?: { preferredDate: string; timeSlot: string; notes?: string };
+    mutualArrangement?: { meetingLocation: string; proposedDate: string; proposedTime: string; notes?: string };
+  }) =>
+    apiClient.post<ApiEnvelope<{ deliveryRequest: DeliveryRequestItem }>>(
+      '/delivery-requests',
+      payload
+    ),
+
+  getMyDeliveryRequests: () =>
+    apiClient.get<ApiEnvelope<{ deliveryRequests: DeliveryRequestItem[] }>>(
+      '/delivery-requests/my'
+    ),
+
+  getSellerDeliveryRequests: () =>
+    apiClient.get<ApiEnvelope<{ deliveryRequests: DeliveryRequestItem[] }>>(
+      '/delivery-requests/seller'
+    ),
+
+  getDeliveryRequestById: (requestId: string) =>
+    apiClient.get<ApiEnvelope<{ deliveryRequest: DeliveryRequestItem }>>(
+      `/delivery-requests/${requestId}`
+    ),
+
+  confirmDeliveryRequest: (
+    requestId: string,
+    payload?: { approveCharges?: boolean; reason?: string }
+  ) =>
+    apiClient.patch<ApiEnvelope<{ deliveryRequest: DeliveryRequestItem }>>(
+      `/delivery-requests/${requestId}/confirm`,
+      payload || {}
+    ),
+
+  acceptDeliveryRequest: (
+    requestId: string,
+    payload?: {
+      deliveryCharge?: number;
+      estimatedDays?: number;
+      estimatedDeliveryAt?: string;
+      preferredDate?: string;
+      timeSlot?: string;
+      meetingLocation?: string;
+      proposedDate?: string;
+      proposedTime?: string;
+      note?: string;
+    }
+  ) =>
+    apiClient.patch<ApiEnvelope<{ deliveryRequest: DeliveryRequestItem }>>(
+      `/delivery-requests/${requestId}/accept`,
+      payload || {}
+    ),
+
+  rejectDeliveryRequest: (requestId: string, reason: string) =>
+    apiClient.patch<ApiEnvelope<{ deliveryRequest: DeliveryRequestItem }>>(
+      `/delivery-requests/${requestId}/reject`,
+      { reason }
+    ),
+
+  verifyHandoverOtp: (requestId: string, otp: string) =>
+    apiClient.patch<
+      ApiEnvelope<{ verified?: boolean; alreadyVerified?: boolean; deliveryRequest: DeliveryRequestItem; order?: OrderItem }>
+    >(`/delivery-requests/${requestId}/verify-otp`, { otp }),
+
+  getOrderTracking: (orderId: string) =>
+    apiClient.get<ApiEnvelope<OrderTrackingResponse>>(`/orders/${orderId}/tracking`),
+
+  getAdminDeliveryRequests: (params?: { method?: string; status?: string }) =>
+    apiClient.get<ApiEnvelope<{ deliveryRequests: DeliveryRequestItem[] }>>(
+      '/admin/delivery-requests',
+      { params }
+    ),
 
   bookDelivery: (payload: {
     orderId: string;

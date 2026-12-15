@@ -43,7 +43,6 @@ const deliveryBoySchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
-      index: true,
     },
     pendingPasswordHash: { type: String, select: false, default: '' },
     fullName: { type: String, required: true, trim: true, maxlength: 80 },

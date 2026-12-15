@@ -114,7 +114,7 @@ export function resolveCoordinates(loc = {}, label = 'Location') {
 // @layer   Pricing Helper
 // @access  Internal
 // Ye helper product ka weightKg aur length/width/height cm dimensions nikalta hai vehicle capacity validation ke liye.
-export function resolveProductPhysicalSpecs(listing) {
+export function resolveProductPhysicalSpecs(listing, quantity = 1) {
   const catDefaults = CATEGORY_DEFAULT_SPECS[listing?.category] || {
     weightKg: 5,
     lengthCm: 40,
@@ -148,6 +148,12 @@ export function resolveProductPhysicalSpecs(listing) {
     lengthCm = Math.max(lengthCm, 75);
     widthCm = Math.max(widthCm, 55);
     heightCm = Math.max(heightCm, 50);
+  }
+
+  const safeQty = Math.max(1, Number(quantity || 1));
+  weightKg = Number((weightKg * safeQty).toFixed(2));
+  if (safeQty > 1) {
+    heightCm = Math.round(heightCm * safeQty);
   }
 
   return { weightKg, lengthCm, widthCm, heightCm, isHeavyKeyword, isMediumKeyword };
@@ -196,12 +202,12 @@ export function checkServiceability({ pricingConfig, pickupCity, dropoffCity, pi
   }
 
   const allowedPins = (pricingConfig?.serviceablePincodes || []).map((p) => String(p).trim()).filter(Boolean);
-  if (allowedPins.length > 0) {
-    if (pickupPincode && !allowedPins.includes(String(pickupPincode).trim())) {
-      return { serviceable: false, reason: `Pickup PIN ${pickupPincode} is not serviceable` };
+  if (allowedPins.length > 0 && pricingConfig?.enforceServiceableZones !== false) {
+    if (!pickupPincode || !allowedPins.includes(String(pickupPincode).trim())) {
+      return { serviceable: false, reason: `Pickup PIN ${pickupPincode || '(missing)'} is not serviceable` };
     }
-    if (dropoffPincode && !allowedPins.includes(String(dropoffPincode).trim())) {
-      return { serviceable: false, reason: `Drop-off PIN ${dropoffPincode} is not serviceable` };
+    if (!dropoffPincode || !allowedPins.includes(String(dropoffPincode).trim())) {
+      return { serviceable: false, reason: `Drop-off PIN ${dropoffPincode || '(missing)'} is not serviceable` };
     }
   }
 
@@ -223,6 +229,11 @@ export function checkServiceability({ pricingConfig, pickupCity, dropoffCity, pi
 export function evaluateVehicleEligibility(vehicle, listing, physicalSpecs, distanceKm, pickupCity, dropoffCity) {
   if (!vehicle.isActive) {
     return { eligible: false, reason: `${vehicle.name} is currently disabled` };
+  }
+
+  const eligibleCats = (vehicle.eligibleCategories || []).map((c) => c.toLowerCase()).filter(Boolean);
+  if (eligibleCats.length > 0 && !eligibleCats.includes(String(listing?.category || '').toLowerCase())) {
+    return { eligible: false, reason: `${vehicle.name} is restricted to ${vehicle.eligibleCategories.join(', ')}` };
   }
 
   const restricted = (vehicle.restrictedCategories || []).map((c) => c.toLowerCase());
@@ -283,14 +294,22 @@ export function evaluateVehicleEligibility(vehicle, listing, physicalSpecs, dist
 // @layer   Pricing Service
 // @access  Private (Buyer)
 // Ye function deliveryPricing service ke 'buildDeliveryQuotations' operation se related hai — server-side Haversine distance, capacity checks aur configurable rate cards se quotation array generate karta hai.
-export async function buildDeliveryQuotations({ listing, productAmount, pickup = {}, dropoff = {}, waitingMinutes = 0 }) {
+export async function buildDeliveryQuotations({
+  listing,
+  productAmount,
+  quantity = 1,
+  pickup = {},
+  dropoff = {},
+  waitingMinutes = 0,
+  deliverySpeed = 'STANDARD',
+}) {
   const { pricingConfig, vehicles } = await getDeliveryConfiguration();
 
   const resolvedPickupCoords = resolveCoordinates(
     {
-      lat: pickup.lat ?? listing?.location?.lat,
-      lng: pickup.lng ?? listing?.location?.lng,
-      city: pickup.city || listing?.location?.city,
+      lat: listing?.location?.lat ?? pickup.lat,
+      lng: listing?.location?.lng ?? pickup.lng,
+      city: listing?.location?.city || pickup.city,
     },
     'Pickup location'
   );
@@ -303,9 +322,9 @@ export async function buildDeliveryQuotations({ listing, productAmount, pickup =
     'Drop-off location'
   );
 
-  const pickupCity = String(pickup.city || listing?.location?.city || '').trim();
+  const pickupCity = String(listing?.location?.city || pickup.city || '').trim();
   const dropoffCity = String(dropoff.city || '').trim();
-  const pickupPincode = String(pickup.pincode || listing?.location?.pincode || '').trim();
+  const pickupPincode = String(listing?.location?.pincode || pickup.pincode || '').trim();
   const dropoffPincode = String(dropoff.pincode || '').trim();
 
   const distanceKm = haversineDistanceKm(
@@ -324,7 +343,7 @@ export async function buildDeliveryQuotations({ listing, productAmount, pickup =
     distanceKm,
   });
 
-  const physicalSpecs = resolveProductPhysicalSpecs(listing);
+  const physicalSpecs = resolveProductPhysicalSpecs(listing, quantity);
   const waitMins = Math.max(0, Math.min(180, Number(waitingMinutes) || 0));
 
   const quotes = vehicles.map((v) => {
@@ -332,18 +351,23 @@ export async function buildDeliveryQuotations({ listing, productAmount, pickup =
       ? evaluateVehicleEligibility(v, listing, physicalSpecs, distanceKm, pickupCity, dropoffCity)
       : { eligible: false, reason: serviceCheck.reason };
 
-    const baseFare = Math.round(Number(v.baseFare || 0));
-    const distanceCharge = Math.round(distanceKm * Number(v.perKmRate || 0));
+    const speedMode = String(deliverySpeed || 'STANDARD').toUpperCase() === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
+    const expressMultiplier = speedMode === 'EXPRESS' ? 1.35 : 1;
+    const baseFare = Math.round(Number(v.baseFare || 0) * expressMultiplier);
+    const distanceCharge = Math.round(distanceKm * Number(v.perKmRate || 0) * expressMultiplier);
     const handlingCharge = Math.round(Number(v.handlingCharge || 0));
+    const expressSurcharge = speedMode === 'EXPRESS' ? Math.round((Number(v.baseFare || 0) + distanceKm * Number(v.perKmRate || 0)) * 0.35) : 0;
     const waitingCharge = Math.round(waitMins * Number(v.waitingChargePerMin || 0));
     const subtotal = baseFare + distanceCharge + handlingCharge + waitingCharge;
     const taxRate = Number(v.taxRate ?? pricingConfig.taxRate ?? 0.05);
     const taxAmount = Math.round(subtotal * taxRate);
     const deliveryTotal = subtotal + taxAmount;
-    const estimatedMinutes = Math.max(
+    const rawEtaMinutes = Math.max(
       Number(v.baseEtaMins || 15),
       Math.round(Number(v.baseEtaMins || 15) + (distanceKm / Math.max(10, Number(v.avgSpeedKmH || 25))) * 60)
     );
+    const estimatedMinutes =
+      speedMode === 'EXPRESS' ? Math.max(12, Math.round(rawEtaMinutes * 0.7)) : rawEtaMinutes;
 
     return {
       vehicleType: v.type,
@@ -353,6 +377,7 @@ export async function buildDeliveryQuotations({ listing, productAmount, pickup =
       imageUrl: v.imageUrl,
       maxWeightKg: v.maxWeightKg,
       maxDimensionsCm: v.maxDimensionsCm,
+      deliverySpeed: speedMode,
       eligible: eligibility.eligible,
       ineligibleReason: eligibility.reason,
       distanceKm,
@@ -361,6 +386,7 @@ export async function buildDeliveryQuotations({ listing, productAmount, pickup =
       perKmRate: v.perKmRate,
       distanceCharge,
       handlingCharge,
+      expressSurcharge,
       waitingCharge,
       taxRate,
       taxAmount,

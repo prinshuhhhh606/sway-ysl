@@ -20,6 +20,7 @@ const { Seller, SELLER_APPROVAL_STATUSES } = await import('../src/models/Seller.
 const { AdminRole } = await import('../src/models/AdminRole.js');
 const { Listing, LISTING_STATUSES } = await import('../src/models/Listing.js');
 const { Offer } = await import('../src/models/Offer.js');
+const { Deal } = await import('../src/models/Deal.js');
 const { Order, ORDER_STATUSES } = await import('../src/models/Order.js');
 const { Delivery, DELIVERY_STATUSES, DELIVERY_PAYMENT_STATUSES } = await import('../src/models/Delivery.js');
 const { DeliveryBoy, RIDER_VERIFICATION_STATUSES } = await import('../src/models/DeliveryBoy.js');
@@ -145,7 +146,12 @@ async function createApprovedSellerAndHeavyListing() {
   const relogin = await request(app)
     .post('/api/auth/login')
     .send({ email: 'seller.delivery@swayysl.in', password: 'Password123' });
-  const sellerToken = relogin.body.data.accessToken;
+  const sellerSwitch = await request(app)
+    .post('/api/users/switch-role')
+    .set('Authorization', `Bearer ${relogin.body.data.accessToken}`)
+    .send({ activeRole: USER_ROLES.SELLER });
+  assert.equal(sellerSwitch.status, 200);
+  const sellerToken = sellerSwitch.body.data.accessToken;
 
   const listing = await Listing.create({
     sellerId: sellerAuth.user.id,
@@ -216,7 +222,7 @@ async function setupAdminAndSuperAdmin() {
 
 describe('SWAYYSL Complete Customer-Controlled Delivery Booking & Assignment System', () => {
   it('enforces offer-to-order price lock, vehicle weight eligibility, zone checks, Razorpay verification, nearest rider dispatch, reject failover & OTP completion', async () => {
-    const { sellerToken, listing } = await createApprovedSellerAndHeavyListing();
+    const { sellerToken, sellerUser, listing } = await createApprovedSellerAndHeavyListing();
     const { adminToken, superToken } = await setupAdminAndSuperAdmin();
 
     const buyerAuth = await registerAndLoginUser({
@@ -288,7 +294,17 @@ describe('SWAYYSL Complete Customer-Controlled Delivery Booking & Assignment Sys
     const methodRes = await request(app)
       .patch(`/api/orders/${createdOrder._id}/delivery-method`)
       .set('Authorization', `Bearer ${buyerAuth.token}`)
-      .send({ deliveryMethod: 'SWAYYSL_DELIVERY' });
+      .send({
+        deliveryMethod: 'SWAYYSL_DELIVERY',
+        shippingAddress: {
+          fullName: 'Delivery Buyer',
+          line1: '42 MG Road',
+          city: 'Indore',
+          state: 'Madhya Pradesh',
+          pincode: '452001',
+          phone: '9826012345',
+        },
+      });
     assert.equal(methodRes.status, 200);
 
     // 2. Quote Delivery: Heavy 65kg fridge blocks TWO_WHEELER & allows MINI_PICKUP
@@ -941,5 +957,362 @@ describe('SWAYYSL Complete Customer-Controlled Delivery Booking & Assignment Sys
       .get('/api/delivery/rider/requests')
       .set('Authorization', `Bearer ${loginRes.body.data.accessToken}`);
     assert.equal(riderRequestsRes.status, 200);
+  });
+
+  it('returns roleInConversation in thread fetch and lets buyer Proceed to Buy from a CONFIRMED deal in chat', async () => {
+    const { sellerToken, sellerUser, listing } = await createApprovedSellerAndHeavyListing();
+    const buyerAuth = await registerAndLoginUser({
+      name: 'Chat Deal Buyer',
+      email: 'chat.deal.buyer@swayysl.in',
+      phone: '+919844445555',
+    });
+
+    // Buyer sends enquiry to start chat conversation
+    const enqRes = await request(app)
+      .post(`/api/listings/${listing._id}/enquire`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ text: 'Interested in this fridge, can we confirm at 16500?' });
+    assert.equal(enqRes.status, 201);
+    const convId = enqRes.body.data.conversation._id;
+
+    // Verify GET /api/messages/:conversationId returns roleInConversation accurately for both sides
+    const buyerMsgRes = await request(app)
+      .get(`/api/messages/${convId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`);
+    assert.equal(buyerMsgRes.status, 200);
+    assert.equal(buyerMsgRes.body.data.conversation.roleInConversation, 'buyer');
+
+    const sellerMsgRes = await request(app)
+      .get(`/api/messages/${convId}`)
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(sellerMsgRes.status, 200);
+    assert.equal(sellerMsgRes.body.data.conversation.roleInConversation, 'seller');
+
+    // Buyer initiates a deal -> Seller confirms -> Deal becomes SELLER_CONFIRMED
+    const createDealRes = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ listingId: listing._id, conversationId: convId, finalAgreedPrice: 16500 });
+    assert.equal(createDealRes.status, 201);
+    const dealId = createDealRes.body.data.deal._id;
+
+    const beforeSellerConfirm = await request(app)
+      .post(`/api/orders/from-deal/${dealId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(beforeSellerConfirm.status, 400);
+
+    const unauthorizedBuyer = await registerAndLoginUser({
+      name: 'Unauthorized Deal Buyer',
+      email: 'unauthorized.deal.buyer@swayysl.in',
+      phone: '+919844445556',
+    });
+    const unauthorizedBuyerOrder = await request(app)
+      .post(`/api/orders/from-deal/${dealId}`)
+      .set('Authorization', `Bearer ${unauthorizedBuyer.token}`)
+      .send({});
+    assert.equal(unauthorizedBuyerOrder.status, 403);
+
+    const otherSeller = await registerAndLoginUser({
+      name: 'Other Approved Seller',
+      email: 'other.deal.seller@swayysl.in',
+      phone: '+919800001112',
+    });
+    await User.updateOne(
+      { _id: otherSeller.user.id },
+      {
+        $addToSet: { roles: USER_ROLES.SELLER },
+        $set: { activeRole: USER_ROLES.SELLER, sellerStatus: SELLER_STATUSES.APPROVED },
+      }
+    );
+    await Seller.create({
+      userId: otherSeller.user.id,
+      displayName: 'Other Approved Seller',
+      approvalStatus: SELLER_APPROVAL_STATUSES.APPROVED,
+      isActive: true,
+    });
+    const otherSellerLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'other.deal.seller@swayysl.in', password: 'Password123' });
+    const otherSellerSwitch = await request(app)
+      .post('/api/users/switch-role')
+      .set('Authorization', `Bearer ${otherSellerLogin.body.data.accessToken}`)
+      .send({ activeRole: USER_ROLES.SELLER });
+    assert.equal(otherSellerSwitch.status, 200);
+    const unauthorizedSellerConfirm = await request(app)
+      .patch(`/api/deals/${dealId}/seller-confirm`)
+      .set('Authorization', `Bearer ${otherSellerSwitch.body.data.accessToken}`)
+      .send({ agreedPrice: 16500 });
+    assert.equal(unauthorizedSellerConfirm.status, 403);
+
+    const wrongPriceConfirm = await request(app)
+      .patch(`/api/deals/${dealId}/seller-confirm`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ agreedPrice: 16000 });
+    assert.equal(wrongPriceConfirm.status, 409);
+
+    const confirmDealRes = await request(app)
+      .patch(`/api/deals/${dealId}/seller-confirm`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ agreedPrice: 16500 });
+    assert.equal(confirmDealRes.status, 200);
+    assert.equal(confirmDealRes.body.data.deal.status, 'SELLER_CONFIRMED');
+    assert.equal(confirmDealRes.body.data.deal.confirmedBy, sellerUser.id);
+    assert.equal(confirmDealRes.body.data.deal.agreedPrice, 16500);
+
+    const duplicateConfirmRes = await request(app)
+      .patch(`/api/deals/${dealId}/seller-confirm`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ agreedPrice: 16500 });
+    assert.equal(duplicateConfirmRes.status, 200);
+    assert.equal(duplicateConfirmRes.body.data.deal.status, 'SELLER_CONFIRMED');
+
+    // A prior interrupted request can leave the deal in CUSTOMER_PROCEEDING before an Order exists.
+    // Retrying must resume creation instead of failing the deal-state check.
+    await Deal.updateOne(
+      { _id: dealId },
+      {
+        $set: {
+          status: 'CUSTOMER_PROCEEDING',
+          customerProceededAt: new Date(Date.now() - 60_000),
+        },
+      }
+    );
+
+    // Concurrent buyer clicks create only one locked order and return it idempotently
+    const [firstOrderRes, secondOrderRes] = await Promise.all([
+      request(app)
+        .post(`/api/orders/from-deal/${dealId}`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({}),
+      request(app)
+        .post(`/api/orders/from-deal/${dealId}`)
+        .set('Authorization', `Bearer ${buyerAuth.token}`)
+        .send({}),
+    ]);
+    assert.deepEqual(
+      [firstOrderRes.status, secondOrderRes.status].sort(),
+      [200, 201],
+      JSON.stringify([firstOrderRes.body, secondOrderRes.body])
+    );
+    const orderRes = firstOrderRes.status === 201 ? firstOrderRes : secondOrderRes;
+    const createdOrder = orderRes.body.data.order;
+    assert.equal(createdOrder.status, ORDER_STATUSES.AWAITING_DELIVERY_SELECTION);
+    assert.equal(createdOrder.itemPrice, 16500);
+    assert.equal(createdOrder.negotiatedPriceLocked, true);
+    assert.equal(String(createdOrder.dealId), String(dealId));
+    assert.equal(await Order.countDocuments({ dealId }), 1);
+
+    // A later click also returns 200 with the exact same order without double stock subtraction
+    const idemRes = await request(app)
+      .post(`/api/orders/from-deal/${dealId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(idemRes.status, 200);
+    assert.equal(idemRes.body.data.idempotent, true);
+    assert.equal(String(idemRes.body.data.order._id), String(createdOrder._id));
+
+    const buyerOrdersRes = await request(app)
+      .get('/api/orders/buyer')
+      .set('Authorization', `Bearer ${buyerAuth.token}`);
+    assert.equal(buyerOrdersRes.status, 200);
+    assert.ok(buyerOrdersRes.body.data.orders.some((order) => String(order._id) === String(createdOrder._id)));
+    const sellerOrdersRes = await request(app)
+      .get('/api/orders/seller')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(sellerOrdersRes.status, 200);
+    assert.ok(sellerOrdersRes.body.data.items.some((order) => String(order._id) === String(createdOrder._id)));
+
+    // Offline dual-completion cannot double-deduct stock once online/delivery order is active
+    const dupCompleteRes = await request(app)
+      .patch(`/api/deals/${dealId}/confirm`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(dupCompleteRes.status, 409);
+
+    // Listing consumed cleanly (0 remaining, 0 dangling reservedQuantity)
+    const freshListing = await Listing.findById(listing._id);
+    assert.equal(freshListing.inventoryQuantity, 0);
+    assert.equal(freshListing.reservedQuantity, 0);
+  });
+
+  it('prevents spurious 409 Conflicts on POST /api/orders/from-deal/:dealId across legacy CONFIRMED deals, same-buyer open orders, and cancelled retries', async () => {
+    const { sellerToken, sellerUser, listing } = await createApprovedSellerAndHeavyListing();
+    const buyerAuth = await registerAndLoginUser({
+      name: 'Retry Deal Buyer',
+      email: 'retry.deal.buyer@swayysl.in',
+      phone: '+919844446666',
+    });
+
+    // Enable online checkout so we can simulate an abandoned unpaid Buy Now order before deal confirmation
+    await Listing.updateOne({ _id: listing._id }, { $set: { checkoutEnabled: true } });
+
+    const buyNowRes = await request(app)
+      .post(`/api/orders/listing/${listing._id}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        quantity: 1,
+        paymentMethod: 'RAZORPAY',
+        paymentPreference: 'UPI',
+        onlineCheckoutFlow: true,
+        fullName: 'Retry Deal Buyer',
+        line1: '101 MG Road',
+        city: 'Indore',
+        state: 'Madhya Pradesh',
+        pincode: '452001',
+        phone: '9844446666',
+      });
+    assert.equal(buyNowRes.status, 201, JSON.stringify(buyNowRes.body));
+
+    // Legacy / CONFIRMED deal record (e.g., confirmedBy unset while sellerConfirmedAt is present)
+    const legacyDeal = await Deal.create({
+      dealNumber: `DEAL-${Date.now()}-LEG`,
+      listingId: listing._id,
+      buyerId: buyerAuth.user.id,
+      sellerId: sellerUser.id,
+      initiatedBy: buyerAuth.user.id,
+      initiatedByRole: 'BUYER',
+      finalAgreedPrice: 17000,
+      agreedPrice: 17000,
+      currency: 'INR',
+      status: 'CONFIRMED',
+      completionStatus: 'NEGOTIATED',
+      buyerConfirmedAt: new Date(),
+      sellerConfirmedAt: new Date(),
+      confirmedBy: null,
+      confirmedAt: new Date(),
+    });
+
+    // Supersedes same buyer's unpaid PENDING_PAYMENT Buy Now order seamlessly instead of 409
+    const firstFromDeal = await request(app)
+      .post(`/api/orders/from-deal/${legacyDeal._id}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(firstFromDeal.status, 201, JSON.stringify(firstFromDeal.body));
+    assert.equal(firstFromDeal.body.data.order.itemPrice, 17000);
+
+    // If that unpaid order fails payment, retrying from-deal cleanly creates a fresh order without E11000 / 409
+    const failRes = await request(app)
+      .post(`/api/orders/${firstFromDeal.body.data.order._id}/payment/fail`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ reason: 'User closed payment popup' });
+    assert.equal(failRes.status, 200, JSON.stringify(failRes.body));
+
+    const retryFromDeal = await request(app)
+      .post(`/api/orders/from-deal/${legacyDeal._id}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(retryFromDeal.status, 201, JSON.stringify(retryFromDeal.body));
+    assert.notEqual(
+      String(retryFromDeal.body.data.order._id),
+      String(firstFromDeal.body.data.order._id)
+    );
+
+    // True cross-buyer conflict on a single-unit listing MUST still return 409
+    const secondBuyer = await registerAndLoginUser({
+      name: 'Second Deal Buyer',
+      email: 'second.deal.buyer@swayysl.in',
+      phone: '+919844447777',
+    });
+    const competingDeal = await Deal.create({
+      dealNumber: `DEAL-${Date.now()}-COMP`,
+      listingId: listing._id,
+      buyerId: secondBuyer.user.id,
+      sellerId: sellerUser.id,
+      initiatedBy: secondBuyer.user.id,
+      initiatedByRole: 'BUYER',
+      finalAgreedPrice: 17500,
+      agreedPrice: 17500,
+      currency: 'INR',
+      status: 'SELLER_CONFIRMED',
+      completionStatus: 'SELLER_CONFIRMED',
+      buyerConfirmedAt: new Date(),
+      sellerConfirmedAt: new Date(),
+      confirmedBy: sellerUser.id,
+    });
+    const conflictRes = await request(app)
+      .post(`/api/orders/from-deal/${competingDeal._id}`)
+      .set('Authorization', `Bearer ${secondBuyer.token}`)
+      .send({});
+    assert.equal(conflictRes.status, 409);
+
+    assert.ok(sellerToken);
+  });
+
+  it('allows POST /api/deals confirmation request even after stale closed/expired activeDealKey and when the same buyer holds an accepted offer reservation', async () => {
+    const { sellerToken, sellerUser, listing } = await createApprovedSellerAndHeavyListing();
+    const buyerAuth = await registerAndLoginUser({
+      name: 'Deal Request Buyer',
+      email: 'deal.req.buyer@swayysl.in',
+      phone: '+919844448888',
+    });
+
+    const enqRes = await request(app)
+      .post(`/api/listings/${listing._id}/enquire`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ text: 'Can we confirm deal on this fridge?' });
+    assert.equal(enqRes.status, 201);
+    const convId = enqRes.body.data.conversation._id;
+
+    // Seed a closed deal that still holds stale activeDealKey
+    await Deal.create({
+      dealNumber: `DEAL-${Date.now()}-STALE`,
+      listingId: listing._id,
+      buyerId: buyerAuth.user.id,
+      sellerId: sellerUser.id,
+      conversationId: convId,
+      initiatedBy: buyerAuth.user.id,
+      initiatedByRole: 'BUYER',
+      finalAgreedPrice: 18000,
+      currency: 'INR',
+      status: 'CANCELLED',
+      completionStatus: 'CANCELLED',
+      activeDealKey: `${listing._id}:${convId}`,
+    });
+
+    // Buyer submits & seller accepts an offer (reserves listing to RESERVED for this buyer),
+    // with offer.conversationId omitted to test fallback matching
+    const offerRes = await request(app)
+      .post('/api/offers')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({ listingId: listing._id, offeredPrice: 16800, note: 'Final offer' });
+    assert.equal(offerRes.status, 201);
+    const offerId = offerRes.body.data.offer._id;
+
+    const acceptRes = await request(app)
+      .patch(`/api/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({});
+    assert.equal(acceptRes.status, 200);
+    await Offer.updateOne({ _id: offerId }, { $unset: { conversationId: 1 } });
+
+    // Buyer clicks Send confirmation request -> clears stale activeDealKey & succeeds (201)
+    const dealReqRes = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({
+        listingId: listing._id,
+        conversationId: convId,
+        finalAgreedPrice: 16800,
+        offerId,
+      });
+    assert.equal(dealReqRes.status, 201, JSON.stringify(dealReqRes.body));
+    const dealId = dealReqRes.body.data.deal._id;
+
+    // Seller confirms the deal cleanly without double-reservation 409
+    const sellerConfirmRes = await request(app)
+      .patch(`/api/deals/${dealId}/seller-confirm`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ agreedPrice: 16800 });
+    assert.equal(sellerConfirmRes.status, 200, JSON.stringify(sellerConfirmRes.body));
+    assert.equal(sellerConfirmRes.body.data.deal.status, 'SELLER_CONFIRMED');
+
+    // Buyer proceeds to buy cleanly (201) using existing offer reservation
+    const orderRes = await request(app)
+      .post(`/api/orders/from-deal/${dealId}`)
+      .set('Authorization', `Bearer ${buyerAuth.token}`)
+      .send({});
+    assert.equal(orderRes.status, 201, JSON.stringify(orderRes.body));
+    assert.equal(orderRes.body.data.order.itemPrice, 16800);
   });
 });

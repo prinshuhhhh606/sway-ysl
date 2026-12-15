@@ -5,6 +5,8 @@ import * as orderController from '../controllers/order.controller.js';
 import { fastPublicCache } from '../utils/fastCache.js';
 import { authenticate, optionalAuthenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
 import { authorizeRoles, requireApprovedSeller } from '../middleware/role.middleware.js';
+import { requireAdminPermission } from '../middleware/adminPermission.middleware.js';
+import { ADMIN_PERMISSIONS } from '../models/AdminRole.js';
 import {
   ensureSellerNotSuspended,
   requireStaffPermission,
@@ -18,6 +20,7 @@ import {
 } from '../middleware/upload.middleware.js';
 import { USER_ROLES } from '../models/User.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
+import { requireCustomerPanel, requireSellerPanel } from '../middleware/panel.middleware.js';
 import {
   autoDraftSchema,
   bulkUpdateListingsSchema,
@@ -36,6 +39,7 @@ const router = Router();
 const sellerGuard = [
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_LISTINGS),
@@ -201,6 +205,7 @@ router.post(
   '/jobs/run-due',
   authenticate,
   authorizeRoles(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  requireAdminPermission(ADMIN_PERMISSIONS.MODERATE_LISTINGS, ADMIN_PERMISSIONS.MANAGE_USERS),
   listingController.runScheduledJobsNow
 );
 
@@ -320,6 +325,7 @@ router.post(
   authenticate,
   requireActiveAccount,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  requireCustomerPanel,
   listingController.toggleFavourite
 );
 
@@ -332,6 +338,7 @@ router.post(
   authenticate,
   requireActiveAccount,
   authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
+  requireCustomerPanel,
   listingController.reportListing
 );
 
@@ -344,6 +351,7 @@ router.post(
   authenticate,
   requireActiveAccount,
   authorizeRoles(USER_ROLES.BUYER),
+  requireCustomerPanel,
   messageController.startEnquiry
 );
 
@@ -356,6 +364,7 @@ router.post(
   authenticate,
   requireActiveAccount,
   authorizeRoles(USER_ROLES.BUYER),
+  requireCustomerPanel,
   (req, res, next) => {
     req.params.listingId = req.params.id;
     return orderController.createOrder(req, res, next);

@@ -55,14 +55,25 @@ export async function reserveListingQuantity(listingId, quantity) {
 
 export async function releaseListingQuantity(listingId, quantity) {
   const qty = Math.max(1, Number(quantity) || 1);
-  const listing = await Listing.findOneAndUpdate(
+  let listing = await Listing.findOneAndUpdate(
     {
       _id: listingId,
       status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+      reservedQuantity: { $gte: qty },
     },
     { $inc: { reservedQuantity: -qty } },
     { returnDocument: 'after' }
   );
+  if (!listing) {
+    listing = await Listing.findOneAndUpdate(
+      {
+        _id: listingId,
+        status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+      },
+      { $set: { reservedQuantity: 0 } },
+      { returnDocument: 'after' }
+    );
+  }
   if (!listing) return null;
 
   const reserved = Math.max(0, Number(listing.reservedQuantity ?? 0));

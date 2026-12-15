@@ -7,7 +7,8 @@ import {
   SELLER_VERIFICATION_STATUSES,
   Seller,
 } from '../models/Seller.js';
-import { User } from '../models/User.js';
+import { User, USER_ROLES } from '../models/User.js';
+import { AdminRole } from '../models/AdminRole.js';
 import { Listing } from '../models/Listing.js';
 import { SellerApplication } from '../models/SellerApplication.js';
 import { SupportTicket } from '../models/SupportTicket.js';
@@ -308,9 +309,24 @@ export async function submitPrivateKyc(userId, { documentType, documentNumber, g
 // Ye function sellerSecurity service ke 'readRestrictedKycDocument' operation se related hai — unauthorized access block karke local disk ya GridFS se confidential KYC file padhta hai.
 export async function readRestrictedKycDocument(requestingUser, targetUserId) {
   const isOwner = requestingUser._id.toString() === targetUserId.toString();
+  const isSuper = requestingUser.hasRole(USER_ROLES.SUPER_ADMIN);
   const isAdmin = requestingUser.hasAnyRole('ADMIN', 'SUPER_ADMIN');
   if (!isOwner && !isAdmin) {
     throw new ApiError(403, 'KYC identity documents are strictly private');
+  }
+  if (!isOwner && !isSuper && requestingUser.hasRole(USER_ROLES.ADMIN)) {
+    const roleDoc = await AdminRole.findOne({ userId: requestingUser._id });
+    if (roleDoc) {
+      if (!roleDoc.isActive) {
+        throw new ApiError(403, 'Your admin access has been suspended');
+      }
+      const allowedKyc = (roleDoc.permissions || []).some((p) =>
+        ['VERIFY_SELLERS', 'MANAGE_USERS'].includes(p)
+      );
+      if (!allowedKyc) {
+        throw new ApiError(403, 'Missing required admin permission: VERIFY_SELLERS or MANAGE_USERS');
+      }
+    }
   }
 
   const ver = await SellerVerification.findOne({ userId: targetUserId }).select(

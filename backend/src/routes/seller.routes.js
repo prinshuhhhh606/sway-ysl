@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import * as sellerController from '../controllers/seller.controller.js';
 import * as storeController from '../controllers/store.controller.js';
+import { ApiError } from '../utils/ApiError.js';
 import { authenticate, optionalAuthenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
 import {
   authorizeRoles,
@@ -34,6 +35,7 @@ import {
   verifyPhoneOtpSchema,
 } from '../validators/seller.validator.js';
 import { forgotPasswordSchema, resetPasswordSchema } from '../validators/auth.validator.js';
+import { requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 
@@ -150,11 +152,87 @@ router.get(
   sellerController.downloadMyKycDocument
 );
 
+// @desc    Require authenticated SELLER owner or active SellerStaff member
+// @layer   Middleware
+// @access  Private (Seller / Staff)
+// Ye middleware dashboard aur store endpoints par SELLER role ya active SellerStaff membership allow karta hai.
+const requireSellerOrActiveStaff = (req, _res, next) => {
+  if (!req.user) return next(new ApiError(401, 'Authentication required'));
+  if (req.user.hasRole(USER_ROLES.SELLER) || req.isStaffMember) {
+    return next();
+  }
+  return next(new ApiError(403, 'Seller or active store staff access required'));
+};
+
+router.get(
+  '/dashboard',
+  authenticate,
+  requireActiveAccount,
+  requireSellerPanel,
+  resolveSellerTenant,
+  requireSellerOrActiveStaff,
+  requireNonRestrictedSellerForDashboard,
+  sellerController.getDashboard
+);
+
+router.get(
+  '/store',
+  authenticate,
+  requireActiveAccount,
+  requireSellerPanel,
+  resolveSellerTenant,
+  requireSellerOrActiveStaff,
+  requireApprovedSeller,
+  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE),
+  storeController.getSellerStoreSettings
+);
+
+router.put(
+  '/store',
+  authenticate,
+  requireActiveAccount,
+  requireSellerPanel,
+  resolveSellerTenant,
+  requireSellerOrActiveStaff,
+  requireApprovedSeller,
+  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE),
+  storeController.updateSellerStoreSettings
+);
+
+router.post(
+  '/store/upload',
+  authenticate,
+  requireActiveAccount,
+  requireSellerPanel,
+  resolveSellerTenant,
+  requireSellerOrActiveStaff,
+  requireApprovedSeller,
+  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE),
+  uploadSingleImageMiddleware,
+  storeController.uploadStoreAsset
+);
+
+router.get(
+  '/store/analytics',
+  authenticate,
+  requireActiveAccount,
+  resolveSellerTenant,
+  requireSellerOrActiveStaff,
+  requireApprovedSeller,
+  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE, STAFF_PERMISSIONS.VIEW_ANALYTICS),
+  storeController.getSellerStoreAnalytics
+);
+
 // @desc    Require authenticated active user with SELLER role for subsequent seller-only endpoints
 // @layer   Router Middleware
 // @access  Private (Seller Role)
-// Ye middleware neeche wale saare seller profile, security aur store routes par active SELLER role verify karta hai.
-router.use(authenticate, requireActiveAccount, authorizeRoles(USER_ROLES.SELLER));
+// Ye middleware neeche wale saare seller profile, security aur account routes par active SELLER role verify karta hai.
+router.use(
+  authenticate,
+  requireActiveAccount,
+  requireSellerPanel,
+  authorizeRoles(USER_ROLES.SELLER)
+);
 
 // @desc    Protected role/approval/audit fields blocked from direct seller profile updates
 // @layer   Security Constant
@@ -260,16 +338,7 @@ router.delete('/block-user/:userId', sellerController.unblockUser);
 // Ye route seller module ke 'deleteAccount' operation se related hai — seller account close/deactivate request process karta hai.
 router.delete('/account', validate(deleteSellerAccountSchema), sellerController.deleteAccount);
 
-// @desc    Fetch seller dashboard overview metrics and onboarding restriction banners
-// @route   GET /api/seller/dashboard
-// @access  Private (Non-Restricted Seller)
-// Ye route seller module ke 'getDashboard' operation se related hai — seller ke orders, listings, offers aur revenue stats laata hai.
-router.get(
-  '/dashboard',
-  resolveSellerTenant,
-  requireNonRestrictedSellerForDashboard,
-  sellerController.getDashboard
-);
+// Seller dashboard & store settings are registered above for owners + active SellerStaff.
 
 // Security, Verification, 2FA, Restricted KYC, Appeals & Notification Preferences
 // @desc    Fetch seller account security status, active sessions, 2FA, and KYC alerts
@@ -320,54 +389,6 @@ router.post('/fraud-report', sellerController.submitFraudReport);
 // Ye route seller module ke 'updateNotificationPreferences' operation se related hai — seller ke chat, order aur offer alert preferences save karta hai.
 router.put('/notification-preferences', sellerController.updateNotificationPreferences);
 
-// Seller Store Settings (requires APPROVED + active seller account)
-// @desc    Fetch seller storefront branding, hours, bio, and slug configuration
-// @route   GET /api/seller/store
-// @access  Private (Approved Seller / MANAGE_STORE Staff)
-// Ye route store module ke 'getSellerStoreSettings' operation se related hai — seller ki public shop page customization settings fetch karta hai.
-router.get(
-  '/store',
-  resolveSellerTenant,
-  requireApprovedSeller,
-  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE),
-  storeController.getSellerStoreSettings
-);
-
-// @desc    Update seller storefront banner, bio, social links, and business details
-// @route   PUT /api/seller/store
-// @access  Private (Approved Seller / MANAGE_STORE Staff)
-// Ye route store module ke 'updateSellerStoreSettings' operation se related hai — storefront profile aur theme settings update karta hai.
-router.put(
-  '/store',
-  resolveSellerTenant,
-  requireApprovedSeller,
-  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE),
-  storeController.updateSellerStoreSettings
-);
-
-// @desc    Upload seller storefront banner or logo asset image
-// @route   POST /api/seller/store/upload
-// @access  Private (Approved Seller / MANAGE_STORE Staff)
-// Ye route store module ke 'uploadStoreAsset' operation se related hai — seller store ke banner ya logo media upload karta hai.
-router.post(
-  '/store/upload',
-  resolveSellerTenant,
-  requireApprovedSeller,
-  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE),
-  uploadSingleImageMiddleware,
-  storeController.uploadStoreAsset
-);
-
-// @desc    Get storefront traffic, followers, and conversion analytics
-// @route   GET /api/seller/store/analytics
-// @access  Private (Approved Seller / MANAGE_STORE or VIEW_ANALYTICS Staff)
-// Ye route store module ke 'getSellerStoreAnalytics' operation se related hai — public shop page ke visits aur follower analytics return karta hai.
-router.get(
-  '/store/analytics',
-  resolveSellerTenant,
-  requireApprovedSeller,
-  requireStaffPermission(STAFF_PERMISSIONS.MANAGE_STORE, STAFF_PERMISSIONS.VIEW_ANALYTICS),
-  storeController.getSellerStoreAnalytics
-);
+// Store settings & analytics are registered above before owner-only middleware.
 
 export default router;

@@ -37,6 +37,7 @@ import type {
   CategoryItem,
   ListingItem,
   OrderItem,
+  PaymentRecordItem,
   PromotionPlanItem,
   SellerApplicationItem,
   SellerReviewItem,
@@ -157,7 +158,27 @@ export function AdminDashboardPage() {
     transactions: TransactionItem[];
     pendingPayouts: TransactionItem[];
     orders: Array<OrderItem & { sellerId?: { name?: string } }>;
-  }>({ transactions: [], pendingPayouts: [], orders: [] });
+    payments: PaymentRecordItem[];
+    paymentSummary: {
+      totalSuccessfulPayments: number;
+      pendingPayments: number;
+      failedPayments: number;
+      refundedPayments: number;
+      totalTransactionAmount: number;
+    };
+  }>({
+    transactions: [],
+    pendingPayouts: [],
+    orders: [],
+    payments: [],
+    paymentSummary: {
+      totalSuccessfulPayments: 0,
+      pendingPayments: 0,
+      failedPayments: 0,
+      refundedPayments: 0,
+      totalTransactionAmount: 0,
+    },
+  });
   const [refundReasons, setRefundReasons] = useState<Record<string, string>>({});
   const [refundAmounts, setRefundAmounts] = useState<Record<string, string>>({});
 
@@ -301,6 +322,14 @@ export function AdminDashboardPage() {
           orders: (finRes.data.data.orders || []) as Array<
             OrderItem & { sellerId?: { name?: string } }
           >,
+          payments: finRes.data.data.payments || [],
+          paymentSummary: finRes.data.data.paymentSummary || {
+            totalSuccessfulPayments: 0,
+            pendingPayments: 0,
+            failedPayments: 0,
+            refundedPayments: 0,
+            totalTransactionAmount: 0,
+          },
         });
       }
       if (monRes?.data?.data) setMonitoring(monRes.data.data || {});
@@ -394,47 +423,72 @@ export function AdminDashboardPage() {
   ) => {
     const reason = (kycReasons[sellerId] || '').trim();
     if (decision === 'verify' && !docReq) {
-      await sellerApi.approveAdminSeller(sellerId, {
-        isVerifiedSeller: true,
-        reason,
-      });
-      notify('Seller approved and activated.');
+      await runAdminAction(
+        () =>
+          sellerApi
+            .approveAdminSeller(sellerId, {
+              isVerifiedSeller: true,
+              reason,
+            })
+            .then(() => undefined),
+        'Seller approved and activated.',
+        'Could not approve seller application.'
+      );
     } else if (docReq) {
-      await sellerApi.verifyAdminSeller(sellerId, {
-        kycDecision: 'DOCUMENTS_REQUIRED',
-        isVerifiedSeller: false,
-        reason: reason || 'Additional business/KYC documents required',
-      });
-      notify('Requested additional KYC documents from seller.');
+      await runAdminAction(
+        () =>
+          sellerApi
+            .verifyAdminSeller(sellerId, {
+              kycDecision: 'DOCUMENTS_REQUIRED',
+              isVerifiedSeller: false,
+              reason: reason || 'Additional business/KYC documents required',
+            })
+            .then(() => undefined),
+        'Requested additional KYC documents from seller.',
+        'Could not request KYC documents.'
+      );
     } else {
-      await sellerApi.rejectAdminSeller(sellerId, {
-        reason: reason.length >= 3 ? reason : 'Application rejected after compliance review',
-        resubmissionAllowed: true,
-      });
-      notify('Seller application rejected.');
+      await runAdminAction(
+        () =>
+          sellerApi
+            .rejectAdminSeller(sellerId, {
+              reason: reason.length >= 3 ? reason : 'Application rejected after compliance review',
+              resubmissionAllowed: true,
+            })
+            .then(() => undefined),
+        'Seller application rejected.',
+        'Could not reject seller application.'
+      );
     }
-    await loadAll();
   };
 
   const handleOpenTicketThread = async (ticket: SupportTicketItem) => {
-    const res = await apiClient.get<{ data: { ticket: SupportTicketItem; messages: SupportMessageItem[] } }>(
-      `/admin/support-tickets/${ticket._id}`
-    );
-    setActiveTicket(res.data.data.ticket);
-    setTicketThread(res.data.data.messages || []);
+    try {
+      const res = await apiClient.get<{ data: { ticket: SupportTicketItem; messages: SupportMessageItem[] } }>(
+        `/admin/support-tickets/${ticket._id}`
+      );
+      setActiveTicket(res.data.data.ticket);
+      setTicketThread(res.data.data.messages || []);
+    } catch {
+      notify('Could not open support ticket thread.', true);
+    }
   };
 
   const handleSendTicketReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTicket || !ticketReply.trim()) return;
-    await sellerApi.replyAdminSupportTicket(activeTicket._id, {
-      body: ticketReply.trim(),
-      status: 'WAITING_FOR_CUSTOMER',
-    });
-    setTicketReply('');
-    await handleOpenTicketThread(activeTicket);
-    await loadAll();
-    notify('Reply posted.');
+    try {
+      await sellerApi.replyAdminSupportTicket(activeTicket._id, {
+        body: ticketReply.trim(),
+        status: 'WAITING_FOR_CUSTOMER',
+      });
+      setTicketReply('');
+      await handleOpenTicketThread(activeTicket);
+      await loadAll();
+      notify('Reply posted.');
+    } catch {
+      notify('Could not post support reply.', true);
+    }
   };
 
   const flaggedReviews = (monitoring.flaggedReviews as SellerReviewItem[]) || [];
@@ -965,6 +1019,71 @@ export function AdminDashboardPage() {
 
       {canAccessCurrentSection && activeTab === 'finance' && (
         <div className="space-y-6 text-xs">
+          {/* Payment Monitoring Strip */}
+          <div className="grid gap-3 sm:grid-cols-5">
+            <div className="market-card p-4">
+              <p className="text-[var(--color-text-muted)]">Successful Payments</p>
+              <p className="mt-1 text-lg font-extrabold text-emerald-600">
+                {finance.paymentSummary.totalSuccessfulPayments}
+              </p>
+            </div>
+            <div className="market-card p-4">
+              <p className="text-[var(--color-text-muted)]">Pending Payments</p>
+              <p className="mt-1 text-lg font-extrabold text-amber-600">
+                {finance.paymentSummary.pendingPayments}
+              </p>
+            </div>
+            <div className="market-card p-4">
+              <p className="text-[var(--color-text-muted)]">Failed Attempts</p>
+              <p className="mt-1 text-lg font-extrabold text-red-600">
+                {finance.paymentSummary.failedPayments}
+              </p>
+            </div>
+            <div className="market-card p-4">
+              <p className="text-[var(--color-text-muted)]">Refunded Payments</p>
+              <p className="mt-1 text-lg font-extrabold text-slate-700">
+                {finance.paymentSummary.refundedPayments}
+              </p>
+            </div>
+            <div className="market-card p-4">
+              <p className="text-[var(--color-text-muted)]">Total Transaction Volume</p>
+              <p className="mt-1 text-lg font-extrabold text-orange-600">
+                ₹{Number(finance.paymentSummary.totalTransactionAmount || 0).toLocaleString('en-IN')}
+              </p>
+            </div>
+          </div>
+
+          {/* Razorpay Payment Attempts Ledger */}
+          <div className="market-card space-y-3 p-6">
+            <h2 className="font-serif-display text-lg font-bold">
+              Razorpay Payment Attempts ({finance.payments.length})
+            </h2>
+            {finance.payments.length === 0 ? (
+              <p className="text-[var(--color-text-muted)]">No payment attempts logged yet.</p>
+            ) : (
+              finance.payments.map((p) => (
+                <div
+                  key={p._id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] p-3"
+                >
+                  <div>
+                    <p className="font-bold">
+                      {p.paymentNumber} · ₹{Number(p.amount || 0).toLocaleString('en-IN')} ({p.status})
+                    </p>
+                    <p className="text-[var(--color-text-muted)]">
+                      Order #{typeof p.orderId === 'object' ? p.orderId?.orderNumber : p.orderId} ·{' '}
+                      {p.razorpayPaymentId || p.razorpayOrderId || p.method}
+                      {p.failureReason ? ` · ${p.failureReason}` : ''}
+                    </p>
+                  </div>
+                  <span className="font-semibold text-[var(--color-text-muted)]">
+                    Attempt #{p.attemptNumber}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+
           <div className="market-card space-y-3 p-6">
             <h2 className="font-serif-display text-lg font-bold">Pending Seller Payouts ({finance.pendingPayouts.length})</h2>
             {finance.pendingPayouts.map((tx) => (

@@ -16,6 +16,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { USER_ROLES } from '../models/User.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
 import { computeListingQuality } from '../services/listing.service.js';
+import { requireCustomerPanel, requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 
@@ -74,6 +75,7 @@ router.post(
   authenticate,
   requireActiveAccount,
   authorizeRoles(USER_ROLES.BUYER),
+  requireCustomerPanel,
   validate(validateCouponSchema),
   asyncHandler(async (req, res) => {
     const listing = await Listing.findById(req.body.listingId).select('sellerId price');
@@ -129,6 +131,7 @@ router.post(
 const sellerPromoGuard = [
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireApprovedSeller,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_PROMOTIONS),
@@ -270,6 +273,7 @@ router.post(
 router.patch(
   '/listings/:listingId/seo',
   authenticate,
+  requireSellerPanel,
   resolveSellerTenant,
   requireStaffPermission(STAFF_PERMISSIONS.MANAGE_LISTINGS, STAFF_PERMISSIONS.MANAGE_PROMOTIONS),
   asyncHandler(async (req, res) => {

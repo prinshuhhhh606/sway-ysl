@@ -1,6 +1,13 @@
-import { RIDER_STATUSES, SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
+import {
+  ACTIVE_PANELS,
+  RIDER_STATUSES,
+  SELLER_STATUSES,
+  USER_ROLES,
+  User,
+} from '../models/User.js';
 import { Seller, SELLER_APPROVAL_STATUSES } from '../models/Seller.js';
-import { DeliveryBoy } from '../models/DeliveryBoy.js';
+import { SellerStaff } from '../models/SellerStaff.js';
+import { DeliveryBoy, RIDER_VERIFICATION_STATUSES } from '../models/DeliveryBoy.js';
 import { ApiError } from '../utils/ApiError.js';
 import { env } from '../config/env.js';
 import {
@@ -36,19 +43,22 @@ function mapSellerApprovalToStatus(seller) {
 // Ye function auth service ke 'syncUserSellerStatus' operation se related hai — Seller profile status ke saath user.sellerStatus aur safe activeRole sync karta hai.
 export async function syncUserSellerStatus(user) {
   if (!user) return user;
-  const [seller, rider] = await Promise.all([
+  const [seller, rider, staffCount] = await Promise.all([
     Seller.findOne({ userId: user._id }).select(
       'approvalStatus suspensionStatus isActive rejectionReason suspensionReason storeName businessName submittedAt approvedAt rejectedAt'
     ),
     DeliveryBoy.findOne({ userId: user._id }).select('verificationStatus'),
+    SellerStaff.countDocuments({ staffUserId: user._id, status: 'ACTIVE' }),
   ]);
+  user._hasStaffAccess = staffCount > 0;
   let modified = false;
-  if (seller && (!user.sellerStatus || user.sellerStatus === SELLER_STATUSES.NOT_APPLIED)) {
+  if (seller) {
     const derived = mapSellerApprovalToStatus(seller);
     if (derived !== user.sellerStatus) {
       user.sellerStatus = derived;
       if (derived !== SELLER_STATUSES.APPROVED && user.activeRole === USER_ROLES.SELLER) {
         user.activeRole = USER_ROLES.BUYER;
+        user.activePanel = ACTIVE_PANELS.CUSTOMER;
       }
       modified = true;
     }
@@ -92,10 +102,13 @@ export async function registerUser(payload) {
     phone: payload.phone || '',
     password: payload.password,
     roles: [USER_ROLES.BUYER],
+    activePanel: ACTIVE_PANELS.CUSTOMER,
     location: payload.location || {},
   });
 
   await syncUserSellerStatus(user);
+  user.activePanel = ACTIVE_PANELS.CUSTOMER;
+  user.activeRole = USER_ROLES.BUYER;
 
   const accessToken = signAccessToken(user);
   const refreshToken = signRefreshToken(user);
@@ -131,6 +144,8 @@ export async function loginUser({ email, password }) {
   }
 
   await syncUserSellerStatus(user);
+  user.activePanel = ACTIVE_PANELS.CUSTOMER;
+  user.activeRole = USER_ROLES.BUYER;
 
   const accessToken = signAccessToken(user);
   const refreshToken = signRefreshToken(user);
@@ -181,6 +196,7 @@ export async function refreshAuthTokens(rawRefreshToken) {
   }
 
   await syncUserSellerStatus(user);
+  user.activePanel = user.activePanel || ACTIVE_PANELS.CUSTOMER;
 
   const newAccessToken = signAccessToken(user);
   const newRefreshToken = signRefreshToken(user);
@@ -237,7 +253,27 @@ export async function switchUserActiveRole(userId, requestedRole) {
     }
   }
 
+  if (requestedRole === USER_ROLES.RIDER) {
+    const rider = await DeliveryBoy.findOne({ userId: user._id });
+    if (
+      user.riderStatus !== RIDER_STATUSES.APPROVED ||
+      !rider ||
+      rider.verificationStatus !== RIDER_VERIFICATION_STATUSES.APPROVED
+    ) {
+      throw new ApiError(
+        403,
+        rider?.verificationStatus === RIDER_VERIFICATION_STATUSES.REJECTED
+          ? 'Rider access denied: your delivery partner application was rejected.'
+          : rider?.verificationStatus === RIDER_VERIFICATION_STATUSES.SUSPENDED
+            ? 'Rider access denied: your delivery partner account is suspended.'
+            : 'Rider dashboard access unlocks only after admin approval.'
+      );
+    }
+  }
+
   user.activeRole = requestedRole;
+  user.activePanel =
+    requestedRole === USER_ROLES.SELLER ? ACTIVE_PANELS.SELLER : ACTIVE_PANELS.CUSTOMER;
   await user.save({ validateBeforeSave: false });
 
   const accessToken = signAccessToken(user);

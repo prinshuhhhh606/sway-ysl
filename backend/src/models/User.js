@@ -13,6 +13,11 @@ export const USER_ROLES = Object.freeze({
   SUPER_ADMIN: 'SUPER_ADMIN',
 });
 
+export const ACTIVE_PANELS = Object.freeze({
+  CUSTOMER: 'CUSTOMER',
+  SELLER: 'SELLER',
+});
+
 // @desc    Seller Onboarding & Approval Statuses Enum
 // @layer   Model / Constants
 // @access  Internal (Unified Seller Lifecycle)
@@ -109,7 +114,12 @@ export function getPrimaryRole(rolesInput, legacyRole) {
 // @layer   Model / Security Helper
 // @access  Internal (Dashboard Switching Guard)
 // Ye helper User model ke 'safe activeRole resolution' operation se related hai — check karta hai ki user requested activeRole (especially SELLER jab APPROVED ho) switch karne ke liye authorized hai ya nahi.
-export function resolveSafeActiveRole(rolesInput, requestedActiveRole, sellerStatus = SELLER_STATUSES.NOT_APPLIED) {
+export function resolveSafeActiveRole(
+  rolesInput,
+  requestedActiveRole,
+  sellerStatus = SELLER_STATUSES.NOT_APPLIED,
+  riderStatus = RIDER_STATUSES.APPROVED
+) {
   const effective = normalizeUserRoles(rolesInput);
   if (effective.includes(USER_ROLES.SUPER_ADMIN) && requestedActiveRole === USER_ROLES.SUPER_ADMIN) {
     return USER_ROLES.SUPER_ADMIN;
@@ -124,7 +134,11 @@ export function resolveSafeActiveRole(rolesInput, requestedActiveRole, sellerSta
   ) {
     return USER_ROLES.SELLER;
   }
-  if (requestedActiveRole === USER_ROLES.RIDER && effective.includes(USER_ROLES.RIDER)) {
+  if (
+    requestedActiveRole === USER_ROLES.RIDER &&
+    effective.includes(USER_ROLES.RIDER) &&
+    riderStatus === RIDER_STATUSES.APPROVED
+  ) {
     return USER_ROLES.RIDER;
   }
   if (requestedActiveRole === USER_ROLES.BUYER && effective.includes(USER_ROLES.BUYER)) {
@@ -133,7 +147,9 @@ export function resolveSafeActiveRole(rolesInput, requestedActiveRole, sellerSta
   if (effective.includes(USER_ROLES.SUPER_ADMIN)) return USER_ROLES.SUPER_ADMIN;
   if (effective.includes(USER_ROLES.ADMIN)) return USER_ROLES.ADMIN;
   if (effective.includes(USER_ROLES.BUYER)) return USER_ROLES.BUYER;
-  if (effective.includes(USER_ROLES.RIDER)) return USER_ROLES.RIDER;
+  if (effective.includes(USER_ROLES.RIDER) && riderStatus === RIDER_STATUSES.APPROVED) {
+    return USER_ROLES.RIDER;
+  }
   return USER_ROLES.BUYER;
 }
 
@@ -207,6 +223,12 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: Object.values(USER_ROLES),
       default: USER_ROLES.BUYER,
+      index: true,
+    },
+    activePanel: {
+      type: String,
+      enum: Object.values(ACTIVE_PANELS),
+      default: ACTIVE_PANELS.CUSTOMER,
       index: true,
     },
     sellerStatus: {
@@ -321,7 +343,10 @@ userSchema.post('init', function hydrateLegacyRoles(doc) {
   }
   doc.role = getPrimaryRole(doc.roles, doc.role);
   doc.sellerStatus = doc.sellerStatus || SELLER_STATUSES.NOT_APPLIED;
-  doc.activeRole = resolveSafeActiveRole(doc.roles, doc.activeRole, doc.sellerStatus);
+  doc.riderStatus = doc.riderStatus || RIDER_STATUSES.NOT_APPLIED;
+  doc.activeRole = resolveSafeActiveRole(doc.roles, doc.activeRole, doc.sellerStatus, doc.riderStatus);
+  doc.activePanel =
+    doc.activePanel === ACTIVE_PANELS.SELLER ? ACTIVE_PANELS.SELLER : ACTIVE_PANELS.CUSTOMER;
 });
 
 // @desc    Synchronize Multi-Roles & Safe Active Role Hook
@@ -340,7 +365,9 @@ userSchema.pre('validate', function syncMultiRoles() {
   this.role = getPrimaryRole(this.roles, this.role);
   this.sellerStatus = this.sellerStatus || SELLER_STATUSES.NOT_APPLIED;
   this.riderStatus = this.riderStatus || RIDER_STATUSES.NOT_APPLIED;
-  this.activeRole = resolveSafeActiveRole(this.roles, this.activeRole, this.sellerStatus);
+  this.activeRole = resolveSafeActiveRole(this.roles, this.activeRole, this.sellerStatus, this.riderStatus);
+  this.activePanel =
+    this.activePanel === ACTIVE_PANELS.SELLER ? ACTIVE_PANELS.SELLER : ACTIVE_PANELS.CUSTOMER;
 });
 
 // @desc    Hash Modified Password Before Save Hook
@@ -394,7 +421,7 @@ userSchema.methods.toPublicProfile = function toPublicProfile() {
   const effectiveRoles = this.getEffectiveRoles();
   const sellerStatus = this.sellerStatus || SELLER_STATUSES.NOT_APPLIED;
   const riderStatus = this.riderStatus || RIDER_STATUSES.NOT_APPLIED;
-  const activeRole = resolveSafeActiveRole(effectiveRoles, this.activeRole, sellerStatus);
+  const activeRole = resolveSafeActiveRole(effectiveRoles, this.activeRole, sellerStatus, riderStatus);
   return {
     id: this._id,
     name: this.name,
@@ -403,8 +430,10 @@ userSchema.methods.toPublicProfile = function toPublicProfile() {
     roles: effectiveRoles,
     role: getPrimaryRole(effectiveRoles),
     activeRole,
+    activePanel: this.activePanel || ACTIVE_PANELS.CUSTOMER,
     sellerStatus,
     riderStatus,
+    hasStaffAccess: Boolean(this._hasStaffAccess),
     profileImage: this.profileImage,
     location: this.location,
     preferredLocation: this.preferredLocation,

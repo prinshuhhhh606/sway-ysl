@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
-import { DELIVERY_METHODS } from '../models/Delivery.js';
-import { Deal, DEAL_STATUSES } from '../models/Deal.js';
+import { DeliveryRequest, DELIVERY_REQUEST_STATUSES, CHARGE_APPROVAL_STATUSES } from '../models/DeliveryRequest.js';
+import { Payment, PAYMENT_RECORD_STATUSES } from '../models/Payment.js';
+import { decryptOtpForHolder } from '../utils/otpCrypto.js';
+import { DELIVERY_METHODS, Delivery } from '../models/Delivery.js';
+import { Deal, DEAL_COMPLETION_STATUSES, DEAL_STATUSES } from '../models/Deal.js';
 import { Listing, LISTING_STATUSES, INVENTORY_STATUSES } from '../models/Listing.js';
 import { Offer, OFFER_STATUSES } from '../models/Offer.js';
 import { Reservation, RESERVATION_STATUSES } from '../models/Reservation.js';
@@ -33,17 +36,26 @@ const ALLOWED_SELLER_TRANSITIONS = {
   ],
   [ORDER_STATUSES.CONFIRMED]: [
     ORDER_STATUSES.PROCESSING,
+    ORDER_STATUSES.READY_FOR_PICKUP,
     ORDER_STATUSES.SHIPPED,
     ORDER_STATUSES.CANCELLED,
   ],
   [ORDER_STATUSES.ACCEPTED]: [
     ORDER_STATUSES.PROCESSING,
+    ORDER_STATUSES.READY_FOR_PICKUP,
     ORDER_STATUSES.SHIPPED,
     ORDER_STATUSES.CANCELLED,
   ],
   [ORDER_STATUSES.PROCESSING]: [
+    ORDER_STATUSES.READY_FOR_PICKUP,
     ORDER_STATUSES.SHIPPED,
     ORDER_STATUSES.OUT_FOR_DELIVERY,
+    ORDER_STATUSES.CANCELLED,
+  ],
+  [ORDER_STATUSES.READY_FOR_PICKUP]: [
+    ORDER_STATUSES.SHIPPED,
+    ORDER_STATUSES.OUT_FOR_DELIVERY,
+    ORDER_STATUSES.DELIVERED,
     ORDER_STATUSES.CANCELLED,
   ],
   [ORDER_STATUSES.SHIPPED]: [ORDER_STATUSES.OUT_FOR_DELIVERY, ORDER_STATUSES.DELIVERED],
@@ -60,6 +72,31 @@ function maskPhone(phone = '') {
   if (!clean) return 'Hidden for privacy';
   if (clean.length <= 4) return 'XXXX';
   return `${'X'.repeat(clean.length - 4)}${clean.slice(-4)}`;
+}
+
+const CLOSED_ORDER_STATUSES = [
+  ORDER_STATUSES.CANCELLED,
+  ORDER_STATUSES.REJECTED,
+  ORDER_STATUSES.REFUNDED,
+];
+
+async function findExistingDealOrder(deal, buyerId, attempts = 10, idempotencyKey = '') {
+  const key = idempotencyKey || `deal:${deal._id.toString()}`;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const order = await Order.findOne({
+      $or: [
+        ...(deal.orderId ? [{ _id: deal.orderId }] : []),
+        { dealId: deal._id },
+        ...(deal.offerId ? [{ offerId: deal.offerId, listingId: deal.listingId }] : []),
+        ...(key ? [{ idempotencyKey: key, listingId: deal.listingId }] : []),
+      ],
+      buyerId,
+      status: { $nin: CLOSED_ORDER_STATUSES },
+    });
+    if (order) return order;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
 }
 
 // @desc    Fetch dynamic platform commission rate from GLOBAL PlatformConfig or fallback env default
@@ -505,6 +542,15 @@ export async function initializeOrderPayment(orderId, buyerId) {
   if ([ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED].includes(order.status)) {
     throw new ApiError(400, 'Cannot initiate payment for closed or cancelled order');
   }
+  if (order.dealId) {
+    await Deal.updateOne(
+      {
+        _id: order.dealId,
+        status: { $in: [DEAL_STATUSES.ORDER_CREATED, DEAL_STATUSES.CUSTOMER_PROCEEDING] },
+      },
+      { $set: { status: DEAL_STATUSES.PAYMENT_PENDING } }
+    );
+  }
 
   const existingPaymentTx = await Transaction.findOne({
     orderId: order._id,
@@ -599,8 +645,8 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
   }
 
   const tx = await Transaction.findOne({ orderId: order._id, type: TRANSACTION_TYPES.ORDER_PAYMENT });
-  if (tx?.providerOrderId && tx.providerOrderId !== razorpayOrderId) {
-    throw new ApiError(400, 'Razorpay order ID mismatch');
+  if (!tx?.providerOrderId || tx.providerOrderId !== razorpayOrderId) {
+    throw new ApiError(400, 'Razorpay order ID mismatch or payment not initiated');
   }
 
   const expected = crypto
@@ -613,8 +659,12 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
     throw new ApiError(400, 'Payment signature verification failed');
   }
 
-  const nextStatus =
-    order.status === ORDER_STATUSES.PENDING_PAYMENT ? ORDER_STATUSES.CONFIRMED : order.status;
+  const nextStatus = [
+    ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+    ORDER_STATUSES.PENDING_PAYMENT,
+  ].includes(order.status)
+    ? ORDER_STATUSES.CONFIRMED
+    : order.status;
 
   const updatedOrder = await Order.findOneAndUpdate(
     {
@@ -648,7 +698,21 @@ export async function verifyOrderPaymentSignature(orderId, buyerId, payload) {
     if (latest?.paymentStatus === PAYMENT_STATUSES.PAID) {
       return { alreadyVerified: true, order: latest };
     }
+
+    if (order.dealId) {
+      await Deal.updateOne(
+        { _id: order.dealId, status: DEAL_STATUSES.PAYMENT_PENDING },
+        { $set: { status: DEAL_STATUSES.PAYMENT_CONFIRMED } }
+      );
+    }
     throw new ApiError(409, 'Order state changed before payment confirmation could finish');
+  }
+
+  if (order.dealId) {
+    await Deal.updateOne(
+      { _id: order.dealId, status: { $in: [DEAL_STATUSES.ORDER_CREATED, DEAL_STATUSES.PAYMENT_PENDING] } },
+      { $set: { status: DEAL_STATUSES.PAYMENT_CONFIRMED } }
+    );
   }
 
   await cancelEntityJobs(order._id, [JOB_TYPES.EXPIRE_UNPAID_ORDER]);
@@ -789,6 +853,25 @@ export async function failOrderPayment(orderId, buyerId, payload = {}) {
     $set: { status: LISTING_STATUSES.ACTIVE, inventoryStatus: INVENTORY_STATUSES.AVAILABLE },
   });
 
+  if (order.dealId) {
+    await Deal.updateOne(
+      {
+        _id: order.dealId,
+        status: {
+          $in: [
+            DEAL_STATUSES.ORDER_CREATED,
+            DEAL_STATUSES.PAYMENT_PENDING,
+            DEAL_STATUSES.CUSTOMER_PROCEEDING,
+          ],
+        },
+      },
+      {
+        $set: { status: DEAL_STATUSES.SELLER_CONFIRMED, customerProceededAt: null },
+        $unset: { orderId: 1, orderCreatedAt: 1 },
+      }
+    ).catch(() => {});
+  }
+
   await createNotification({
     userId: order.buyerId,
     type: NOTIFICATION_TYPES.PAYMENT_FAILED,
@@ -849,17 +932,27 @@ export async function listBuyerOrders(buyerId) {
 // @layer   Service
 // @access  Private (Buyer / Seller / Admin / Super Admin)
 // Ye function order service ke 'getOrderById' operation se related hai — participant ownership ya Admin role verify karke order detail deta hai.
-export async function getOrderById(orderId, userId, userRole, sellerTenantId = null) {
+export async function getOrderById(
+  orderId,
+  userId,
+  userRole,
+  sellerTenantId = null,
+  isStaffMember = false,
+  sellerPermissions = []
+) {
   const order = await Order.findById(orderId)
     .populate('listingId', 'title brand model sku price images category location')
     .populate('buyerId', 'name location.city')
     .populate('sellerId', 'name location.city');
 
   if (!order) throw new ApiError(404, 'Order not found');
-  const isOwner =
-    order.sellerId._id.toString() === userId.toString() ||
-    order.buyerId._id.toString() === userId.toString() ||
-    (sellerTenantId && order.sellerId._id.toString() === sellerTenantId.toString());
+  const isBuyerOwner = order.buyerId._id.toString() === userId.toString();
+  const isSellerDirectOwner = order.sellerId._id.toString() === userId.toString();
+  const isPermittedStaff =
+    Boolean(isStaffMember && sellerTenantId) &&
+    order.sellerId._id.toString() === sellerTenantId.toString() &&
+    sellerPermissions.includes('MANAGE_ORDERS');
+  const isOwner = isBuyerOwner || isSellerDirectOwner || isPermittedStaff;
   const isAdmin = ['ADMIN', 'SUPER_ADMIN'].includes(userRole);
 
   if (!isOwner && !isAdmin) {
@@ -909,6 +1002,12 @@ export async function updateOrderStatusBySeller(orderId, sellerId, payload, acto
     };
   }
   if (nextStatus === ORDER_STATUSES.DELIVERED) {
+    if (order.deliveryMethod === DELIVERY_METHODS.SWAYYSL_DELIVERY && order.deliveryId) {
+      throw new ApiError(
+        400,
+        'SWAYYSL Delivery orders complete automatically when the rider verifies the customer Delivery OTP'
+      );
+    }
     order.paymentStatus = PAYMENT_STATUSES.PAID;
     order.tracking = {
       ...(order.tracking?.toObject?.() || order.tracking || {}),
@@ -982,14 +1081,32 @@ export async function updateOrderStatusBySeller(orderId, sellerId, payload, acto
   });
   await order.save();
 
+  if (nextStatus === ORDER_STATUSES.DELIVERED && order.dealId) {
+    await Deal.updateOne(
+      { _id: order.dealId },
+      {
+        $set: {
+          status: DEAL_STATUSES.COMPLETED,
+          completionStatus: 'COMPLETED',
+          completedAt: new Date(),
+        },
+        $unset: { activeDealKey: 1 },
+      }
+    );
+  }
+
   await createNotification({
     userId: order.buyerId,
     type: NOTIFICATION_TYPES.NEW_ORDER,
     title: `Order ${order.orderNumber}: ${nextStatus}`,
-    body: `Your order for "${order.listingId?.title || 'item'}" is now ${nextStatus}.`,
-    link: '/buyer',
+    body: `Your order for "${order.listingId?.title || 'item'}" is now ${nextStatus.replace(/_/g, ' ')}.`,
+    link: '/buyer/orders',
     metadata: { orderId: order._id },
   });
+
+  emitToUser(order.buyerId, 'order:updated', { orderId: order._id, status: nextStatus });
+  emitToUser(order.sellerId, 'order:updated', { orderId: order._id, status: nextStatus });
+  emitAdminEvent('order:updated', { orderId: order._id, status: nextStatus });
 
   return order;
 }
@@ -1036,6 +1153,7 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
     ORDER_STATUSES.CONFIRMED,
     ORDER_STATUSES.ACCEPTED,
     ORDER_STATUSES.PROCESSING,
+    ORDER_STATUSES.READY_FOR_PICKUP,
   ].includes(order.status)) {
     throw new ApiError(400, 'Order can no longer be cancelled after shipment');
   }
@@ -1079,6 +1197,32 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
     $set: { inventoryStatus: INVENTORY_STATUSES.AVAILABLE },
   });
 
+  if (order.dealId) {
+    await Deal.updateOne(
+      {
+        _id: order.dealId,
+        status: {
+          $in: [
+            DEAL_STATUSES.CONFIRMED,
+            DEAL_STATUSES.SELLER_CONFIRMED,
+            DEAL_STATUSES.CUSTOMER_PROCEEDING,
+            DEAL_STATUSES.ORDER_CREATED,
+            DEAL_STATUSES.PAYMENT_PENDING,
+          ],
+        },
+      },
+      {
+        $set: {
+          status: DEAL_STATUSES.CANCELLED,
+          completionStatus: DEAL_COMPLETION_STATUSES.CANCELLED,
+          cancellationReason: order.cancellationReason,
+          cancelledAt: new Date(),
+        },
+        $unset: { activeDealKey: 1, orderId: 1 },
+      }
+    ).catch(() => {});
+  }
+
   await createNotification({
     userId: order.sellerId,
     type: NOTIFICATION_TYPES.NEW_ORDER,
@@ -1095,8 +1239,22 @@ export async function cancelOrderByBuyer(orderId, buyerId, reason) {
 // @layer   Service
 // @access  Private (Order Buyer / Seller / Admin)
 // Ye function order service ke 'generateOrderInvoice' operation se related hai — seller GSTIN, item price breakdown aur delivery details se invoice payload taiyar karta hai.
-export async function generateOrderInvoice(orderId, userId, userRole, sellerTenantId = null) {
-  const order = await getOrderById(orderId, userId, userRole, sellerTenantId);
+export async function generateOrderInvoice(
+  orderId,
+  userId,
+  userRole,
+  sellerTenantId = null,
+  isStaffMember = false,
+  sellerPermissions = []
+) {
+  const order = await getOrderById(
+    orderId,
+    userId,
+    userRole,
+    sellerTenantId,
+    isStaffMember,
+    sellerPermissions
+  );
   const sellerProfile = await Seller.findOne({ userId: order.sellerId._id }).select(
     'displayName businessName gstNumber address city state pincode'
   );
@@ -1124,6 +1282,358 @@ export async function generateOrderInvoice(orderId, userId, userRole, sellerTena
     paymentStatus: order.paymentStatus,
     orderStatus: order.status,
   };
+}
+
+// @desc    Shared helper converting an accepted Offer or confirmed Deal into a price-locked AWAITING_DELIVERY_SELECTION order
+// @layer   Service Helper
+// @access  Private (Buyer)
+// Ye helper accepted offer ya confirmed deal se atomically stock claim karke price-locked AWAITING_DELIVERY_SELECTION order create karta hai.
+async function createLockedNegotiationOrder({
+  buyerUser,
+  listing,
+  unitPrice,
+  quantity = 1,
+  offerId = null,
+  deal = null,
+  idempotencyKey,
+  source = 'OFFER',
+  payload = {},
+}) {
+  if (listing.sellerId.toString() === buyerUser._id.toString()) {
+    throw new ApiError(400, 'Sellers cannot purchase their own listing');
+  }
+  if (![LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED].includes(listing.status)) {
+    throw new ApiError(400, `Listing is currently ${listing.status} and unavailable for purchase`);
+  }
+
+  const sellerProfile = await Seller.findOne({ userId: listing.sellerId }).select(
+    'displayName businessName approvalStatus suspensionStatus isActive city state'
+  );
+  if (
+    !sellerProfile ||
+    sellerProfile.isActive === false ||
+    sellerProfile.suspensionStatus === 'SUSPENDED' ||
+    sellerProfile.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
+  ) {
+    throw new ApiError(400, 'Seller account is not approved or currently suspended');
+  }
+
+  const itemPrice = unitPrice * quantity;
+  const excludeClauses = [];
+  if (offerId) excludeClauses.push({ offerId: { $ne: offerId } });
+  if (deal?._id) excludeClauses.push({ dealId: { $ne: deal._id } });
+
+  const conflictingOrder = await Order.findOne({
+    listingId: listing._id,
+    ...(excludeClauses.length ? { $and: excludeClauses } : {}),
+    status: {
+      $in: [
+        ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+        ORDER_STATUSES.PENDING_PAYMENT,
+        ORDER_STATUSES.CONFIRMED,
+        ORDER_STATUSES.ACCEPTED,
+        ORDER_STATUSES.PROCESSING,
+        ORDER_STATUSES.READY_FOR_PICKUP,
+        ORDER_STATUSES.SHIPPED,
+        ORDER_STATUSES.OUT_FOR_DELIVERY,
+        ORDER_STATUSES.DELIVERED,
+      ],
+    },
+  });
+  if (conflictingOrder && Number(listing.inventoryQuantity || 1) <= 1) {
+    throw new ApiError(409, 'Another order is already active for this single-item listing');
+  }
+
+  let claimedReservation = null;
+  if (offerId) {
+    claimedReservation = await Reservation.findOneAndUpdate(
+      {
+        offerId,
+        buyerId: buyerUser._id,
+        status: RESERVATION_STATUSES.ACTIVE,
+      },
+      { $set: { status: RESERVATION_STATUSES.CONVERTED_TO_ORDER } },
+      { returnDocument: 'after' }
+    );
+  }
+  if (!claimedReservation) {
+    claimedReservation = await Reservation.findOneAndUpdate(
+      {
+        listingId: listing._id,
+        buyerId: buyerUser._id,
+        status: RESERVATION_STATUSES.ACTIVE,
+        expiresAt: { $gt: new Date() },
+      },
+      { $set: { status: RESERVATION_STATUSES.CONVERTED_TO_ORDER } },
+      { returnDocument: 'after' }
+    );
+  }
+
+  const dealHeldReserve = Boolean(
+    deal && !claimedReservation && Number(listing.reservedQuantity || 0) > 0
+  );
+  const reservedDecrement = claimedReservation
+    ? Number(claimedReservation.quantity || quantity)
+    : dealHeldReserve
+      ? 1
+      : 0;
+
+  let updatedListing = null;
+  let createdOrder = null;
+  try {
+    if (listing.inventoryQuantity === undefined || listing.inventoryQuantity === null) {
+      await Listing.updateOne(
+        { _id: listing._id, inventoryQuantity: null },
+        { $set: { inventoryQuantity: Math.max(1, quantity) } }
+      );
+    }
+
+    const listingFilter = {
+      _id: listing._id,
+      status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+      inventoryQuantity: { $gte: quantity },
+    };
+    if (reservedDecrement > 0) {
+      listingFilter.reservedQuantity = { $gte: reservedDecrement };
+    }
+
+    updatedListing = await Listing.findOneAndUpdate(
+      listingFilter,
+      {
+        $inc: {
+          inventoryQuantity: -quantity,
+          ...(reservedDecrement > 0 ? { reservedQuantity: -reservedDecrement } : {}),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!updatedListing && reservedDecrement > 0) {
+      updatedListing = await Listing.findOneAndUpdate(
+        {
+          _id: listing._id,
+          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
+          inventoryQuantity: { $gte: quantity },
+          $expr: {
+            $gte: [
+              { $subtract: [{ $ifNull: ['$inventoryQuantity', 1] }, { $ifNull: ['$reservedQuantity', 0] }] },
+              quantity,
+            ],
+          },
+        },
+        { $inc: { inventoryQuantity: -quantity } },
+        { returnDocument: 'after' }
+      );
+    }
+
+    if (!updatedListing) {
+      throw new ApiError(409, 'Listing inventory is no longer available for this negotiated purchase');
+    }
+
+    if (updatedListing.inventoryQuantity <= 0) {
+      updatedListing.inventoryStatus = INVENTORY_STATUSES.OUT_OF_STOCK;
+      await updatedListing.save();
+    } else if ((updatedListing.reservedQuantity || 0) < updatedListing.inventoryQuantity) {
+      updatedListing.inventoryStatus = INVENTORY_STATUSES.AVAILABLE;
+      await updatedListing.save();
+    }
+
+    const commissionRate = await getCommissionRate();
+    const platformFee = Math.round(itemPrice * commissionRate);
+    const sellerUserDoc = await User.findById(listing.sellerId).select('name');
+    const coverImg =
+      listing.images?.find((im) => im.isCover)?.url || listing.images?.[0]?.url || '';
+    const orderNumber = `ORD-${Date.now().toString().slice(-6)}-${crypto
+      .randomBytes(2)
+      .toString('hex')
+      .toUpperCase()}`;
+
+    const order = await Order.create({
+      orderNumber,
+      listingId: listing._id,
+      sellerId: listing.sellerId,
+      buyerId: buyerUser._id,
+      offerId: offerId || null,
+      dealId: deal?._id || null,
+      negotiatedPriceLocked: true,
+      productSnapshot: {
+        title: listing.title,
+        price: unitPrice,
+        originalPrice: listing.price,
+        image: coverImg,
+        condition: listing.condition || 'Good',
+        category: listing.category || '',
+        sellerName:
+          sellerProfile.businessName ||
+          sellerProfile.displayName ||
+          sellerUserDoc?.name ||
+          'SWAYYSL Seller',
+        locationCity: listing.location?.city || '',
+      },
+      quantity,
+      itemPrice,
+      discountAmount: Math.max(0, Number(listing.price || unitPrice) * quantity - itemPrice),
+      deliveryCharges: 0,
+      taxAmount: 0,
+      platformFee,
+      totalAmount: itemPrice,
+      checkoutSummary: {
+        productPrice: itemPrice,
+        deliveryCharges: 0,
+        taxAmount: 0,
+        discountAmount: Math.max(0, Number(listing.price || unitPrice) * quantity - itemPrice),
+        platformFee,
+        totalPayable: itemPrice,
+        chargesApprovedByBuyer: false,
+        deliveryRequestStatus: '',
+        confirmedAt: null,
+      },
+      deliveryMode: 'LOCAL_PICKUP',
+      deliveryMethod: '',
+      status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+      paymentStatus: PAYMENT_STATUSES.PENDING,
+      paymentMethod: 'RAZORPAY',
+      idempotencyKey,
+      shippingAddress: {
+        fullName: payload.fullName || buyerUser.name,
+        line1:
+          payload.line1 ||
+          buyerUser.location?.area ||
+          buyerUser.location?.city ||
+          'Awaiting Delivery Confirmation',
+        city: payload.city || buyerUser.location?.city || listing.location?.city || '',
+        state: payload.state || buyerUser.location?.state || listing.location?.state || '',
+        pincode: payload.pincode || buyerUser.location?.pincode || listing.location?.pincode || '',
+        maskedPhone: maskPhone(payload.phone || buyerUser.phone || ''),
+      },
+      statusHistory: [
+        {
+          status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+          note: `Order created from ${deal ? 'confirmed deal' : 'accepted offer'} at locked price ₹${itemPrice.toLocaleString('en-IN')}. Awaiting customer delivery method selection.`,
+          actorId: buyerUser._id,
+          updatedAt: new Date(),
+        },
+      ],
+    });
+    createdOrder = order;
+
+    if (deal?._id) {
+      const dealOrderUpdate = await Deal.findOneAndUpdate(
+        {
+          _id: deal._id,
+          status: {
+            $in: [
+              DEAL_STATUSES.CUSTOMER_PROCEEDING,
+              DEAL_STATUSES.SELLER_CONFIRMED,
+              DEAL_STATUSES.CONFIRMED,
+              DEAL_STATUSES.ORDER_CREATED,
+            ],
+          },
+        },
+        {
+          $set: {
+            status: DEAL_STATUSES.ORDER_CREATED,
+            orderId: order._id,
+            orderCreatedAt: new Date(),
+          },
+          $push: {
+            history: {
+              status: DEAL_STATUSES.ORDER_CREATED,
+              actorId: buyerUser._id,
+              actorRole: 'BUYER',
+              note: `Order ${order.orderNumber} created at the seller-confirmed price`,
+            },
+          },
+        },
+        { returnDocument: 'after' }
+      );
+      if (!dealOrderUpdate) {
+        throw new ApiError(409, 'Deal state changed before order creation could finish');
+      }
+    }
+
+    await upsertBuyerLead({
+      sellerId: listing.sellerId,
+      buyerId: buyerUser._id,
+      listingId: listing._id,
+      source: source === 'DEAL' ? 'ENQUIRY' : 'OFFER',
+      status: 'CONVERTED',
+      priority: 'HIGH',
+    });
+
+    await createNotification({
+      userId: listing.sellerId,
+      type: NOTIFICATION_TYPES.NEW_ORDER,
+      category: 'ORDERS',
+      title: `Negotiated order created (${orderNumber})`,
+      body: `${buyerUser.name} locked ₹${itemPrice.toLocaleString('en-IN')} for "${listing.title}" and is selecting delivery.`,
+      link: '/seller/deliveries',
+      metadata: { orderId: order._id, offerId: offerId || undefined, dealId: deal?._id || undefined },
+    });
+
+    await createNotification({
+      userId: buyerUser._id,
+      type: NOTIFICATION_TYPES.NEW_ORDER,
+      category: 'ORDERS',
+      title: `Order ready for checkout (${orderNumber})`,
+      body: `Your confirmed deal for "${listing.title}" is ready. Select a delivery method to continue.`,
+      link: `/buyer/delivery?orderId=${order._id}`,
+      metadata: { orderId: order._id, dealId: deal?._id || undefined },
+    });
+
+    const orderUpdate = {
+      orderId: order._id.toString(),
+      offerId: offerId ? offerId.toString() : undefined,
+      dealId: deal?._id ? deal._id.toString() : undefined,
+      conversationId: deal?.conversationId ? deal.conversationId.toString() : undefined,
+      status: DEAL_STATUSES.ORDER_CREATED,
+      orderStatus: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
+    };
+    emitToUser(listing.sellerId, 'deal:updated', orderUpdate);
+    emitToUser(buyerUser._id, 'deal:updated', orderUpdate);
+
+    return { order, listing: updatedListing };
+  } catch (err) {
+    if (createdOrder) {
+      await Order.deleteOne({ _id: createdOrder._id }).catch(() => {});
+    }
+    if (claimedReservation) {
+      await Reservation.updateOne(
+        { _id: claimedReservation._id },
+        { $set: { status: RESERVATION_STATUSES.ACTIVE } }
+      ).catch(() => {});
+    }
+    if (updatedListing) {
+      await Listing.updateOne(
+        { _id: listing._id },
+        {
+          $inc: {
+            inventoryQuantity: quantity,
+            ...(reservedDecrement > 0 ? { reservedQuantity: reservedDecrement } : {}),
+          },
+          $set: {
+            inventoryStatus:
+              reservedDecrement > 0 ? INVENTORY_STATUSES.RESERVED : INVENTORY_STATUSES.AVAILABLE,
+          },
+        }
+      ).catch(() => {});
+    }
+    if (deal?._id) {
+      await Deal.updateOne(
+        {
+          _id: deal._id,
+          status: {
+            $in: [DEAL_STATUSES.CUSTOMER_PROCEEDING, DEAL_STATUSES.ORDER_CREATED],
+          },
+        },
+        {
+          $set: { status: DEAL_STATUSES.SELLER_CONFIRMED },
+          $unset: { orderId: 1, orderCreatedAt: 1 },
+        }
+      ).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 // @desc    Create a price-locked order in AWAITING_DELIVERY_SELECTION from an ACCEPTED negotiation offer
@@ -1156,224 +1666,481 @@ export async function createOrderFromAcceptedOffer(buyerUser, offerId, payload =
     return { order: existingOrder, listing, offer, idempotent: true };
   }
 
-  if (listing.sellerId.toString() === buyerUser._id.toString()) {
-    throw new ApiError(400, 'Sellers cannot purchase their own listing');
-  }
-  if (![LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED].includes(listing.status)) {
-    throw new ApiError(400, `Listing is currently ${listing.status} and unavailable for purchase`);
-  }
-
-  const sellerProfile = await Seller.findOne({ userId: listing.sellerId }).select(
-    'displayName businessName approvalStatus suspensionStatus isActive city state'
-  );
-  if (
-    !sellerProfile ||
-    sellerProfile.isActive === false ||
-    sellerProfile.suspensionStatus === 'SUSPENDED' ||
-    sellerProfile.approvalStatus !== SELLER_APPROVAL_STATUSES.APPROVED
-  ) {
-    throw new ApiError(400, 'Seller account is not approved or currently suspended');
-  }
-
   const quantity = Math.max(1, Number(offer.quantity || 1));
   const unitPrice = Math.max(1, Number(offer.counterPrice || offer.offeredPrice));
-  const itemPrice = unitPrice * quantity;
-
-  const conflictingOrder = await Order.findOne({
-    listingId: listing._id,
-    offerId: { $ne: offer._id },
-    status: {
-      $in: [
-        ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
-        ORDER_STATUSES.PENDING_PAYMENT,
-        ORDER_STATUSES.CONFIRMED,
-        ORDER_STATUSES.ACCEPTED,
-        ORDER_STATUSES.PROCESSING,
-        ORDER_STATUSES.SHIPPED,
-        ORDER_STATUSES.OUT_FOR_DELIVERY,
-        ORDER_STATUSES.DELIVERED,
-      ],
-    },
+  const { order, listing: updatedListing } = await createLockedNegotiationOrder({
+    buyerUser,
+    listing,
+    unitPrice,
+    quantity,
+    offerId: offer._id,
+    idempotencyKey: payload.idempotencyKey || `offer:${offer._id.toString()}`,
+    source: 'OFFER',
+    payload,
   });
-  if (conflictingOrder && Number(listing.inventoryQuantity || 1) <= 1) {
-    throw new ApiError(409, 'Another order is already active for this single-item listing');
+
+  return { order, listing: updatedListing, offer, idempotent: false };
+}
+
+// @desc    Create a price-locked order in AWAITING_DELIVERY_SELECTION directly from a CONFIRMED deal
+// @layer   Service
+// @access  Private (Deal Buyer)
+// Ye function deal confirmation ke baad buyer ke Proceed to Buy click par confirmed price lock karke AWAITING_DELIVERY_SELECTION order banata hai.
+export async function createOrderFromConfirmedDeal(buyerUser, dealId, payload = {}) {
+  if (!mongoose.Types.ObjectId.isValid(dealId)) {
+    throw new ApiError(400, 'Invalid confirmed deal ID');
   }
 
-  let claimedReservation = await Reservation.findOneAndUpdate(
-    {
-      offerId: offer._id,
+  const deal = await Deal.findById(dealId);
+  if (!deal) throw new ApiError(404, 'Confirmed deal not found');
+  if (deal.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to proceed to buy on this deal');
+  }
+
+  const idempotencyKey = payload.idempotencyKey || `deal:${deal._id.toString()}`;
+  const findActiveExistingOrder = () =>
+    Order.findOne({
+      $or: [
+        ...(deal.orderId ? [{ _id: deal.orderId }] : []),
+        { dealId: deal._id },
+        ...(deal.offerId ? [{ offerId: deal.offerId, listingId: deal.listingId }] : []),
+        { idempotencyKey, listingId: deal.listingId },
+      ],
       buyerId: buyerUser._id,
-      status: RESERVATION_STATUSES.ACTIVE,
-    },
-    { $set: { status: RESERVATION_STATUSES.CONVERTED } },
-    { returnDocument: 'after' }
-  );
-  if (!claimedReservation) {
-    claimedReservation = await Reservation.findOneAndUpdate(
-      {
-        listingId: listing._id,
-        buyerId: buyerUser._id,
-        status: RESERVATION_STATUSES.ACTIVE,
-        expiresAt: { $gt: new Date() },
-      },
-      { $set: { status: RESERVATION_STATUSES.CONVERTED } },
-      { returnDocument: 'after' }
+      status: { $nin: CLOSED_ORDER_STATUSES },
+    });
+
+  const existingOrder = await findActiveExistingOrder();
+  if (existingOrder) {
+    if (
+      existingOrder.sellerId.toString() !== deal.sellerId.toString() ||
+      existingOrder.listingId.toString() !== deal.listingId.toString()
+    ) {
+      throw new ApiError(409, 'The existing order does not match this deal');
+    }
+    const dealUpdates = {};
+    if (!deal.orderId || deal.orderId.toString() !== existingOrder._id.toString()) {
+      dealUpdates.orderId = existingOrder._id;
+    }
+    if (
+      [
+        DEAL_STATUSES.SELLER_CONFIRMED,
+        DEAL_STATUSES.CUSTOMER_PROCEEDING,
+        DEAL_STATUSES.CONFIRMED,
+      ].includes(deal.status)
+    ) {
+      dealUpdates.status = DEAL_STATUSES.ORDER_CREATED;
+      dealUpdates.orderCreatedAt = deal.orderCreatedAt || new Date();
+    }
+    if (Object.keys(dealUpdates).length) {
+      await Deal.updateOne({ _id: deal._id }, { $set: dealUpdates });
+    }
+    return { order: existingOrder, listing: await Listing.findById(deal.listingId), deal, idempotent: true };
+  }
+
+  const isSellerConfirmed =
+    deal.status === DEAL_STATUSES.SELLER_CONFIRMED ||
+    deal.status === DEAL_STATUSES.CUSTOMER_PROCEEDING ||
+    deal.status === DEAL_STATUSES.ORDER_CREATED ||
+    (deal.status === DEAL_STATUSES.CONFIRMED && Boolean(deal.sellerConfirmedAt || deal.confirmedAt));
+  const hasSellerConfirmStamp = Boolean(deal.sellerConfirmedAt || deal.confirmedAt);
+  if (!isSellerConfirmed || !hasSellerConfirmStamp) {
+    throw new ApiError(
+      400,
+      `Only seller-confirmed deals can proceed to buy (current status: ${deal.status || deal.completionStatus})`
     );
   }
 
-  let updatedListing = null;
-  try {
-    if (claimedReservation) {
-      updatedListing = await Listing.findOneAndUpdate(
-        {
-          _id: listing._id,
-          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
-          inventoryQuantity: { $gte: quantity },
-        },
-        {
-          $inc: {
-            inventoryQuantity: -quantity,
-            reservedQuantity: -(claimedReservation.quantity || quantity),
-          },
-        },
-        { returnDocument: 'after' }
-      );
-      if (updatedListing && updatedListing.reservedQuantity < 0) {
-        updatedListing.reservedQuantity = 0;
-        await updatedListing.save();
-      }
-    } else {
-      updatedListing = await Listing.findOneAndUpdate(
-        {
-          _id: listing._id,
-          status: { $in: [LISTING_STATUSES.ACTIVE, LISTING_STATUSES.RESERVED] },
-          inventoryQuantity: { $gte: quantity },
-        },
-        { $inc: { inventoryQuantity: -quantity } },
-        { returnDocument: 'after' }
-      );
-    }
-
-    if (!updatedListing) {
-      throw new ApiError(409, 'Listing inventory is no longer available for this accepted offer');
-    }
-
-    if (updatedListing.inventoryQuantity <= 0) {
-      updatedListing.inventoryStatus = INVENTORY_STATUSES.OUT_OF_STOCK;
-      await updatedListing.save();
-    }
-
-    const commissionRate = await getCommissionRate();
-    const platformFee = Math.round(itemPrice * commissionRate);
-    const sellerUserDoc = await User.findById(listing.sellerId).select('name');
-    const coverImg =
-      listing.images?.find((im) => im.isCover)?.url || listing.images?.[0]?.url || '';
-    const orderNumber = `ORD-${Date.now().toString().slice(-6)}-${crypto
-      .randomBytes(2)
-      .toString('hex')
-      .toUpperCase()}`;
-
-    const order = await Order.create({
-      orderNumber,
-      listingId: listing._id,
-      sellerId: listing.sellerId,
-      buyerId: buyerUser._id,
-      offerId: offer._id,
-      negotiatedPriceLocked: true,
-      productSnapshot: {
-        title: listing.title,
-        price: unitPrice,
-        originalPrice: listing.price,
-        image: coverImg,
-        condition: listing.condition || 'Good',
-        category: listing.category || '',
-        sellerName:
-          sellerProfile.businessName ||
-          sellerProfile.displayName ||
-          sellerUserDoc?.name ||
-          'SWAYYSL Seller',
-        locationCity: listing.location?.city || '',
-      },
-      quantity,
-      itemPrice,
-      discountAmount: Math.max(0, Number(listing.price || unitPrice) * quantity - itemPrice),
-      deliveryCharges: 0,
-      taxAmount: 0,
-      platformFee,
-      totalAmount: itemPrice,
-      deliveryMode: 'LOCAL_PICKUP',
-      deliveryMethod: '',
-      status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
-      paymentStatus: PAYMENT_STATUSES.PENDING,
-      paymentMethod: 'COD',
-      idempotencyKey: payload.idempotencyKey || `offer:${offer._id.toString()}`,
-      shippingAddress: {
-        fullName: payload.fullName || buyerUser.name,
-        line1: payload.line1 || buyerUser.location?.area || buyerUser.location?.city || 'Awaiting Delivery Confirmation',
-        city: payload.city || buyerUser.location?.city || listing.location?.city || '',
-        state: payload.state || buyerUser.location?.state || listing.location?.state || '',
-        pincode: payload.pincode || buyerUser.location?.pincode || listing.location?.pincode || '',
-        maskedPhone: maskPhone(payload.phone || buyerUser.phone || ''),
-      },
-      statusHistory: [
-        {
-          status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
-          note: `Order created from accepted offer at locked price ₹${itemPrice.toLocaleString('en-IN')}. Awaiting customer delivery method selection.`,
-          actorId: buyerUser._id,
-          updatedAt: new Date(),
-        },
-      ],
-    });
-
-    await upsertBuyerLead({
-      sellerId: listing.sellerId,
-      buyerId: buyerUser._id,
-      listingId: listing._id,
-      source: 'OFFER',
-      status: 'CONVERTED',
-      priority: 'HIGH',
-    });
-
-    await createNotification({
-      userId: listing.sellerId,
-      type: NOTIFICATION_TYPES.NEW_ORDER,
-      category: 'ORDERS',
-      title: `Negotiated order created (${orderNumber})`,
-      body: `${buyerUser.name} locked ₹${itemPrice.toLocaleString('en-IN')} for "${listing.title}" and is selecting delivery.`,
-      link: '/seller/deliveries',
-      metadata: { orderId: order._id, offerId: offer._id },
-    });
-
-    emitToUser(listing.sellerId, 'deal:updated', {
-      orderId: order._id.toString(),
-      offerId: offer._id.toString(),
-      status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION,
-    });
-
-    return { order, listing: updatedListing, offer, idempotent: false };
-  } catch (err) {
-    if (claimedReservation) {
-      await Reservation.updateOne(
-        { _id: claimedReservation._id },
-        { $set: { status: RESERVATION_STATUSES.ACTIVE } }
-      ).catch(() => {});
-    }
-    if (updatedListing) {
-      await Listing.updateOne(
-        { _id: listing._id },
-        {
-          $inc: {
-            inventoryQuantity: quantity,
-            ...(claimedReservation ? { reservedQuantity: claimedReservation.quantity || quantity } : {}),
-          },
-          $set: {
-            inventoryStatus: claimedReservation ? INVENTORY_STATUSES.RESERVED : INVENTORY_STATUSES.AVAILABLE,
-          },
-        }
-      ).catch(() => {});
-    }
-    throw err;
+  const listing = await Listing.findById(deal.listingId);
+  if (!listing) throw new ApiError(404, 'Listing associated with deal not found');
+  if (listing.sellerId.toString() !== deal.sellerId.toString()) {
+    throw new ApiError(409, 'The listing seller no longer matches this deal');
   }
+  const agreedPrice = Number(deal.finalAgreedPrice);
+  if (!Number.isFinite(agreedPrice) || agreedPrice < 1) {
+    throw new ApiError(409, 'This deal has no valid accepted price');
+  }
+  if (deal.offerId) {
+    const acceptedOffer = await Offer.findOne({
+      _id: deal.offerId,
+      listingId: deal.listingId,
+      buyerId: deal.buyerId,
+      sellerId: deal.sellerId,
+      status: OFFER_STATUSES.ACCEPTED,
+    });
+    const acceptedOfferPrice = Number(acceptedOffer?.counterPrice || acceptedOffer?.offeredPrice);
+    if (!acceptedOffer || acceptedOfferPrice !== agreedPrice) {
+      throw new ApiError(409, 'The deal price no longer matches its accepted offer');
+    }
+  }
+
+  // On single-unit or exhausted-stock listings, if this same buyer already started an unpaid order
+  // (e.g., via an accepted Offer or Buy Now before confirming the deal), adopt/supersede it seamlessly.
+  const singleUnitOrNoFreeStock =
+    Number(listing.inventoryQuantity ?? 1) <= 1 ||
+    Number(listing.inventoryQuantity ?? 1) - Number(listing.reservedQuantity || 0) <= 0;
+  const sameBuyerOpenOrder = singleUnitOrNoFreeStock
+    ? await Order.findOne({
+        buyerId: buyerUser._id,
+        listingId: listing._id,
+        sellerId: deal.sellerId,
+        deliveryId: null,
+        paymentStatus: PAYMENT_STATUSES.PENDING,
+        status: { $in: [ORDER_STATUSES.AWAITING_DELIVERY_SELECTION, ORDER_STATUSES.PENDING_PAYMENT] },
+      }).sort({ createdAt: -1 })
+    : null;
+  if (
+    sameBuyerOpenOrder &&
+    (!sameBuyerOpenOrder.dealId || sameBuyerOpenOrder.dealId.toString() === deal._id.toString())
+  ) {
+    const existingTx = await Transaction.findOne({
+      orderId: sameBuyerOpenOrder._id,
+      type: TRANSACTION_TYPES.ORDER_PAYMENT,
+    }).select('providerOrderId status');
+    const canAdoptPrice =
+      sameBuyerOpenOrder.status === ORDER_STATUSES.AWAITING_DELIVERY_SELECTION &&
+      !existingTx?.providerOrderId;
+    if (canAdoptPrice || sameBuyerOpenOrder.itemPrice === agreedPrice) {
+      const commissionRate = canAdoptPrice ? await getCommissionRate() : 0;
+      const adoptedOrder = await Order.findOneAndUpdate(
+        {
+          _id: sameBuyerOpenOrder._id,
+          buyerId: buyerUser._id,
+          status: sameBuyerOpenOrder.status,
+          paymentStatus: PAYMENT_STATUSES.PENDING,
+          deliveryId: null,
+        },
+        {
+          $set: {
+            dealId: deal._id,
+            negotiatedPriceLocked: true,
+            ...(canAdoptPrice
+              ? {
+                  'productSnapshot.price': agreedPrice,
+                  itemPrice: agreedPrice,
+                  discountAmount: Math.max(0, Number(listing.price || agreedPrice) - agreedPrice),
+                  platformFee: Math.round(agreedPrice * commissionRate),
+                  totalAmount: agreedPrice,
+                }
+              : {}),
+          },
+        },
+        { returnDocument: 'after' }
+      );
+      if (adoptedOrder) {
+        if (Number(listing.reservedQuantity || 0) > 0 && Number(listing.inventoryQuantity || 0) <= 0) {
+          await Listing.updateOne(
+            { _id: listing._id, reservedQuantity: { $gt: 0 } },
+            { $inc: { reservedQuantity: -1 } }
+          );
+        }
+        const syncedDeal = await Deal.findOneAndUpdate(
+          { _id: deal._id },
+          {
+            $set: {
+              status: DEAL_STATUSES.ORDER_CREATED,
+              orderId: adoptedOrder._id,
+              orderCreatedAt: deal.orderCreatedAt || new Date(),
+            },
+          },
+          { returnDocument: 'after' }
+        );
+        return {
+          order: adoptedOrder,
+          listing: await Listing.findById(deal.listingId),
+          deal: syncedDeal || deal,
+          idempotent: true,
+        };
+      }
+    } else if (
+      sameBuyerOpenOrder.status === ORDER_STATUSES.PENDING_PAYMENT &&
+      existingTx?.status !== TRANSACTION_STATUSES.COMPLETED
+    ) {
+      const superseded = await Order.findOneAndUpdate(
+        {
+          _id: sameBuyerOpenOrder._id,
+          buyerId: buyerUser._id,
+          status: ORDER_STATUSES.PENDING_PAYMENT,
+          paymentStatus: PAYMENT_STATUSES.PENDING,
+          deliveryId: null,
+        },
+        {
+          $set: {
+            status: ORDER_STATUSES.CANCELLED,
+            paymentStatus: PAYMENT_STATUSES.FAILED,
+            cancellationReason: 'Superseded by confirmed negotiated deal',
+            paymentExpiresAt: null,
+          },
+          $unset: { dealId: 1, idempotencyKey: 1 },
+        },
+        { returnDocument: 'after' }
+      );
+      if (superseded) {
+        await cancelEntityJobs(superseded._id, [JOB_TYPES.EXPIRE_UNPAID_ORDER]).catch(() => {});
+        await Transaction.updateOne(
+          { orderId: superseded._id, type: TRANSACTION_TYPES.ORDER_PAYMENT, status: TRANSACTION_STATUSES.PENDING },
+          { $set: { status: TRANSACTION_STATUSES.FAILED } }
+        ).catch(() => {});
+        const restored = await Listing.findOneAndUpdate(
+          { _id: listing._id },
+          {
+            $inc: { inventoryQuantity: superseded.quantity || 1 },
+            $set: { status: LISTING_STATUSES.ACTIVE },
+          },
+          { returnDocument: 'after' }
+        );
+        if (restored) {
+          listing.inventoryQuantity = restored.inventoryQuantity;
+          listing.status = restored.status;
+        }
+      }
+    }
+  }
+
+  let activeDeal = deal;
+  const proceedingLeaseMs = 15_000;
+  let isStaleProceeding =
+    activeDeal.status === DEAL_STATUSES.CUSTOMER_PROCEEDING &&
+    (!activeDeal.customerProceededAt ||
+      Date.now() - new Date(activeDeal.customerProceededAt).getTime() > proceedingLeaseMs);
+  if (activeDeal.status === DEAL_STATUSES.CUSTOMER_PROCEEDING && !isStaleProceeding) {
+    const inFlightOrder = await findExistingDealOrder(activeDeal, buyerUser._id, 30, idempotencyKey);
+    if (inFlightOrder) {
+      await Deal.updateOne(
+        { _id: activeDeal._id },
+        { $set: { orderId: inFlightOrder._id, status: DEAL_STATUSES.ORDER_CREATED } }
+      );
+      return {
+        order: inFlightOrder,
+        listing: await Listing.findById(activeDeal.listingId),
+        deal: activeDeal,
+        idempotent: true,
+      };
+    }
+    const latestDeal = await Deal.findById(activeDeal._id);
+    const rolledBackOrStale =
+      latestDeal &&
+      (latestDeal.status !== DEAL_STATUSES.CUSTOMER_PROCEEDING ||
+        !latestDeal.customerProceededAt ||
+        Date.now() - new Date(latestDeal.customerProceededAt).getTime() > proceedingLeaseMs);
+    if (!rolledBackOrStale) {
+      throw new ApiError(409, 'Order creation is still in progress for this deal. Please retry shortly.');
+    }
+    activeDeal = latestDeal;
+    isStaleProceeding =
+      activeDeal.status === DEAL_STATUSES.CUSTOMER_PROCEEDING &&
+      (!activeDeal.customerProceededAt ||
+        Date.now() - new Date(activeDeal.customerProceededAt).getTime() > proceedingLeaseMs);
+  }
+
+  const rollbackStatus =
+    activeDeal.status === DEAL_STATUSES.CONFIRMED
+      ? DEAL_STATUSES.CONFIRMED
+      : DEAL_STATUSES.SELLER_CONFIRMED;
+  const claimFilter = {
+    _id: activeDeal._id,
+    buyerId: buyerUser._id,
+    ...(activeDeal.sellerConfirmedAt
+      ? { sellerConfirmedAt: { $ne: null } }
+      : { confirmedAt: { $ne: null } }),
+    ...(isStaleProceeding
+      ? {
+          status: DEAL_STATUSES.CUSTOMER_PROCEEDING,
+          ...(activeDeal.customerProceededAt
+            ? { customerProceededAt: activeDeal.customerProceededAt }
+            : { $or: [{ customerProceededAt: null }, { customerProceededAt: { $exists: false } }] }),
+        }
+      : {
+          status: {
+            $in: [
+              DEAL_STATUSES.SELLER_CONFIRMED,
+              DEAL_STATUSES.CONFIRMED,
+              DEAL_STATUSES.ORDER_CREATED,
+            ],
+          },
+        }),
+  };
+  const proceedingDeal = await Deal.findOneAndUpdate(
+    claimFilter,
+    {
+      $set: {
+        status: DEAL_STATUSES.CUSTOMER_PROCEEDING,
+        customerProceededAt: new Date(),
+      },
+      $push: {
+        history: {
+          status: DEAL_STATUSES.CUSTOMER_PROCEEDING,
+          actorId: buyerUser._id,
+          actorRole: 'BUYER',
+          note: isStaleProceeding
+            ? 'Buyer resumed checkout for the seller-confirmed deal'
+            : 'Buyer started checkout for the seller-confirmed deal',
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+  if (!proceedingDeal) {
+    const racedOrder = await findExistingDealOrder(activeDeal, buyerUser._id, 40, idempotencyKey);
+    if (racedOrder) {
+      if (!activeDeal.orderId) {
+        await Deal.updateOne(
+          { _id: activeDeal._id },
+          { $set: { orderId: racedOrder._id, status: DEAL_STATUSES.ORDER_CREATED } }
+        );
+      }
+      return {
+        order: racedOrder,
+        listing: await Listing.findById(activeDeal.listingId),
+        deal: activeDeal,
+        idempotent: true,
+      };
+    }
+
+    const latestDeal = await Deal.findById(activeDeal._id);
+    if (!latestDeal) {
+      throw new ApiError(404, 'Confirmed deal no longer exists');
+    }
+    if (
+      [
+        DEAL_STATUSES.REJECTED,
+        DEAL_STATUSES.CANCELLED,
+        DEAL_STATUSES.EXPIRED,
+        DEAL_STATUSES.COMPLETED,
+      ].includes(latestDeal.status)
+    ) {
+      throw new ApiError(
+        409,
+        `This deal is ${latestDeal.status.toLowerCase()} and cannot proceed to checkout`
+      );
+    }
+
+    if (
+      [DEAL_STATUSES.SELLER_CONFIRMED, DEAL_STATUSES.CONFIRMED].includes(latestDeal.status) &&
+      (latestDeal.sellerConfirmedAt || latestDeal.confirmedAt)
+    ) {
+      const retryClaim = await Deal.findOneAndUpdate(
+        {
+          _id: latestDeal._id,
+          buyerId: buyerUser._id,
+          status: latestDeal.status,
+          ...(latestDeal.sellerConfirmedAt
+            ? { sellerConfirmedAt: { $ne: null } }
+            : { confirmedAt: { $ne: null } }),
+        },
+        {
+          $set: {
+            status: DEAL_STATUSES.CUSTOMER_PROCEEDING,
+            customerProceededAt: new Date(),
+          },
+          $push: {
+            history: {
+              status: DEAL_STATUSES.CUSTOMER_PROCEEDING,
+              actorId: buyerUser._id,
+              actorRole: 'BUYER',
+              note: 'Buyer started checkout after deal claim retry',
+            },
+          },
+        },
+        { returnDocument: 'after' }
+      );
+      if (retryClaim) {
+        const retriedOrder = await createLockedNegotiationOrder({
+          buyerUser,
+          listing,
+          unitPrice: agreedPrice,
+          quantity: 1,
+          offerId: latestDeal.offerId || null,
+          deal: latestDeal,
+          idempotencyKey,
+          source: 'DEAL',
+          payload,
+        });
+        return { ...retriedOrder, deal: latestDeal, idempotent: false };
+      }
+    }
+
+    const postRetryOrder = await findExistingDealOrder(latestDeal, buyerUser._id, 10, idempotencyKey);
+    if (postRetryOrder) {
+      return {
+        order: postRetryOrder,
+        listing: await Listing.findById(latestDeal.listingId),
+        deal: latestDeal,
+        idempotent: true,
+      };
+    }
+
+    throw new ApiError(
+      409,
+      latestDeal.status === DEAL_STATUSES.CUSTOMER_PROCEEDING
+        ? 'Order creation is already in progress for this deal. Please retry in a moment.'
+        : `Deal confirmation changed (current state: ${latestDeal.status}) before checkout could start`
+    );
+  }
+
+  // Clear stale unique keys from prior cancelled/rejected orders on this deal so retries never collide on E11000
+  await Order.updateMany(
+    {
+      buyerId: buyerUser._id,
+      listingId: listing._id,
+      status: { $in: CLOSED_ORDER_STATUSES },
+      $or: [{ dealId: activeDeal._id }, { idempotencyKey }],
+    },
+    { $unset: { dealId: 1, idempotencyKey: 1 } }
+  );
+
+  let orderResult;
+  try {
+    orderResult = await createLockedNegotiationOrder({
+      buyerUser,
+      listing,
+      unitPrice: agreedPrice,
+      quantity: 1,
+      offerId: activeDeal.offerId || null,
+      deal: activeDeal,
+      idempotencyKey,
+      source: 'DEAL',
+      payload,
+    });
+  } catch (error) {
+    if (error?.code === 11000 || error?.statusCode === 409) {
+      const waitAttempts = error?.code === 11000 ? 30 : 3;
+      const racedOrder = await findExistingDealOrder(
+        activeDeal,
+        buyerUser._id,
+        waitAttempts,
+        idempotencyKey
+      );
+      if (racedOrder) {
+        await Deal.updateOne(
+          { _id: activeDeal._id },
+          { $set: { orderId: racedOrder._id, status: DEAL_STATUSES.ORDER_CREATED } }
+        );
+        return {
+          order: racedOrder,
+          listing: await Listing.findById(activeDeal.listingId),
+          deal: activeDeal,
+          idempotent: true,
+        };
+      }
+    }
+    await Deal.updateOne(
+      {
+        _id: activeDeal._id,
+        status: DEAL_STATUSES.CUSTOMER_PROCEEDING,
+        customerProceededAt: proceedingDeal.customerProceededAt,
+      },
+      {
+        $set: {
+          status: rollbackStatus,
+          customerProceededAt: null,
+        },
+      }
+    );
+    throw error;
+  }
+
+  return { ...orderResult, deal: activeDeal, idempotent: false };
 }
 
 // @desc    Save customer delivery method selection (SWAYYSL Delivery / Seller Delivery / Self Pickup / Mutual Arrangement)
@@ -1399,6 +2166,17 @@ export async function selectOrderDeliveryMethod(orderId, buyerUser, payload = {}
     throw new ApiError(400, 'Invalid delivery method selected');
   }
 
+  if (method === DELIVERY_METHODS.SWAYYSL_DELIVERY) {
+    const address = payload.shippingAddress || {};
+    const required = ['fullName', 'line1', 'city', 'state', 'pincode', 'phone'];
+    if (required.some((field) => !String(address[field] || '').trim())) {
+      throw new ApiError(400, 'Complete the delivery address before choosing SWAYYSL Delivery');
+    }
+    if (!/^[0-9]{6}$/.test(String(address.pincode).trim())) {
+      throw new ApiError(400, 'Enter a valid 6-digit delivery PIN code');
+    }
+  }
+
   const listing = await Listing.findById(order.listingId);
   if (
     listing &&
@@ -1412,6 +2190,10 @@ export async function selectOrderDeliveryMethod(orderId, buyerUser, payload = {}
   order.deliveryMethod = method;
   if (method === DELIVERY_METHODS.SELF_PICKUP) {
     order.deliveryMode = 'LOCAL_PICKUP';
+  } else if (String(payload.deliverySpeed || '').toUpperCase() === 'EXPRESS') {
+    order.deliveryMode = 'EXPRESS';
+  } else {
+    order.deliveryMode = 'STANDARD_COURIER';
   }
   if (payload.shippingAddress) {
     order.shippingAddress = {
@@ -1425,10 +2207,6 @@ export async function selectOrderDeliveryMethod(orderId, buyerUser, payload = {}
         ? maskPhone(payload.shippingAddress.phone)
         : order.shippingAddress?.maskedPhone || '',
     };
-  }
-
-  if (method !== DELIVERY_METHODS.SWAYYSL_DELIVERY && order.status === ORDER_STATUSES.AWAITING_DELIVERY_SELECTION) {
-    order.status = ORDER_STATUSES.CONFIRMED;
   }
 
   order.statusHistory.push({
@@ -1452,5 +2230,571 @@ export async function selectOrderDeliveryMethod(orderId, buyerUser, payload = {}
   return {
     order,
     availableMethods: listing?.supportedDeliveryMethods || Object.values(DELIVERY_METHODS),
+  };
+}
+
+
+// @desc    Unified Process-to-Buy entry point handling Deal, Offer, or online-eligible Buy Now listing
+// @layer   Service
+// @access  Private (Buyer)
+// Ye function Process-to-Buy click par dealId, offerId ya direct Buy Now listing ke liye atomic order checkout session start karta hai.
+export async function processToBuyOrder(buyerUser, payload = {}) {
+  const { dealId, offerId, listingId, idempotencyKey } = payload;
+
+  if (dealId) {
+    return createOrderFromConfirmedDeal(buyerUser, dealId, payload);
+  }
+  if (offerId) {
+    return createOrderFromAcceptedOffer(buyerUser, offerId, payload);
+  }
+  if (!listingId || !mongoose.Types.ObjectId.isValid(listingId)) {
+    throw new ApiError(400, 'A valid dealId, offerId, or listingId is required to proceed to buy');
+  }
+
+  // Prefer an active seller-confirmed deal for this buyer on the same listing so negotiated price is never bypassed
+  const buyerDeal = await Deal.findOne({
+    listingId,
+    buyerId: buyerUser._id,
+    status: {
+      $in: [
+        DEAL_STATUSES.SELLER_CONFIRMED,
+        DEAL_STATUSES.CONFIRMED,
+        DEAL_STATUSES.CUSTOMER_PROCEEDING,
+        DEAL_STATUSES.ORDER_CREATED,
+        DEAL_STATUSES.PAYMENT_PENDING,
+      ],
+    },
+  }).sort({ updatedAt: -1 });
+  if (buyerDeal) {
+    return createOrderFromConfirmedDeal(buyerUser, buyerDeal._id.toString(), payload);
+  }
+
+  const pendingDeal = await Deal.findOne({
+    listingId,
+    buyerId: buyerUser._id,
+    status: DEAL_STATUSES.PENDING_CONFIRMATION,
+  }).sort({ updatedAt: -1 });
+  if (pendingDeal) {
+    throw new ApiError(
+      409,
+      'Seller confirmation is still pending on your deal for this product. Please wait for the seller to confirm first.'
+    );
+  }
+
+  const listing = await Listing.findById(listingId);
+  if (!listing) throw new ApiError(404, 'Listing not found');
+  if (listing.isOnlineCheckoutEnabled === false) {
+    throw new ApiError(
+      400,
+      'This product requires chat negotiation & deal confirmation before online checkout'
+    );
+  }
+
+  const key = idempotencyKey || `buy-now:${listing._id.toString()}:${buyerUser._id.toString()}`;
+  const existingOrder = await Order.findOne({
+    buyerId: buyerUser._id,
+    listingId: listing._id,
+    status: { $nin: CLOSED_ORDER_STATUSES },
+  }).sort({ createdAt: -1 });
+  if (existingOrder) {
+    return { order: existingOrder, listing, idempotent: true };
+  }
+
+  const { order, listing: updatedListing } = await createLockedNegotiationOrder({
+    buyerUser,
+    listing,
+    unitPrice: Number(listing.price),
+    quantity: Math.max(1, Number(payload.quantity || 1)),
+    idempotencyKey: key,
+    source: 'BUY_NOW',
+    payload,
+  });
+
+  return { order, listing: updatedListing, idempotent: false };
+}
+
+// @desc    Verify confirmed delivery arrangement, calculate server-authoritative totals & lock final checkout before Razorpay payment
+// @layer   Service
+// @access  Private (Order Buyer)
+// Ye function final checkout summary calculate karke check karta hai ki selected delivery method fully confirmed hai aur buyer ne latest charges approve kiye hain.
+export async function prepareFinalCheckout(buyerUser, payload = {}) {
+  const orderId = payload.orderId;
+  if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+    throw new ApiError(400, 'A valid orderId is required for final checkout');
+  }
+
+  const order = await Order.findById(orderId);
+  if (!order) throw new ApiError(404, 'Order not found');
+  if (order.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to checkout this order');
+  }
+  if (
+    [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED, ORDER_STATUSES.DELIVERED].includes(
+      order.status
+    )
+  ) {
+    throw new ApiError(400, `Cannot checkout an order in ${order.status} status`);
+  }
+  if (order.paymentStatus === PAYMENT_STATUSES.PAID) {
+    return {
+      order,
+      summary: order.checkoutSummary || {
+        productPrice: order.itemPrice,
+        deliveryCharges: order.deliveryCharges || 0,
+        taxAmount: order.taxAmount || 0,
+        discountAmount: order.discountAmount || 0,
+        totalPayable: order.totalAmount,
+        chargesApprovedByBuyer: true,
+        confirmedAt: order.checkoutConfirmedAt,
+      },
+      alreadyPaid: true,
+    };
+  }
+
+  if (order.dealId) {
+    const deal = await Deal.findById(order.dealId);
+    if (!deal) throw new ApiError(404, 'Linked deal not found');
+    if (
+      [DEAL_STATUSES.CANCELLED, DEAL_STATUSES.REJECTED, DEAL_STATUSES.EXPIRED].includes(deal.status)
+    ) {
+      throw new ApiError(409, `Linked deal is ${deal.status.toLowerCase()} and cannot proceed to payment`);
+    }
+  }
+
+  const listing = await Listing.findById(order.listingId);
+  if (!listing) throw new ApiError(404, 'Listing associated with order not found');
+
+  const deliveryRequest = order.deliveryRequestId
+    ? await DeliveryRequest.findById(order.deliveryRequestId)
+    : await DeliveryRequest.findOne({ orderId: order._id }).sort({ createdAt: -1 });
+  const deliveryBooking = order.deliveryId
+    ? await Delivery.findById(order.deliveryId)
+    : deliveryRequest?.deliveryBookingId
+      ? await Delivery.findById(deliveryRequest.deliveryBookingId)
+      : null;
+
+  if (!deliveryRequest && !deliveryBooking) {
+    throw new ApiError(400, 'Select and confirm a delivery method before proceeding to final checkout');
+  }
+
+  const activeMethod = deliveryRequest?.deliveryMethod || order.deliveryMethod || DELIVERY_METHODS.SWAYYSL_DELIVERY;
+
+  if (deliveryRequest) {
+    if (
+      [DELIVERY_REQUEST_STATUSES.REJECTED, DELIVERY_REQUEST_STATUSES.CANCELLED].includes(
+        deliveryRequest.deliveryStatus
+      )
+    ) {
+      throw new ApiError(
+        409,
+        `Your delivery request was ${deliveryRequest.deliveryStatus.toLowerCase()}. Please submit a new delivery option.`
+      );
+    }
+
+    if (activeMethod === DELIVERY_METHODS.SELLER_DELIVERY) {
+      if (!deliveryRequest.sellerConfirmation?.confirmed) {
+        throw new ApiError(409, 'Waiting for the seller to accept your delivery request before checkout');
+      }
+      if (
+        deliveryRequest.chargeApprovalStatus === CHARGE_APPROVAL_STATUSES.PENDING_BUYER_APPROVAL &&
+        payload.confirmUpdatedCharges !== true
+      ) {
+        throw new ApiError(
+          409,
+          'Seller updated the delivery charges. Please review and approve the delivery fee before checkout.'
+        );
+      }
+      if (deliveryRequest.deliveryStatus !== DELIVERY_REQUEST_STATUSES.ACCEPTED && !payload.confirmUpdatedCharges) {
+        throw new ApiError(409, 'Delivery arrangement requires confirmation from both parties before checkout');
+      }
+    } else if (activeMethod === DELIVERY_METHODS.SELF_PICKUP) {
+      if (
+        !deliveryRequest.sellerConfirmation?.confirmed ||
+        deliveryRequest.deliveryStatus !== DELIVERY_REQUEST_STATUSES.ACCEPTED
+      ) {
+        throw new ApiError(409, 'Waiting for the seller to confirm your pickup appointment before checkout');
+      }
+    } else if (activeMethod === DELIVERY_METHODS.MUTUAL_ARRANGEMENT) {
+      if (
+        !deliveryRequest.sellerConfirmation?.confirmed ||
+        !deliveryRequest.buyerConfirmation?.confirmed ||
+        deliveryRequest.deliveryStatus !== DELIVERY_REQUEST_STATUSES.ACCEPTED
+      ) {
+        throw new ApiError(409, 'Both buyer and seller must confirm the mutual meetup arrangement before checkout');
+      }
+    } else if (activeMethod === DELIVERY_METHODS.SWAYYSL_DELIVERY) {
+      if (!deliveryRequest.serviceable) {
+        throw new ApiError(400, 'Selected delivery address is outside SWAYYSL serviceable delivery zones');
+      }
+      if (!deliveryRequest.vehicleCategory && !deliveryBooking?.vehicleType) {
+        throw new ApiError(400, 'Please select a SWAYYSL delivery vehicle before checkout');
+      }
+    }
+
+    if (
+      activeMethod === DELIVERY_METHODS.SELLER_DELIVERY &&
+      deliveryRequest.chargeApprovalStatus === CHARGE_APPROVAL_STATUSES.PENDING_BUYER_APPROVAL &&
+      payload.confirmUpdatedCharges === true
+    ) {
+      deliveryRequest.chargeApprovalStatus = CHARGE_APPROVAL_STATUSES.APPROVED;
+      deliveryRequest.buyerConfirmation = {
+        confirmed: true,
+        confirmedBy: buyerUser._id,
+        confirmedAt: new Date(),
+        note: 'Approved updated delivery charges at final checkout',
+      };
+      deliveryRequest.deliveryStatus = DELIVERY_REQUEST_STATUSES.ACCEPTED;
+      deliveryRequest.statusHistory.push({
+        status: DELIVERY_REQUEST_STATUSES.ACCEPTED,
+        changedBy: buyerUser._id,
+        role: 'BUYER',
+        note: 'Buyer approved updated seller delivery fee at final checkout',
+      });
+      await deliveryRequest.save();
+    }
+  }
+
+  const productPrice = Math.round(Number(order.itemPrice || 0));
+  const deliveryCharges = Math.round(
+    Number(
+      deliveryBooking?.quotation
+        ? (deliveryBooking.quotation.baseFare || 0) +
+            (deliveryBooking.quotation.distanceCharge || 0) +
+            (deliveryBooking.quotation.handlingCharge || 0) +
+            (deliveryBooking.quotation.waitingCharge || 0)
+        : deliveryRequest?.deliveryCharge || 0
+    )
+  );
+  const taxAmount = Math.round(
+    Number(
+      deliveryBooking?.quotation?.taxAmount ??
+        deliveryRequest?.taxAmount ??
+        0
+    )
+  );
+
+  let extraCouponDiscount = 0;
+  let couponId = null;
+  if (payload.couponCode) {
+    const code = String(payload.couponCode).trim().toUpperCase();
+    const coupon = await SellerCoupon.findOne({
+      code,
+      sellerId: order.sellerId,
+      isActive: true,
+    });
+    if (!coupon) throw new ApiError(400, 'Coupon code not found or inactive');
+    if (coupon.expiresAt && new Date(coupon.expiresAt) < new Date()) {
+      throw new ApiError(400, 'Coupon has expired');
+    }
+    if (coupon.usageLimit > 0 && coupon.usedCount >= coupon.usageLimit) {
+      throw new ApiError(400, 'Coupon usage limit reached');
+    }
+    if (productPrice < Number(coupon.minOrderValue || 0)) {
+      throw new ApiError(400, `Minimum order ₹${coupon.minOrderValue} required for coupon ${code}`);
+    }
+    extraCouponDiscount =
+      coupon.discountType === 'PERCENTAGE'
+        ? Math.min(productPrice, Math.round((productPrice * Number(coupon.discountValue || 0)) / 100))
+        : Math.min(productPrice, Math.round(Number(coupon.discountValue || 0)));
+    couponId = coupon._id;
+  }
+
+  const totalPayable = Math.max(1, productPrice - extraCouponDiscount + deliveryCharges + taxAmount);
+
+  order.deliveryMethod = activeMethod;
+  if (deliveryRequest) order.deliveryRequestId = deliveryRequest._id;
+  order.deliveryCharges = deliveryCharges;
+  order.taxAmount = taxAmount;
+  order.discountAmount = Number(order.discountAmount || 0) + extraCouponDiscount;
+  order.totalAmount = totalPayable;
+  order.paymentMethod = 'RAZORPAY';
+  if (payload.paymentPreference) {
+    order.paymentPreference = String(payload.paymentPreference).toUpperCase();
+  }
+  order.checkoutConfirmedAt = new Date();
+  order.checkoutSummary = {
+    productPrice,
+    deliveryCharges,
+    taxAmount,
+    discountAmount: order.discountAmount,
+    platformFee: order.platformFee || 0,
+    totalPayable,
+    chargesApprovedByBuyer: true,
+    deliveryRequestStatus: deliveryRequest?.deliveryStatus || 'CONFIRMED',
+    confirmedAt: new Date(),
+  };
+
+  if (order.status === ORDER_STATUSES.AWAITING_DELIVERY_SELECTION) {
+    order.status = ORDER_STATUSES.PENDING_PAYMENT;
+    order.paymentExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    order.statusHistory.push({
+      status: ORDER_STATUSES.PENDING_PAYMENT,
+      note: `Final checkout confirmed. Total payable: ₹${totalPayable.toLocaleString('en-IN')}`,
+      actorId: buyerUser._id,
+      updatedAt: new Date(),
+    });
+  }
+  await order.save();
+
+  const existingTx = await Transaction.findOne({
+    orderId: order._id,
+    type: TRANSACTION_TYPES.ORDER_PAYMENT,
+  });
+  if (existingTx) {
+    existingTx.grossAmount = totalPayable;
+    existingTx.netAmount = Math.max(0, totalPayable - Number(order.platformFee || 0));
+    if (couponId) {
+      existingTx.metadata = { ...(existingTx.metadata || {}), couponId };
+    }
+    await existingTx.save();
+  } else {
+    await Transaction.create({
+      sellerId: order.sellerId,
+      orderId: order._id,
+      type: TRANSACTION_TYPES.ORDER_PAYMENT,
+      grossAmount: totalPayable,
+      platformFee: order.platformFee || 0,
+      netAmount: Math.max(0, totalPayable - Number(order.platformFee || 0)),
+      status: TRANSACTION_STATUSES.PENDING,
+      provider: 'RAZORPAY',
+      reference: `TXN-${order.orderNumber}`,
+      metadata: couponId ? { couponId } : {},
+    });
+  }
+
+  const sellerProfile = await Seller.findOne({ userId: order.sellerId }).select(
+    'displayName businessName city state verified'
+  );
+
+  return {
+    order,
+    deliveryRequest,
+    deliveryBooking,
+    listing,
+    seller: sellerProfile,
+    summary: order.checkoutSummary,
+  };
+}
+
+// @desc    Build method-specific live tracking timeline for SWAYYSL, Seller Delivery, Self Pickup & Mutual Arrangement
+// @layer   Service
+// @access  Private (Order Buyer / Seller / Admin)
+// Ye function order ke selected delivery method ke hisaab se exact live tracking steps, timestamps aur authorized pickup OTP return karta hai.
+export async function getOrderTrackingTimeline(
+  orderId,
+  userId,
+  userRole,
+  sellerTenantId = null,
+  isStaffMember = false,
+  sellerPermissions = []
+) {
+  const order = await getOrderById(
+    orderId,
+    userId,
+    userRole,
+    sellerTenantId,
+    isStaffMember,
+    sellerPermissions
+  );
+
+  const [deliveryRequest, deliveryBooking, payments] = await Promise.all([
+    order.deliveryRequestId
+      ? DeliveryRequest.findById(order.deliveryRequestId)
+          .select('+pickupOtpEncrypted')
+          .populate('assignedDeliveryPartnerId', 'name phone vehicleType vehicleNumber rating')
+      : DeliveryRequest.findOne({ orderId: order._id })
+          .sort({ createdAt: -1 })
+          .select('+pickupOtpEncrypted')
+          .populate('assignedDeliveryPartnerId', 'name phone vehicleType vehicleNumber rating'),
+    order.deliveryId
+      ? Delivery.findById(order.deliveryId)
+          .select('+pickupOtpPreview +deliveryOtpPreview')
+          .populate('riderId', 'name phone vehicleType vehicleNumber rating currentLocation')
+      : Promise.resolve(null),
+    Payment.find({ orderId: order._id })
+      .sort({ attemptNumber: -1, createdAt: -1 })
+      .select('paymentNumber attemptNumber amount status method razorpayOrderId razorpayPaymentId paidAt failedAt failureReason createdAt'),
+  ]);
+
+  const method = deliveryRequest?.deliveryMethod || order.deliveryMethod || DELIVERY_METHODS.SWAYYSL_DELIVERY;
+  const isPaid = [PAYMENT_STATUSES.PAID, PAYMENT_STATUSES.CAPTURED].includes(order.paymentStatus);
+  const viewerIsBuyer = order.buyerId._id.toString() === userId.toString();
+  const viewerIsSellerOrAdmin =
+    order.sellerId._id.toString() === userId.toString() || ['ADMIN', 'SUPER_ADMIN'].includes(userRole);
+
+  let stages = [];
+  if (method === DELIVERY_METHODS.SELF_PICKUP) {
+    const scheduled = Boolean(deliveryRequest?.pickupSchedule?.preferredDate || deliveryRequest);
+    const sellerReady =
+      Boolean(deliveryRequest?.sellerConfirmation?.confirmed) ||
+      [
+        ORDER_STATUSES.READY_FOR_PICKUP,
+        ORDER_STATUSES.PROCESSING,
+        ORDER_STATUSES.CONFIRMED,
+        ORDER_STATUSES.DELIVERED,
+      ].includes(order.status);
+    const otpVerified = Boolean(deliveryRequest?.pickupOtpVerifiedAt) || order.status === ORDER_STATUSES.DELIVERED;
+    const customerArrived =
+      order.status === ORDER_STATUSES.READY_FOR_PICKUP ||
+      Boolean(deliveryRequest?.pickupOtpVerifiedAt) ||
+      order.status === ORDER_STATUSES.DELIVERED;
+    const collected = order.status === ORDER_STATUSES.DELIVERED;
+
+    stages = [
+      { key: 'PICKUP_SCHEDULED', label: 'Pickup Scheduled', completed: scheduled },
+      { key: 'SELLER_READY', label: 'Seller Ready', completed: sellerReady && isPaid },
+      { key: 'CUSTOMER_ARRIVED', label: 'Customer Arrived', completed: customerArrived && isPaid },
+      { key: 'OTP_VERIFIED', label: 'OTP Verified', completed: otpVerified },
+      { key: 'COLLECTED', label: 'Collected', completed: collected },
+    ];
+  } else if (method === DELIVERY_METHODS.MUTUAL_ARRANGEMENT) {
+    const arrangementConfirmed = Boolean(
+      deliveryRequest?.buyerConfirmation?.confirmed && deliveryRequest?.sellerConfirmation?.confirmed
+    );
+    const meetingScheduled =
+      arrangementConfirmed &&
+      Boolean(deliveryRequest?.mutualArrangement?.meetingLocation || deliveryRequest?.mutualArrangement?.proposedDate);
+    const handoverInitiated =
+      isPaid &&
+      [
+        ORDER_STATUSES.PROCESSING,
+        ORDER_STATUSES.READY_FOR_PICKUP,
+        ORDER_STATUSES.OUT_FOR_DELIVERY,
+        ORDER_STATUSES.DELIVERED,
+      ].includes(order.status);
+    const otpVerified = Boolean(deliveryRequest?.pickupOtpVerifiedAt) || order.status === ORDER_STATUSES.DELIVERED;
+    const completed = order.status === ORDER_STATUSES.DELIVERED;
+
+    stages = [
+      { key: 'ARRANGEMENT_CONFIRMED', label: 'Arrangement Confirmed', completed: arrangementConfirmed },
+      { key: 'MEETING_SCHEDULED', label: 'Meeting Scheduled', completed: meetingScheduled && isPaid },
+      { key: 'HANDOVER_INITIATED', label: 'Handover Initiated', completed: handoverInitiated },
+      { key: 'OTP_VERIFIED', label: 'OTP Verified', completed: otpVerified },
+      { key: 'COMPLETED', label: 'Completed', completed: completed },
+    ];
+  } else if (method === DELIVERY_METHODS.SELLER_DELIVERY) {
+    const sellerAccepted =
+      Boolean(deliveryRequest?.sellerConfirmation?.confirmed) ||
+      [
+        ORDER_STATUSES.ACCEPTED,
+        ORDER_STATUSES.PROCESSING,
+        ORDER_STATUSES.READY_FOR_PICKUP,
+        ORDER_STATUSES.SHIPPED,
+        ORDER_STATUSES.OUT_FOR_DELIVERY,
+        ORDER_STATUSES.DELIVERED,
+      ].includes(order.status);
+    const preparing =
+      isPaid &&
+      [
+        ORDER_STATUSES.PROCESSING,
+        ORDER_STATUSES.READY_FOR_PICKUP,
+        ORDER_STATUSES.SHIPPED,
+        ORDER_STATUSES.OUT_FOR_DELIVERY,
+        ORDER_STATUSES.DELIVERED,
+      ].includes(order.status);
+    const dispatched = [
+      ORDER_STATUSES.SHIPPED,
+      ORDER_STATUSES.OUT_FOR_DELIVERY,
+      ORDER_STATUSES.DELIVERED,
+    ].includes(order.status);
+    const inTransit = [ORDER_STATUSES.OUT_FOR_DELIVERY, ORDER_STATUSES.DELIVERED].includes(order.status);
+    const delivered = order.status === ORDER_STATUSES.DELIVERED;
+
+    stages = [
+      { key: 'SELLER_ACCEPTED', label: 'Seller Accepted', completed: sellerAccepted && isPaid },
+      { key: 'PREPARING_PACKAGE', label: 'Preparing Package', completed: preparing },
+      { key: 'DISPATCHED', label: 'Dispatched', completed: dispatched },
+      { key: 'IN_TRANSIT', label: 'In Transit', completed: inTransit },
+      { key: 'DELIVERED', label: 'Delivered', completed: delivered },
+    ];
+  } else {
+    const dStatus = deliveryBooking?.status || '';
+    const riderAssigned =
+      Boolean(deliveryBooking?.riderId || deliveryRequest?.assignedDeliveryPartnerId) ||
+      ['RIDER_ASSIGNED', 'RIDER_ACCEPTED', 'REACHED_PICKUP', 'PICKED_UP', 'IN_TRANSIT', 'REACHED_DESTINATION', 'DELIVERED'].includes(dStatus);
+    const pickedUp =
+      ['PICKED_UP', 'IN_TRANSIT', 'REACHED_DESTINATION', 'DELIVERED'].includes(dStatus) ||
+      [ORDER_STATUSES.SHIPPED, ORDER_STATUSES.OUT_FOR_DELIVERY, ORDER_STATUSES.DELIVERED].includes(order.status);
+    const inTransit =
+      ['IN_TRANSIT', 'REACHED_DESTINATION', 'DELIVERED'].includes(dStatus) ||
+      [ORDER_STATUSES.OUT_FOR_DELIVERY, ORDER_STATUSES.DELIVERED].includes(order.status);
+    const outForDelivery =
+      ['REACHED_DESTINATION', 'DELIVERED'].includes(dStatus) ||
+      [ORDER_STATUSES.OUT_FOR_DELIVERY, ORDER_STATUSES.DELIVERED].includes(order.status);
+    const delivered = dStatus === 'DELIVERED' || order.status === ORDER_STATUSES.DELIVERED;
+    const sellerProcessing =
+      isPaid &&
+      (riderAssigned ||
+        pickedUp ||
+        [
+          ORDER_STATUSES.CONFIRMED,
+          ORDER_STATUSES.ACCEPTED,
+          ORDER_STATUSES.PROCESSING,
+          ORDER_STATUSES.READY_FOR_PICKUP,
+        ].includes(order.status));
+
+    stages = [
+      { key: 'ORDER_PLACED', label: 'Order Placed', completed: true },
+      { key: 'PAYMENT_SUCCESSFUL', label: 'Payment Successful', completed: isPaid },
+      { key: 'SELLER_PROCESSING', label: 'Seller Processing', completed: sellerProcessing },
+      { key: 'DELIVERY_ASSIGNED', label: 'Delivery Assigned', completed: riderAssigned },
+      { key: 'PICKED_UP', label: 'Product Picked Up', completed: pickedUp },
+      { key: 'IN_TRANSIT', label: 'In Transit', completed: inTransit },
+      { key: 'OUT_FOR_DELIVERY', label: 'Out for Delivery', completed: outForDelivery },
+      { key: 'DELIVERED', label: 'Delivered', completed: delivered },
+    ];
+  }
+
+  let firstPendingFound = false;
+  const timeline = stages.map((stage) => {
+    if (stage.completed) {
+      return { ...stage, state: 'completed' };
+    }
+    if (!firstPendingFound) {
+      firstPendingFound = true;
+      return { ...stage, state: 'active' };
+    }
+    return { ...stage, state: 'pending' };
+  });
+
+  const pickupOtpForBuyer =
+    viewerIsBuyer &&
+    [DELIVERY_METHODS.SELF_PICKUP, DELIVERY_METHODS.MUTUAL_ARRANGEMENT].includes(method) &&
+    deliveryRequest?.pickupOtpEncrypted
+      ? decryptOtpForHolder(deliveryRequest.pickupOtpEncrypted)
+      : '';
+
+  const riderDeliveryOtpForBuyer =
+    viewerIsBuyer && method === DELIVERY_METHODS.SWAYYSL_DELIVERY && deliveryBooking?.deliveryOtpPreview
+      ? deliveryBooking.deliveryOtpPreview
+      : '';
+
+  const courierPickupOtpForSeller =
+    viewerIsSellerOrAdmin && method === DELIVERY_METHODS.SWAYYSL_DELIVERY && deliveryBooking?.pickupOtpPreview
+      ? deliveryBooking.pickupOtpPreview
+      : '';
+
+  const sanitizedDeliveryRequest = deliveryRequest ? deliveryRequest.toObject() : null;
+  if (sanitizedDeliveryRequest) {
+    delete sanitizedDeliveryRequest.pickupOtpHash;
+    delete sanitizedDeliveryRequest.pickupOtpEncrypted;
+  }
+  const sanitizedDeliveryBooking = deliveryBooking ? deliveryBooking.toObject() : null;
+  if (sanitizedDeliveryBooking) {
+    delete sanitizedDeliveryBooking.pickupOtpPreview;
+    delete sanitizedDeliveryBooking.deliveryOtpPreview;
+  }
+
+  return {
+    order,
+    deliveryMethod: method,
+    deliveryRequest: sanitizedDeliveryRequest,
+    deliveryBooking: sanitizedDeliveryBooking,
+    payments,
+    latestPayment: payments[0] || null,
+    pickupOtpForBuyer,
+    riderDeliveryOtpForBuyer,
+    courierPickupOtpForSeller,
+    timeline,
   };
 }

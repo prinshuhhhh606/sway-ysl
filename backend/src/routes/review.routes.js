@@ -12,6 +12,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
 import { USER_ROLES } from '../models/User.js';
+import { requireCustomerPanel, requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
 
@@ -127,6 +128,7 @@ async function buildReviewSummary(sellerId) {
 router.get(
   '/my',
   authenticate,
+  requireCustomerPanel,
   authorizeRoles(USER_ROLES.BUYER),
   asyncHandler(async (req, res) => {
     const [reviews, eligibleOrders, acceptedOffers] = await Promise.all([
@@ -210,6 +212,7 @@ router.get(
   '/seller',
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireApprovedSeller,
   asyncHandler(async (req, res) => {

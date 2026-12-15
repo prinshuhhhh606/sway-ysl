@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import mongoose from 'mongoose';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -29,6 +30,8 @@ import { PlatformConfig } from '../models/PlatformConfig.js';
 import { Listing } from '../models/Listing.js';
 import { Deal } from '../models/Deal.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
+import { Payment, PAYMENT_RECORD_STATUSES } from '../models/Payment.js';
+import { DeliveryRequest } from '../models/DeliveryRequest.js';
 import { Delivery, DELIVERY_STATUSES, DELIVERY_PAYMENT_STATUSES } from '../models/Delivery.js';
 import { DeliveryBoy, RIDER_VERIFICATION_STATUSES } from '../models/DeliveryBoy.js';
 import { DeliveryPricing } from '../models/DeliveryPricing.js';
@@ -50,6 +53,12 @@ import { recordAuditLog } from '../services/audit.service.js';
 import { createNotification } from '../services/notification.service.js';
 import { disconnectUserSockets } from '../socket/index.js';
 import { ensureDefaultCatalog } from '../config/seedDefaults.js';
+import { resolvePrivateUploadPath } from '../middleware/upload.middleware.js';
+import { PRIVATE_UPLOAD_BUCKET, readUploadBufferFromGridFS } from '../utils/mediaStorage.js';
+
+function escapeRegex(value = '') {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 const router = Router();
 // @desc    Enforce JWT authentication, Admin/SuperAdmin role, and load granular AdminRole permission matrix
@@ -75,6 +84,12 @@ router.get(
 // Ye route adminEnterprise module ke 'getEnterpriseOverview' operation se related hai — admin panel ke analytics cards aur charts ka data compile karta hai.
 router.get(
   '/analytics/overview',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS,
+    ADMIN_PERMISSIONS.MANAGE_FINANCE,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
   asyncHandler(async (req, res) => {
     const data = await adminEnterpriseService.getEnterpriseOverview(req.query);
     res.status(200).json(new ApiResponse(200, data, 'Enterprise analytics fetched'));
@@ -87,6 +102,11 @@ router.get(
 // Ye route adminEnterprise module ke 'exportEnterpriseReport' operation se related hai — downloadable CSV/spreadsheet report generate karta hai.
 router.get(
   '/analytics/export',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS,
+    ADMIN_PERMISSIONS.MANAGE_FINANCE,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS
+  ),
   asyncHandler(async (req, res) => {
     const { buffer, contentType, extension } = await adminEnterpriseService.exportEnterpriseReport(req.query);
     res.setHeader('Content-Type', contentType);
@@ -821,6 +841,11 @@ router.patch(
 // Ye route admin module ke 'getCategories' operation se related hai — marketplace ke saare active aur inactive categories fetch karta hai.
 router.get(
   '/categories',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_CATEGORIES,
+    ADMIN_PERMISSIONS.MODERATE_LISTINGS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
   asyncHandler(async (_req, res) => {
     await ensureDefaultCatalog();
     const categories = await Category.find().sort({ sortOrder: 1 });
@@ -872,7 +897,7 @@ router.get(
 // Ye route admin module ke 'updatePlatformConfig' operation se related hai — commission rate aur auto-moderation rules update karke audit log banata hai.
 router.put(
   '/platform-config',
-  requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS, ADMIN_PERMISSIONS.MANAGE_CMS),
+  requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS),
   validate(platformConfigSchema),
   asyncHandler(async (req, res) => {
     const config = await PlatformConfig.findOneAndUpdate(
@@ -899,6 +924,7 @@ router.put(
 // Ye route admin module ke 'listPromotionPlans' operation se related hai — admin edit ke liye saare listing boost plans list karta hai.
 router.get(
   '/promotion-plans',
+  requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_FEATURED_ADS, ADMIN_PERMISSIONS.READ_ONLY),
   asyncHandler(async (_req, res) => {
     const plans = await paymentService.listPromotionPlans(true);
     res.status(200).json(new ApiResponse(200, { plans }, 'Admin promotion plans fetched'));
@@ -932,16 +958,87 @@ router.get(
   '/finance',
   requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS, ADMIN_PERMISSIONS.MANAGE_FINANCE, ADMIN_PERMISSIONS.VIEW_ANALYTICS, ADMIN_PERMISSIONS.READ_ONLY),
   asyncHandler(async (_req, res) => {
-    const [transactions, pendingPayouts, orders] = await Promise.all([
+    const [transactions, pendingPayouts, orders, payments, agg] = await Promise.all([
       Transaction.find().sort({ createdAt: -1 }).limit(60).populate('sellerId', 'name email'),
       Transaction.find({ type: TRANSACTION_TYPES.PAYOUT, status: TRANSACTION_STATUSES.PENDING })
         .sort({ createdAt: -1 })
         .populate('sellerId', 'name email'),
       Order.find().sort({ createdAt: -1 }).limit(40).populate('sellerId', 'name').populate('buyerId', 'name'),
+      Payment.find()
+        .sort({ createdAt: -1 })
+        .limit(60)
+        .populate('orderId', 'orderNumber status deliveryMethod totalAmount')
+        .populate('listingId', 'title price images')
+        .populate('buyerId', 'name email')
+        .populate('sellerId', 'name email'),
+      Payment.aggregate([
+        {
+          $group: {
+            _id: '$status',
+            count: { $sum: 1 },
+            amount: { $sum: '$amount' },
+          },
+        },
+      ]),
     ]);
+    const stats = {
+      totalSuccessfulPayments: 0,
+      pendingPayments: 0,
+      failedPayments: 0,
+      refundedPayments: 0,
+      totalTransactionAmount: 0,
+    };
+    for (const row of agg) {
+      if (row._id === PAYMENT_RECORD_STATUSES.SUCCESS) {
+        stats.totalSuccessfulPayments = row.count;
+        stats.totalTransactionAmount = row.amount;
+      } else if ([PAYMENT_RECORD_STATUSES.CREATED, PAYMENT_RECORD_STATUSES.PENDING].includes(row._id)) {
+        stats.pendingPayments += row.count;
+      } else if (row._id === PAYMENT_RECORD_STATUSES.FAILED) {
+        stats.failedPayments += row.count;
+      } else if (row._id === PAYMENT_RECORD_STATUSES.REFUNDED) {
+        stats.refundedPayments += row.count;
+      }
+    }
     res.status(200).json(
-      new ApiResponse(200, { transactions, pendingPayouts, orders }, 'Finance overview fetched')
+      new ApiResponse(
+        200,
+        { transactions, pendingPayouts, orders, payments, paymentSummary: stats },
+        'Finance overview fetched'
+      )
     );
+  })
+);
+
+// @desc    List customer delivery requests across all 4 methods for admin oversight
+// @route   GET /api/admin/delivery-requests
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_ORDERS_REFUNDS / READ_ONLY)
+// Ye route admin panel mein customer delivery requests (SWAYYSL, Seller Delivery, Self Pickup, Mutual) monitor karta hai.
+router.get(
+  '/delivery-requests',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
+  asyncHandler(async (req, res) => {
+    const filter = {};
+    if (req.query.method && req.query.method !== 'ALL') {
+      filter.deliveryMethod = String(req.query.method).toUpperCase();
+    }
+    if (req.query.status && req.query.status !== 'ALL') {
+      filter.deliveryStatus = String(req.query.status).toUpperCase();
+    }
+    const deliveryRequests = await DeliveryRequest.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(80)
+      .populate('orderId', 'orderNumber status paymentStatus totalAmount')
+      .populate('listingId', 'title price images')
+      .populate('buyerId', 'name email')
+      .populate('sellerId', 'name email')
+      .populate('assignedDeliveryPartnerId', 'fullName phone vehicleType registrationNumber');
+    res.status(200).json(new ApiResponse(200, { deliveryRequests }, 'Delivery requests fetched'));
   })
 );
 
@@ -1161,6 +1258,12 @@ router.post(
 // Ye route admin module ke 'getMonitoringOverview' operation se related hai — fraud signals, flagged reviews/chats aur AI usage monitoring data ikattha karta hai.
 router.get(
   '/monitoring',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_REPORTS,
+    ADMIN_PERMISSIONS.MANAGE_SUPPORT,
+    ADMIN_PERMISSIONS.VIEW_SECURITY,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
   asyncHandler(async (_req, res) => {
     const [
       reportedListings,
@@ -1273,6 +1376,12 @@ router.post(
 // Ye route admin module ke 'getSupportTickets' operation se related hai — customer aur seller support/dispute tickets list karta hai.
 router.get(
   '/support-tickets',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_SUPPORT,
+    ADMIN_PERMISSIONS.MANAGE_DISPUTES,
+    ADMIN_PERMISSIONS.MANAGE_REPORTS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
   asyncHandler(async (_req, res) => {
     const tickets = await SupportTicket.find()
       .sort({ createdAt: -1 })
@@ -1288,6 +1397,12 @@ router.get(
 // Ye route admin module ke 'getSupportTicketById' operation se related hai — ticket details aur chronological conversation messages load karta hai.
 router.get(
   '/support-tickets/:id',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_SUPPORT,
+    ADMIN_PERMISSIONS.MANAGE_DISPUTES,
+    ADMIN_PERMISSIONS.MANAGE_REPORTS,
+    ADMIN_PERMISSIONS.READ_ONLY
+  ),
   asyncHandler(async (req, res) => {
     const ticket = await SupportTicket.findById(req.params.id).populate('userId', 'name email');
     if (!ticket) throw new ApiError(404, 'Support ticket not found');
@@ -1620,7 +1735,7 @@ router.get(
 // Ye route admin module ke 'updateSystemSettings' operation se related hai — allowed platform settings update karke AuditLog mein record karta hai.
 router.put(
   '/system-settings',
-  requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS, ADMIN_PERMISSIONS.MANAGE_CMS),
+  requireAdminPermission(ADMIN_PERMISSIONS.MANAGE_USERS),
   asyncHandler(async (req, res) => {
     const allowed = [
       'siteName', 'logoUrl', 'faviconUrl', 'contactEmail', 'supportPhone', 'defaultCity',
@@ -1658,8 +1773,10 @@ router.get(
   '/deliveries',
   requireAdminPermission(
     ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
-    ADMIN_PERMISSIONS.MANAGE_ORDERS,
-    ADMIN_PERMISSIONS.MANAGE_USERS
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.READ_ONLY
   ),
   asyncHandler(async (req, res) => {
     const page = Math.max(1, Number(req.query.page || 1));
@@ -1668,9 +1785,10 @@ router.get(
     if (req.query.status) filter.status = String(req.query.status).toUpperCase();
     if (req.query.vehicleType) filter.vehicleType = String(req.query.vehicleType).toUpperCase();
     if (req.query.city) {
+      const safeCity = escapeRegex(String(req.query.city).trim());
       filter.$or = [
-        { 'pickup.city': new RegExp(String(req.query.city).trim(), 'i') },
-        { 'dropoff.city': new RegExp(String(req.query.city).trim(), 'i') },
+        { 'pickup.city': new RegExp(safeCity, 'i') },
+        { 'dropoff.city': new RegExp(safeCity, 'i') },
       ];
     }
 
@@ -1731,8 +1849,11 @@ router.get(
   '/deliveries/analytics',
   requireAdminPermission(
     ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
-    ADMIN_PERMISSIONS.MANAGE_ORDERS,
-    ADMIN_PERMISSIONS.VIEW_ANALYTICS
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.VIEW_ANALYTICS,
+    ADMIN_PERMISSIONS.READ_ONLY
   ),
   asyncHandler(async (_req, res) => {
     const [
@@ -1803,7 +1924,7 @@ router.patch(
   '/deliveries/:id/assign',
   requireAdminPermission(
     ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
-    ADMIN_PERMISSIONS.MANAGE_ORDERS,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
     ADMIN_PERMISSIONS.MANAGE_USERS
   ),
   asyncHandler(async (req, res) => {
@@ -1824,8 +1945,10 @@ router.get(
   '/riders',
   requireAdminPermission(
     ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
     ADMIN_PERMISSIONS.VERIFY_SELLERS,
-    ADMIN_PERMISSIONS.MANAGE_USERS
+    ADMIN_PERMISSIONS.MANAGE_USERS,
+    ADMIN_PERMISSIONS.READ_ONLY
   ),
   asyncHandler(async (req, res) => {
     const filter = {};
@@ -1836,11 +1959,11 @@ router.get(
       filter.vehicleType = String(req.query.vehicleType).toUpperCase();
     }
     if (req.query.city) {
-      filter.city = new RegExp(String(req.query.city).trim(), 'i');
+      filter.city = new RegExp(escapeRegex(String(req.query.city).trim()), 'i');
     }
 
     const riders = await DeliveryBoy.find(filter)
-      .populate('userId', 'name email phone status roles')
+      .populate('userId', 'name email phone isActive sellerStatus riderStatus roles')
       .sort({ createdAt: -1 });
 
     const sanitized = riders.map((r) => {
@@ -1880,12 +2003,54 @@ router.patch(
 // @route   GET /api/admin/delivery-config
 // @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_USERS / MANAGE_CMS)
 // Ye route admin ko saare vehicle categories, base fares, per-KM rates aur serviceable zones dikhata hai.
+// @desc    Securely stream confidential uploaded Rider KYC document to authorized Admins
+// @route   GET /api/admin/riders/:id/kyc-document
+// @access  Private (Admin: MANAGE_DELIVERIES / VERIFY_SELLERS / MANAGE_USERS)
+// Ye route authorized Admin ko delivery rider dwara uploaded KYC file privately inspect karne deta hai.
+router.get(
+  '/riders/:id/kyc-document',
+  requireAdminPermission(
+    ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
+    ADMIN_PERMISSIONS.MANAGE_USERS
+  ),
+  asyncHandler(async (req, res) => {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      throw new ApiError(400, 'Invalid rider ID');
+    }
+    const rider = await DeliveryBoy.findById(req.params.id).select('+documents.storagePath');
+    if (!rider) throw new ApiError(404, 'Delivery partner not found');
+    const firstWithFile = (rider.documents || []).find((d) => d.storagePath);
+    if (!firstWithFile?.storagePath) {
+      throw new ApiError(404, 'No uploaded KYC document found for this rider');
+    }
+    const mimeType = firstWithFile.mimeType || 'application/octet-stream';
+    const absPath = resolvePrivateUploadPath(firstWithFile.storagePath);
+    if (fs.existsSync(absPath)) {
+      const buffer = await fs.promises.readFile(absPath);
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(buffer);
+    }
+    const fromDb = await readUploadBufferFromGridFS(PRIVATE_UPLOAD_BUCKET, firstWithFile.storagePath);
+    if (!fromDb) {
+      throw new ApiError(404, 'Rider KYC file missing on storage');
+    }
+    res.setHeader('Content-Type', mimeType || fromDb.mimeType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(fromDb.buffer);
+  })
+);
+
 router.get(
   '/delivery-config',
   requireAdminPermission(
     ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+    ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+    ADMIN_PERMISSIONS.VERIFY_SELLERS,
     ADMIN_PERMISSIONS.MANAGE_USERS,
-    ADMIN_PERMISSIONS.MANAGE_CMS
+    ADMIN_PERMISSIONS.MANAGE_CMS,
+    ADMIN_PERMISSIONS.READ_ONLY
   ),
   asyncHandler(async (_req, res) => {
     const data = await deliveryPricingService.getDeliveryConfiguration({
@@ -1958,7 +2123,7 @@ router.put(
     const allowed = [
       'serviceableCities',
       'serviceablePincodes',
-      'maxDistanceKm',
+      'maxServiceDistanceKm',
       'riderSearchRadiusKm',
       'riderAssignmentTimeoutSeconds',
       'waitingChargePerMinute',
@@ -1972,6 +2137,9 @@ router.put(
     const updates = {};
     for (const k of allowed) {
       if (req.body?.[k] !== undefined) updates[k] = req.body[k];
+    }
+    if (updates.maxServiceDistanceKm === undefined && req.body?.maxDistanceKm !== undefined) {
+      updates.maxServiceDistanceKm = Number(req.body.maxDistanceKm);
     }
     const pricingConfig = await DeliveryPricing.findOneAndUpdate(
       { key: 'GLOBAL' },

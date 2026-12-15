@@ -40,7 +40,9 @@ export const getOrder = asyncHandler(async (req, res) => {
     req.params.id,
     req.user._id,
     req.user.role,
-    req.sellerTenantId
+    req.sellerTenantId,
+    Boolean(req.isStaffMember),
+    req.sellerPermissions || []
   );
   res.status(200).json(new ApiResponse(200, { order }, 'Order details fetched'));
 });
@@ -94,7 +96,9 @@ export const getInvoice = asyncHandler(async (req, res) => {
     req.params.id,
     req.user._id,
     req.user.role,
-    req.sellerTenantId
+    req.sellerTenantId,
+    Boolean(req.isStaffMember),
+    req.sellerPermissions || []
   );
   res.status(200).json(new ApiResponse(200, { invoice }, 'Invoice generated'));
 });
@@ -150,6 +154,22 @@ export const createOrderFromOffer = asyncHandler(async (req, res) => {
     .json(new ApiResponse(statusCode, data, 'Negotiated order ready for delivery selection'));
 });
 
+// @desc    Create a price-locked order in AWAITING_DELIVERY_SELECTION from a CONFIRMED deal
+// @route   POST /api/orders/from-deal/:dealId
+// @access  Private (Buyer)
+// Ye controller confirmed deal ke baad Proceed to Buy click karne par price-locked order create karta hai.
+export const createOrderFromDeal = asyncHandler(async (req, res) => {
+  const data = await orderService.createOrderFromConfirmedDeal(
+    req.user,
+    req.params.dealId,
+    req.body || {}
+  );
+  const statusCode = data.idempotent ? 200 : 201;
+  res
+    .status(statusCode)
+    .json(new ApiResponse(statusCode, data, 'Confirmed deal order ready for delivery selection'));
+});
+
 // @desc    Select delivery method for an order awaiting fulfillment choice
 // @route   PATCH /api/orders/:id/delivery-method
 // @access  Private (Buyer)
@@ -161,4 +181,42 @@ export const selectDeliveryMethod = asyncHandler(async (req, res) => {
     req.body || {}
   );
   res.status(200).json(new ApiResponse(200, data, 'Order delivery method saved'));
+});
+
+
+// @desc    Unified Process-to-Buy endpoint (handles dealId, offerId, or Buy Now listingId cleanly)
+// @route   POST /api/orders/process-to-buy
+// @access  Private (Buyer)
+// Ye controller Step 1 Process-to-Buy action par atomic order session initialize karta hai.
+export const processToBuy = asyncHandler(async (req, res) => {
+  const data = await orderService.processToBuyOrder(req.user, req.body || {});
+  const statusCode = data.idempotent ? 200 : 201;
+  res
+    .status(statusCode)
+    .json(new ApiResponse(statusCode, data, 'Order ready for delivery method selection'));
+});
+
+// @desc    Verify confirmed delivery arrangement & lock authoritative backend totals for Final Checkout
+// @route   POST /api/orders/checkout
+// @access  Private (Order Buyer)
+// Ye controller Step 5 Final Checkout summary calculate aur lock karta hai delivery confirmation verify karne ke baad.
+export const checkoutOrder = asyncHandler(async (req, res) => {
+  const data = await orderService.prepareFinalCheckout(req.user, req.body || {});
+  res.status(200).json(new ApiResponse(200, data, 'Final checkout summary confirmed'));
+});
+
+// @desc    Get method-specific live tracking timeline & verified OTP for Buyer / Seller / Admin
+// @route   GET /api/orders/:id/tracking
+// @access  Private (Participant / Admin)
+// Ye controller customer, seller aur admin ko selected delivery method ke hisab se exact live tracking steps deta hai.
+export const getOrderTracking = asyncHandler(async (req, res) => {
+  const data = await orderService.getOrderTrackingTimeline(
+    req.params.id,
+    req.user._id,
+    req.user.role,
+    req.sellerTenantId,
+    req.isSellerStaff,
+    req.sellerPermissions || []
+  );
+  res.status(200).json(new ApiResponse(200, data, 'Order tracking timeline fetched'));
 });

@@ -151,7 +151,7 @@ export function SellerSocketProvider({
     const connectTimer = window.setTimeout(() => {
       if (disposed) return;
       sock = io(getSocketBaseUrl(), {
-        auth: { token },
+        auth: (cb) => cb({ token: getAccessToken() }),
         transports: ['polling', 'websocket'],
         withCredentials: true,
       });

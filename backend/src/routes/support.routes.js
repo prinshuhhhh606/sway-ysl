@@ -19,13 +19,14 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
 import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
+import { requireSellerPanel } from '../middleware/panel.middleware.js';
 
 const router = Router();
-// @desc    Require authenticated active SELLER account and resolve seller tenant for support tickets
+// @desc    Authenticate user and verify active account on support endpoints
 // @layer   Router Middleware
-// @access  Private (Seller Tenant)
-// Ye middleware support module ke sabhi endpoints par active SELLER role aur tenant ID verify karta hai.
-router.use(authenticate, requireActiveAccount, authorizeRoles(USER_ROLES.SELLER), resolveSellerTenant);
+// @access  Private (Authenticated Active Users)
+// Ye middleware support module ke routes par active authenticated user verify karta hai; ticket endpoints neeche SELLER role check karte hain.
+router.use(authenticate, requireActiveAccount);
 
 // @desc    Validation schema for opening a seller support, bug report, or dispute ticket
 // @layer   Validator Schema
@@ -55,12 +56,13 @@ const replyTicketSchema = z.object({
   }),
 });
 
-// @desc    Upload a PDF or image evidence attachment for seller support tickets
+// @desc    Upload a PDF or image evidence attachment for dispute or support tickets
 // @route   POST /api/support/upload-attachment
-// @access  Private (Seller Tenant)
-// Ye route support module ke 'uploadAttachment' operation se related hai — support ticket attachment file validate karke save karta hai.
+// @access  Private (Buyer / Seller / Admin / Super Admin)
+// Ye route customer dispute aur seller support tickets dono ke liye attachment file validate karke save karta hai.
 router.post(
   '/upload-attachment',
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN),
   uploadDocumentMiddleware,
   asyncHandler(async (req, res) => {
     if (!req.file) throw new ApiError(400, 'Select a valid PDF or image file');
@@ -68,6 +70,12 @@ router.post(
     res.status(200).json(new ApiResponse(200, saved, 'Support attachment uploaded'));
   })
 );
+
+// @desc    Require authenticated SELLER account and resolve seller tenant for seller support tickets
+// @layer   Router Middleware
+// @access  Private (Seller Tenant)
+// Ye middleware upload-attachment ke baad wale seller support routes par SELLER role aur tenant ID enforce karta hai.
+router.use(requireSellerPanel, authorizeRoles(USER_ROLES.SELLER), resolveSellerTenant);
 
 // @desc    List support and dispute tickets opened under seller tenant
 // @route   GET /api/support/tickets

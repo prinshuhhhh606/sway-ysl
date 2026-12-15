@@ -82,16 +82,20 @@ export function PublicSellerStorePage() {
       navigate('/login');
       return;
     }
-    const res = await sellerApi.toggleFollowStore(username);
-    setStore((prev) =>
-      prev
-        ? {
-            ...prev,
-            isFollowing: res.data.data.following,
-            followersCount: res.data.data.followersCount,
-          }
-        : prev
-    );
+    try {
+      const res = await sellerApi.toggleFollowStore(username);
+      setStore((prev) =>
+        prev
+          ? {
+              ...prev,
+              isFollowing: res.data.data.following,
+              followersCount: res.data.data.followersCount,
+            }
+          : prev
+      );
+    } catch {
+      setFeedback('Could not update follow status.');
+    }
   };
 
   const handleContactSeller = async (e: React.FormEvent) => {
@@ -100,11 +104,15 @@ export function PublicSellerStorePage() {
       navigate('/login');
       return;
     }
-    await sellerApi.contactStore(username, contactMsg);
-    setContactOpen(false);
-    setContactMsg('');
-    setFeedback('Your enquiry was sent to the seller!');
-    setTimeout(() => setFeedback(''), 3000);
+    try {
+      await sellerApi.contactStore(username, contactMsg);
+      setContactOpen(false);
+      setContactMsg('');
+      setFeedback('Your enquiry was sent to the seller!');
+      setTimeout(() => setFeedback(''), 3000);
+    } catch {
+      setFeedback('Could not send message to this storefront.');
+    }
   };
 
   const handleReportSeller = async (e: React.FormEvent) => {
@@ -113,17 +121,25 @@ export function PublicSellerStorePage() {
       navigate('/login');
       return;
     }
-    await sellerApi.reportStore(username, reportReason);
-    setReportOpen(false);
-    setReportReason('');
-    setFeedback('Store report submitted for moderation review.');
-    setTimeout(() => setFeedback(''), 3000);
+    try {
+      await sellerApi.reportStore(username, reportReason);
+      setReportOpen(false);
+      setReportReason('');
+      setFeedback('Store report submitted for moderation review.');
+      setTimeout(() => setFeedback(''), 3000);
+    } catch {
+      setFeedback('Could not submit store report.');
+    }
   };
 
   const openShareQr = async () => {
-    const shareUrl = window.location.href;
-    const dataUrl = await QRCode.toDataURL(shareUrl, { width: 260, margin: 2 });
-    setQrDataUrl(dataUrl);
+    try {
+      const shareUrl = window.location.href;
+      const dataUrl = await QRCode.toDataURL(shareUrl, { width: 260, margin: 2 });
+      setQrDataUrl(dataUrl);
+    } catch {
+      setFeedback('Could not generate store QR code.');
+    }
   };
 
   if (loading && !store) {

@@ -43,6 +43,7 @@ import { sellerApi } from '../../api/seller.api';
 import { marketplaceApi } from '../../api/marketplace.api';
 import { ThemeToggleButton } from './ThemeToggle';
 import { RoleSwitcher } from './RoleSwitcher';
+import { prefetchRoute } from '../../utils/routeLoaders';
 
 const PRIMARY_NAV_CATEGORIES = [
   { label: 'Mobiles', q: 'Mobiles & Tablets' },
@@ -398,7 +399,7 @@ export function Navbar() {
       ? '/super-admin'
       : hasUserRole(user, 'ADMIN')
         ? '/admin'
-        : user?.activeRole === 'SELLER' && isApprovedSellerUser(user)
+        : user?.activePanel === 'SELLER' && isApprovedSellerUser(user)
           ? '/seller'
           : '/buyer';
 
@@ -409,7 +410,7 @@ export function Navbar() {
         approvedSeller
           ? {
               title: 'Switch to Seller Dashboard',
-              to: '/seller',
+              to: '/become-seller',
               description: 'Manage your listings, inventory, buyer chats & orders.',
               icon: Store,
               primary: true,
@@ -520,7 +521,9 @@ export function Navbar() {
               <ThemeToggleButton />
 
               <Link
-                to="/buyer?tab=notifications"
+                to="/buyer/notifications"
+                onMouseEnter={() => prefetchRoute('/buyer/notifications')}
+                onFocus={() => prefetchRoute('/buyer/notifications')}
                 title="Notifications & Price Alerts"
                 aria-label="Notifications"
                 className="relative flex h-7 w-7 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)]/80 text-[var(--color-text)] transition hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
@@ -564,13 +567,15 @@ export function Navbar() {
                         <Link
                           to="/profile"
                           onClick={() => setProfileMenuOpen(false)}
+                          onMouseEnter={() => prefetchRoute('/profile')}
                           className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
                         >
                           <UserIcon className="h-3.5 w-3.5" /> My Profile &amp; Preferences
                         </Link>
                         <Link
-                          to="/buyer?tab=orders"
+                          to="/buyer/orders"
                           onClick={() => setProfileMenuOpen(false)}
+                          onMouseEnter={() => prefetchRoute('/buyer/orders')}
                           className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
                         >
                           <ShoppingBag className="h-3.5 w-3.5" /> My Orders
@@ -593,8 +598,9 @@ export function Navbar() {
                           )}
                         </button>
                         <Link
-                          to="/buyer?tab=chats"
+                          to="/buyer/messages"
                           onClick={() => setProfileMenuOpen(false)}
+                          onMouseEnter={() => prefetchRoute('/buyer/messages')}
                           className="flex items-center gap-2 rounded-xl px-3 py-2 font-medium hover:bg-[var(--color-surface-soft)]"
                         >
                           <MessageSquare className="h-3.5 w-3.5" /> My Messages
@@ -782,7 +788,9 @@ export function Navbar() {
             </button>
 
             <Link
-              to="/buyer?tab=chats"
+              to="/buyer/messages"
+              onMouseEnter={() => prefetchRoute('/buyer/messages')}
+              onFocus={() => prefetchRoute('/buyer/messages')}
               title="Messages"
               aria-label="My Messages"
               className="group relative flex flex-col items-center rounded-xl px-2 py-1 text-[var(--color-text)] transition hover:bg-[var(--color-surface-soft)]"
@@ -850,7 +858,9 @@ export function Navbar() {
                         to={item.to}
                         role="menuitem"
                         tabIndex={sellMenuOpen ? 0 : -1}
-                        onClick={() => closeSellDropdown(true)}
+                        onClick={() => closeSellDropdown(false)}
+                        onMouseEnter={() => prefetchRoute(item.to)}
+                        onFocus={() => prefetchRoute(item.to)}
                         className={`group flex items-start gap-3 rounded-xl px-3 py-2.5 transition-all ${
                           item.primary
                             ? 'border border-emerald-200/90 bg-emerald-50/75 hover:bg-emerald-100/80 dark:border-emerald-800/50 dark:bg-emerald-950/35 dark:hover:bg-emerald-950/60'
@@ -933,7 +943,9 @@ export function Navbar() {
                         to={item.to}
                         role="menuitem"
                         tabIndex={sellMenuOpen ? 0 : -1}
-                        onClick={() => closeSellDropdown(true)}
+                        onClick={() => closeSellDropdown(false)}
+                        onMouseEnter={() => prefetchRoute(item.to)}
+                        onFocus={() => prefetchRoute(item.to)}
                         className={`flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition ${
                           item.primary
                             ? 'border border-emerald-200 bg-emerald-50/80 dark:border-emerald-800/50 dark:bg-emerald-950/35'

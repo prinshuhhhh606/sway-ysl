@@ -8,6 +8,7 @@ import { Seller } from '../models/Seller.js';
 import { SellerStaff } from '../models/SellerStaff.js';
 import { Conversation } from '../models/Conversation.js';
 import { Message } from '../models/Message.js';
+import { AdminRole } from '../models/AdminRole.js';
 
 let ioInstance = null;
 const onlineUsers = new Map();
@@ -40,7 +41,15 @@ async function isConversationParticipant(conversationId, userId) {
   }
   const conv = await Conversation.findById(conversationId).select('buyerId sellerId blockedBy');
   if (!conv) return false;
-  return conv.buyerId.toString() === userId || conv.sellerId.toString() === userId;
+  if (conv.buyerId.toString() === userId || conv.sellerId.toString() === userId) {
+    return true;
+  }
+  const activeStaff = await SellerStaff.findOne({
+    ownerUserId: conv.sellerId,
+    staffUserId: userId,
+    status: 'ACTIVE',
+  }).select('_id');
+  return Boolean(activeStaff);
 }
 
 // @desc    Verify whether an actor user owns or holds active staff access for a seller tenant room
@@ -111,7 +120,19 @@ export function initSocket(server) {
       socket.userRoles?.some((r) => r === 'ADMIN' || r === 'SUPER_ADMIN') ||
       ['ADMIN', 'SUPER_ADMIN'].includes(socket.userRole)
     ) {
-      socket.join('admin:room');
+      const isSuper = socket.userRoles?.includes('SUPER_ADMIN') || socket.userRole === 'SUPER_ADMIN';
+      if (isSuper) {
+        socket.join('admin:room');
+      } else {
+        AdminRole.findOne({ userId })
+          .select('isActive')
+          .then((roleDoc) => {
+            if (!roleDoc || roleDoc.isActive) {
+              socket.join('admin:room');
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     const prevCount = onlineUsers.get(userId) || 0;
@@ -193,7 +214,9 @@ export function initSocket(server) {
         ]);
         const delivery = await Delivery.findById(deliveryId).select('buyerId sellerId riderUserId');
         if (!delivery) return;
-        const isAdmin = (userRoles || []).some((r) => [USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN].includes(r));
+        const isAdmin = (socket.userRoles || []).some((r) =>
+          [USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN].includes(r)
+        );
         const isParticipant =
           delivery.buyerId?.toString() === userId ||
           delivery.sellerId?.toString() === userId ||
