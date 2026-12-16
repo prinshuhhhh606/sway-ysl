@@ -77,6 +77,7 @@ const transactionSchema = new mongoose.Schema(
 );
 
 transactionSchema.index({ sellerId: 1, createdAt: -1 });
+transactionSchema.index({ sellerId: 1, type: 1, status: 1 });
 transactionSchema.index({ providerRefundId: 1 }, { unique: true, sparse: true });
 
 export const Transaction = mongoose.model('Transaction', transactionSchema);

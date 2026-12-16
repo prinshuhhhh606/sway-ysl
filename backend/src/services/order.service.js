@@ -900,7 +900,8 @@ export async function listSellerOrders(sellerId, query = {}) {
     Order.find(filter)
       .sort({ createdAt: -1 })
       .populate('listingId', 'title price images category sku branchName location.city')
-      .populate('buyerId', 'name location.city'),
+      .populate('buyerId', 'name location.city')
+      .lean(),
     Order.aggregate([
       { $match: { sellerId: new mongoose.Types.ObjectId(sellerId) } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -925,7 +926,8 @@ export async function listBuyerOrders(buyerId) {
   return Order.find({ buyerId })
     .sort({ createdAt: -1 })
     .populate('listingId', 'title price images category')
-    .populate('sellerId', 'name location.city');
+    .populate('sellerId', 'name location.city')
+    .lean();
 }
 
 // @desc    Load full order details strictly for buyer, seller tenant, or Admin/SuperAdmin

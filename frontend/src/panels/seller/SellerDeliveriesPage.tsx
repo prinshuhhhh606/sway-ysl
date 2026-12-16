@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BadgeCheck,
+  ChevronLeft,
+  ChevronRight,
   CheckCircle2,
   Clock,
   KeyRound,
@@ -13,9 +15,11 @@ import {
   Truck,
   UserCheck,
 } from 'lucide-react';
+import { clearFrontendApiCache } from '../../api/axiosInstance';
 import { deliveryApi } from '../../api/delivery.api';
-import { sellerApi } from '../../api/seller.api';
+import { useAuth } from '../../context/AuthContext';
 import { useSellerSocket } from '../../context/SellerSocketContext';
+import { SkeletonBlock } from '../../components/common/SkeletonLoader';
 import { usePageMeta } from '../../utils/usePageMeta';
 import type {
   AlternativeVehicleSuggestion,
@@ -24,7 +28,42 @@ import type {
   DeliveryVehicleType,
   EligibleRiderSummary,
   OrderItem,
+  SellerDeliveryDashboardCounts,
+  SellerDeliveryDashboardResponse,
+  SellerDeliveryTab,
 } from '../../types/seller.types';
+
+const PAGE_LIMIT = 12;
+const SELLER_DEL_DASH_SNAP_PREFIX = 'swayysl_seller_del_dash_v1_';
+
+const EMPTY_COUNTS: SellerDeliveryDashboardCounts = {
+  awaitingAssignment: 0,
+  activeDeliveries: 0,
+  pickupOtpPending: 0,
+  pendingRequests: 0,
+  awaitingCustomerMethod: 0,
+  completedDeliveries: 0,
+  completedDeliveredSuccess: 0,
+};
+
+function readDeliveryDashSnapshot(userId?: string): SellerDeliveryDashboardResponse | null {
+  if (typeof window === 'undefined' || !userId) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${SELLER_DEL_DASH_SNAP_PREFIX}${userId}`);
+    return raw ? (JSON.parse(raw) as SellerDeliveryDashboardResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDeliveryDashSnapshot(userId: string | undefined, data: SellerDeliveryDashboardResponse) {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.sessionStorage.setItem(`${SELLER_DEL_DASH_SNAP_PREFIX}${userId}`, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
 
 function badgeColor(status: string): string {
   if (status === 'DELIVERED' || status === 'PICKED_UP') {
@@ -45,16 +84,70 @@ export function SellerDeliveriesPage() {
     description: 'Track assigned riders, Pickup OTP handovers, confirmed orders awaiting delivery, and completed shipments.',
   });
 
+  const { user } = useAuth();
   const { onLogisticsDeliveryUpdated } = useSellerSocket();
-  const [deliveries, setDeliveries] = useState<DeliveryBookingItem[]>([]);
-  const [deliveryRequests, setDeliveryRequests] = useState<DeliveryRequestItem[]>([]);
-  const [orders, setOrders] = useState<OrderItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialSnapshot = useMemo(() => readDeliveryDashSnapshot(user?.id), [user?.id]);
+
+  const [tab, setTab] = useState<SellerDeliveryTab>('AWAITING_ASSIGNMENT');
+  const [pageByTab, setPageByTab] = useState<Record<SellerDeliveryTab, number>>({
+    AWAITING_ASSIGNMENT: 1,
+    ACTIVE: 1,
+    REQUESTS: 1,
+    AWAITING_CUSTOMER: 1,
+    COMPLETED: 1,
+  });
+
+  const [counts, setCounts] = useState<SellerDeliveryDashboardCounts>(
+    () => initialSnapshot?.counts || EMPTY_COUNTS
+  );
+  const [pagination, setPagination] = useState(
+    () =>
+      initialSnapshot?.pagination || {
+        page: 1,
+        limit: PAGE_LIMIT,
+        total: 0,
+        totalPages: 1,
+        hasNext: false,
+        hasPrev: false,
+      }
+  );
+  const [awaitingRequestItems, setAwaitingRequestItems] = useState<DeliveryRequestItem[]>(
+    () => initialSnapshot?.awaitingRequestItems || []
+  );
+  const [awaitingBookingItems, setAwaitingBookingItems] = useState<DeliveryBookingItem[]>(
+    () => initialSnapshot?.awaitingBookingItems || []
+  );
+  const [deliveries, setDeliveries] = useState<DeliveryBookingItem[]>(
+    () => initialSnapshot?.deliveries || []
+  );
+  const [deliveryRequests, setDeliveryRequests] = useState<DeliveryRequestItem[]>(
+    () => initialSnapshot?.deliveryRequests || []
+  );
+  const [awaitingOrders, setAwaitingOrders] = useState<OrderItem[]>(
+    () => initialSnapshot?.awaitingOrders || []
+  );
+
+  const [loading, setLoading] = useState(() => !initialSnapshot);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
-  const [tab, setTab] = useState<
-    'AWAITING_ASSIGNMENT' | 'ACTIVE' | 'REQUESTS' | 'AWAITING_CUSTOMER' | 'COMPLETED'
-  >('AWAITING_ASSIGNMENT');
+
+  const tabCacheRef = useRef<Map<string, SellerDeliveryDashboardResponse>>(new Map());
+  const inflightTabRef = useRef<Map<string, Promise<SellerDeliveryDashboardResponse>>>(new Map());
+  const activeTabRef = useRef<{ tab: SellerDeliveryTab; page: number }>({
+    tab: 'AWAITING_ASSIGNMENT',
+    page: 1,
+  });
+  activeTabRef.current = { tab, page: pageByTab[tab] };
+
+  useEffect(() => {
+    if (initialSnapshot) {
+      tabCacheRef.current.set(
+        `${initialSnapshot.tab}:${initialSnapshot.pagination?.page || 1}`,
+        initialSnapshot
+      );
+    }
+  }, [initialSnapshot]);
 
   const [feeInputs, setFeeInputs] = useState<Record<string, string>>({});
   const [etaDaysInputs, setEtaDaysInputs] = useState<Record<string, string>>({});
@@ -94,51 +187,119 @@ export function SellerDeliveriesPage() {
   const [sellerPickupOtpInputs, setSellerPickupOtpInputs] = useState<Record<string, string>>({});
   const [busyReqId, setBusyReqId] = useState('');
 
-  const loadData = useCallback(async () => {
-    setError('');
-    try {
-      const [delRes, ordRes, reqRes] = await Promise.allSettled([
-        deliveryApi.getSellerDeliveries(),
-        sellerApi.getSellerOrders(),
-        deliveryApi.getSellerDeliveryRequests(),
-      ]);
-      const partialErrors: string[] = [];
-      if (delRes.status === 'fulfilled') {
-        setDeliveries(delRes.value.data.data.deliveries || []);
+  const applyDashboardPayload = useCallback(
+    (payload: SellerDeliveryDashboardResponse) => {
+      setCounts(payload.counts || EMPTY_COUNTS);
+      if (payload.pagination) {
+        setPagination(payload.pagination);
+      }
+      if (payload.tab === 'AWAITING_ASSIGNMENT') {
+        setAwaitingRequestItems(payload.awaitingRequestItems || []);
+        setAwaitingBookingItems(payload.awaitingBookingItems || []);
+      } else if (payload.tab === 'ACTIVE' || payload.tab === 'COMPLETED') {
+        setDeliveries(payload.deliveries || []);
+      } else if (payload.tab === 'REQUESTS') {
+        setDeliveryRequests(payload.deliveryRequests || []);
+      } else if (payload.tab === 'AWAITING_CUSTOMER') {
+        setAwaitingOrders(payload.awaitingOrders || []);
+      }
+      if (payload.tab === 'AWAITING_ASSIGNMENT' && (payload.pagination?.page || 1) === 1) {
+        writeDeliveryDashSnapshot(user?.id, payload);
+      }
+    },
+    [user?.id]
+  );
+
+  const fetchTabSlice = useCallback(
+    async (
+      targetTab: SellerDeliveryTab,
+      targetPage: number,
+      forceRefresh = false
+    ): Promise<SellerDeliveryDashboardResponse> => {
+      const cacheKey = `${targetTab}:${targetPage}`;
+      if (!forceRefresh) {
+        const memHit = tabCacheRef.current.get(cacheKey);
+        if (memHit) return memHit;
+      }
+
+      const existingInflight = !forceRefresh ? inflightTabRef.current.get(cacheKey) : undefined;
+      if (existingInflight) return existingInflight;
+
+      const reqPromise = deliveryApi
+        .getSellerDeliveryDashboard({ tab: targetTab, page: targetPage, limit: PAGE_LIMIT })
+        .then((res) => {
+          const payload = res.data.data;
+          tabCacheRef.current.set(cacheKey, payload);
+          return payload;
+        })
+        .finally(() => {
+          inflightTabRef.current.delete(cacheKey);
+        });
+
+      inflightTabRef.current.set(cacheKey, reqPromise);
+      return reqPromise;
+    },
+    []
+  );
+
+  const prefetchTab = useCallback(
+    (targetTab: SellerDeliveryTab) => {
+      const targetPage = pageByTab[targetTab] || 1;
+      const cacheKey = `${targetTab}:${targetPage}`;
+      if (tabCacheRef.current.has(cacheKey) || inflightTabRef.current.has(cacheKey)) return;
+      void fetchTabSlice(targetTab, targetPage, false).catch(() => {});
+    },
+    [fetchTabSlice, pageByTab]
+  );
+
+  const loadData = useCallback(
+    async (opts?: {
+      targetTab?: SellerDeliveryTab;
+      targetPage?: number;
+      background?: boolean;
+      forceRefresh?: boolean;
+    }) => {
+      const targetTab = opts?.targetTab || activeTabRef.current.tab;
+      const targetPage = opts?.targetPage || activeTabRef.current.page;
+      const cacheKey = `${targetTab}:${targetPage}`;
+
+      if (opts?.forceRefresh) {
+        clearFrontendApiCache('/delivery/seller/dashboard');
+        tabCacheRef.current.clear();
+      }
+
+      const hasCached = !opts?.forceRefresh && tabCacheRef.current.has(cacheKey);
+      if (hasCached) {
+        applyDashboardPayload(tabCacheRef.current.get(cacheKey)!);
+        setLoading(false);
+        if (!opts?.background) return;
+      } else if (opts?.background) {
+        setRefreshing(true);
       } else {
-        partialErrors.push(
-          (delRes.reason as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-            'Could not load SWAYYSL delivery bookings.'
-        );
+        setLoading(true);
       }
-      if (ordRes.status === 'fulfilled') {
-        setOrders(ordRes.value.data.data.items || []);
-      } else {
-        partialErrors.push(
-          (ordRes.reason as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-            'Could not load seller orders.'
-        );
+
+      setError('');
+      try {
+        const payload = await fetchTabSlice(targetTab, targetPage, Boolean(opts?.forceRefresh));
+        if (
+          activeTabRef.current.tab === targetTab &&
+          activeTabRef.current.page === targetPage
+        ) {
+          applyDashboardPayload(payload);
+        }
+      } catch (err: unknown) {
+        const msg =
+          (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not load seller deliveries.';
+        if (!hasCached) setError(msg);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-      if (reqRes.status === 'fulfilled') {
-        setDeliveryRequests(reqRes.value.data.data.deliveryRequests || []);
-      } else {
-        partialErrors.push(
-          (reqRes.reason as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-            'Could not load customer delivery requests.'
-        );
-      }
-      if (partialErrors.length > 0) {
-        setError(Array.from(new Set(partialErrors)).join(' · '));
-      }
-    } catch (err: unknown) {
-      const msg =
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        'Could not load seller deliveries.';
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [applyDashboardPayload, fetchTabSlice]
+  );
 
   const handleAcceptRequest = async (req: DeliveryRequestItem, useCounter = false) => {
     setBusyReqId(req._id);
@@ -160,7 +321,7 @@ export function SellerDeliveriesPage() {
             : {};
       await deliveryApi.acceptDeliveryRequest(req._id, payload);
       setFeedback(`Updated delivery request #${req.orderReference}.`);
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -177,7 +338,7 @@ export function SellerDeliveriesPage() {
     try {
       await deliveryApi.rejectDeliveryRequest(req._id, reason);
       setFeedback(`Declined delivery request #${req.orderReference}.`);
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -198,7 +359,7 @@ export function SellerDeliveriesPage() {
     try {
       await deliveryApi.verifyHandoverOtp(req._id, otp);
       setFeedback(`Handover verified for #${req.orderReference}! Order marked Delivered.`);
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -216,7 +377,7 @@ export function SellerDeliveriesPage() {
     try {
       await deliveryApi.markSellerReadyForPickup(deliveryId, 'Product packed and ready for rider pickup');
       setFeedback('Marked Ready for Pickup! Assigned rider and customer have been notified.');
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -240,7 +401,7 @@ export function SellerDeliveriesPage() {
       await deliveryApi.sellerConfirmPickupOtp(deliveryId, { otp });
       setFeedback('Pickup OTP verified! Parcel marked PICKED_UP and in transit.');
       setSellerPickupOtpInputs((prev) => ({ ...prev, [deliveryId]: '' }));
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -258,7 +419,10 @@ export function SellerDeliveriesPage() {
     try {
       await deliveryApi.sellerAcceptDelivery(deliveryId);
       setFeedback('Delivery request accepted! Select an eligible verified Delivery Boy below.');
-      await Promise.all([loadData(), handleLoadEligibleRiders(deliveryId)]);
+      await Promise.all([
+        loadData({ background: true, forceRefresh: true }),
+        handleLoadEligibleRiders(deliveryId),
+      ]);
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -281,7 +445,7 @@ export function SellerDeliveriesPage() {
     try {
       await deliveryApi.sellerRejectDelivery(deliveryId, reason);
       setFeedback('Delivery request declined and customer notified.');
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -331,7 +495,7 @@ export function SellerDeliveriesPage() {
       });
       setSelectedRiderByDelivery((prev) => ({ ...prev, [deliveryId]: null }));
       setFeedback(`Assigned ${rider.fullName} (${rider.registrationNumber})! Delivery Boy notified.`);
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -390,7 +554,7 @@ export function SellerDeliveriesPage() {
       setFeedback(
         `Assigned ${rider.fullName} (${rider.registrationNumber})! Waiting for Delivery Boy Acceptance.`
       );
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -414,7 +578,7 @@ export function SellerDeliveriesPage() {
         note: proposeNotes[deliveryId] || `Requested vehicle unavailable nearby; proposing ${alternativeVehicleType.replace(/_/g, ' ')}`,
       });
       setFeedback('Alternative vehicle proposal sent to customer for approval.');
-      await loadData();
+      await loadData({ background: true, forceRefresh: true });
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -425,112 +589,71 @@ export function SellerDeliveriesPage() {
     }
   };
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const handleSelectTab = useCallback(
+    (nextTab: SellerDeliveryTab) => {
+      setTab(nextTab);
+      const nextPage = pageByTab[nextTab] || 1;
+      void loadData({ targetTab: nextTab, targetPage: nextPage, background: false });
+    },
+    [loadData, pageByTab]
+  );
+
+  const handlePageChange = useCallback(
+    (nextPage: number) => {
+      const clamped = Math.max(1, Math.min(pagination.totalPages || 1, nextPage));
+      setPageByTab((prev) => ({ ...prev, [tab]: clamped }));
+      void loadData({ targetTab: tab, targetPage: clamped, background: false });
+    },
+    [loadData, pagination.totalPages, tab]
+  );
 
   useEffect(() => {
-    const unsub = onLogisticsDeliveryUpdated(() => {
-      loadData();
+    void loadData({
+      targetTab: 'AWAITING_ASSIGNMENT',
+      targetPage: 1,
+      background: Boolean(initialSnapshot),
     });
-    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const unsub = onLogisticsDeliveryUpdated((ev) => {
+      if (
+        (ev.eventType === 'delivery:location' || ev.eventType === 'delivery:location-updated') &&
+        ev.deliveryId
+      ) {
+        const patchLocation = (d: DeliveryBookingItem) =>
+          d._id === ev.deliveryId
+            ? {
+                ...d,
+                liveLocation: ev.liveLocation || d.liveLocation,
+                estimatedArrivalAt: ev.estimatedArrivalAt ?? d.estimatedArrivalAt,
+              }
+            : d;
+        setDeliveries((prev) => prev.map(patchLocation));
+        setAwaitingBookingItems((prev) => prev.map(patchLocation));
+        return;
+      }
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void loadData({ background: true, forceRefresh: true });
+      }, 120);
+    });
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      unsub();
+    };
   }, [loadData, onLogisticsDeliveryUpdated]);
 
-  const TERMINAL_DELIVERY_STATUSES = [
-    'DELIVERED',
-    'SELLER_REJECTED',
-    'DELIVERY_FAILED',
-    'CANCELLED',
-    'REFUNDED',
-    'FAILED',
-  ];
-  const activeDeliveries = useMemo(
-    () => deliveries.filter((d) => !TERMINAL_DELIVERY_STATUSES.includes(d.status)),
-    [deliveries]
-  );
-  const pendingConfirmRequests = useMemo(
-    () =>
-      deliveryRequests.filter((r) => {
-        if (r.deliveryMethod === 'SWAYYSL_DELIVERY') return false;
-        if (['REJECTED', 'CANCELLED', 'SELLER_REJECTED'].includes(r.deliveryStatus)) return false;
-        return true;
-      }),
-    [deliveryRequests]
-  );
-  const completedDeliveries = useMemo(
-    () => deliveries.filter((d) => TERMINAL_DELIVERY_STATUSES.includes(d.status)),
-    [deliveries]
-  );
-  const awaitingOrders = useMemo(() => {
-    const activeRequestOrderIds = new Set(
-      deliveryRequests
-        .filter((r) => !['REJECTED', 'CANCELLED', 'SELLER_REJECTED'].includes(r.deliveryStatus))
-        .map((r) => (typeof r.orderId === 'object' && r.orderId ? r.orderId._id : String(r.orderId || '')))
-        .filter(Boolean)
-    );
-    return orders.filter(
-      (o) =>
-        !activeRequestOrderIds.has(o._id) &&
-        (o.status === 'AWAITING_DELIVERY_SELECTION' ||
-          (!o.deliveryId && ['CONFIRMED', 'NEW', 'ACCEPTED'].includes(o.status)))
-    );
-  }, [orders, deliveryRequests]);
-
-  const awaitingRequestItems = useMemo(
-    () =>
-      deliveryRequests.filter((r) => {
-        if (!['SELLER_DELIVERY', 'SWAYYSL_DELIVERY'].includes(r.deliveryMethod)) return false;
-        return [
-          'REQUESTED',
-          'PENDING_SELLER_CONFIRMATION',
-          'PENDING_ASSIGNMENT',
-          'DELIVERY_REQUESTED',
-          'ACCEPTED',
-          'SELLER_ACCEPTED',
-          'ASSIGNMENT_REJECTED',
-          'DELIVERY_BOY_ASSIGNED',
-        ].includes(r.deliveryStatus);
-      }),
-    [deliveryRequests]
-  );
-
-  const awaitingBookingItems = useMemo(() => {
-    const linkedBookingIds = new Set(
-      awaitingRequestItems
-        .map((r) =>
-          typeof r.deliveryBookingId === 'object' && r.deliveryBookingId
-            ? r.deliveryBookingId._id
-            : String(r.deliveryBookingId || '')
-        )
-        .filter(Boolean)
-    );
-    return deliveries.filter(
-      (d) =>
-        !linkedBookingIds.has(d._id) &&
-        [
-          'DELIVERY_REQUESTED',
-          'SELLER_ACCEPTED',
-          'PAYMENT_COMPLETED',
-          'PENDING_ASSIGNMENT',
-          'ASSIGNMENT_REJECTED',
-          'DELIVERY_BOY_ASSIGNED',
-          'RIDER_ASSIGNED',
-        ].includes(d.status)
-    );
-  }, [awaitingRequestItems, deliveries]);
-
-  const awaitingAssignmentCount = awaitingRequestItems.length + awaitingBookingItems.length;
-  const pickupOtpPendingCount = useMemo(
-    () =>
-      deliveries.filter((d) =>
-        ['ASSIGNMENT_ACCEPTED', 'RIDER_ACCEPTED', 'PICKUP_PENDING', 'REACHED_PICKUP'].includes(
-          d.status
-        )
-      ).length,
-    [deliveries]
-  );
-
-  const visibleDeliveries = tab === 'ACTIVE' ? activeDeliveries : completedDeliveries;
+  const awaitingAssignmentCount = counts.awaitingAssignment;
+  const activeCount = counts.activeDeliveries;
+  const pickupOtpPendingCount = counts.pickupOtpPending;
+  const pendingConfirmRequests = deliveryRequests;
+  const awaitingCustomerCount = counts.awaitingCustomerMethod;
+  const completedCount = counts.completedDeliveries;
+  const completedDeliveredSuccessCount = counts.completedDeliveredSuccess;
+  const visibleDeliveries = deliveries;
 
   return (
     <div className="space-y-6 pb-8">
@@ -550,10 +673,12 @@ export function SellerDeliveriesPage() {
           </div>
           <button
             type="button"
-            onClick={loadData}
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            disabled={refreshing}
+            onClick={() => void loadData({ background: true, forceRefresh: true })}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />{' '}
+            {refreshing ? 'Syncing...' : 'Refresh'}
           </button>
         </div>
 
@@ -565,7 +690,7 @@ export function SellerDeliveriesPage() {
           </div>
           <div className="rounded-2xl border border-slate-100 bg-slate-50 p-3.5">
             <p className="text-[11px] font-semibold text-slate-500">Active Pickups &amp; Transit</p>
-            <p className="mt-1 text-xl font-extrabold text-slate-900">{activeDeliveries.length}</p>
+            <p className="mt-1 text-xl font-extrabold text-slate-900">{activeCount}</p>
           </div>
           <div className="rounded-2xl border border-amber-100 bg-amber-50/70 p-3.5">
             <p className="text-[11px] font-semibold text-amber-700">Pickup OTP Pending</p>
@@ -573,12 +698,12 @@ export function SellerDeliveriesPage() {
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
             <p className="text-[11px] font-semibold text-slate-500">Awaiting Customer Method</p>
-            <p className="mt-1 text-xl font-extrabold text-slate-900">{awaitingOrders.length}</p>
+            <p className="mt-1 text-xl font-extrabold text-slate-900">{awaitingCustomerCount}</p>
           </div>
           <div className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3.5">
             <p className="text-[11px] font-semibold text-emerald-700">Completed Deliveries</p>
             <p className="mt-1 text-xl font-extrabold text-emerald-900">
-              {completedDeliveries.filter((d) => d.status === 'DELIVERED').length}
+              {completedDeliveredSuccessCount}
             </p>
           </div>
         </div>
@@ -589,16 +714,18 @@ export function SellerDeliveriesPage() {
         {(
           [
             ['AWAITING_ASSIGNMENT', `Awaiting Rider Assignment (${awaitingAssignmentCount})`],
-            ['ACTIVE', `Active Riders & Pickups (${activeDeliveries.length})`],
-            ['REQUESTS', `Delivery & Pickup Confirmations (${pendingConfirmRequests.length})`],
-            ['AWAITING_CUSTOMER', `Confirmed / Awaiting Method (${awaitingOrders.length})`],
-            ['COMPLETED', `Completed & Closed (${completedDeliveries.length})`],
+            ['ACTIVE', `Active Riders & Pickups (${activeCount})`],
+            ['REQUESTS', `Delivery & Pickup Confirmations (${counts.pendingRequests})`],
+            ['AWAITING_CUSTOMER', `Confirmed / Awaiting Method (${awaitingCustomerCount})`],
+            ['COMPLETED', `Completed & Closed (${completedCount})`],
           ] as const
         ).map(([key, label]) => (
           <button
             key={key}
             type="button"
-            onClick={() => setTab(key)}
+            onClick={() => handleSelectTab(key)}
+            onMouseEnter={() => prefetchTab(key)}
+            onFocus={() => prefetchTab(key)}
             className={`rounded-full px-4 py-2 text-xs font-bold transition ${
               tab === key
                 ? 'bg-slate-900 text-white shadow-xs'
@@ -623,8 +750,26 @@ export function SellerDeliveriesPage() {
       )}
 
       {loading ? (
-        <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
-          Loading seller deliveries...
+        <div className="space-y-4">
+          {[0, 1, 2].map((idx) => (
+            <div key={idx} className="rounded-3xl border border-slate-200 bg-white p-5 space-y-4">
+              <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-3">
+                  <SkeletonBlock className="h-14 w-14 rounded-2xl" />
+                  <div className="space-y-2">
+                    <SkeletonBlock className="h-4 w-44" />
+                    <SkeletonBlock className="h-3 w-64" />
+                  </div>
+                </div>
+                <SkeletonBlock className="h-6 w-28 rounded-full" />
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
+                <SkeletonBlock className="h-16 w-full rounded-2xl" />
+                <SkeletonBlock className="h-16 w-full rounded-2xl" />
+                <SkeletonBlock className="h-16 w-full rounded-2xl" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : tab === 'AWAITING_ASSIGNMENT' ? (
         awaitingAssignmentCount === 0 ? (
@@ -907,7 +1052,7 @@ export function SellerDeliveriesPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setTab('ACTIVE');
+                        handleSelectTab('ACTIVE');
                         handleLoadEligibleRiders(d._id);
                       }}
                       className="rounded-full bg-slate-900 px-4 py-1.5 font-bold text-white hover:bg-black"
@@ -1030,7 +1175,7 @@ export function SellerDeliveriesPage() {
                             </div>
                             <button
                               type="button"
-                              onClick={() => setTab('ACTIVE')}
+                              onClick={() => handleSelectTab('ACTIVE')}
                               className="rounded-full bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800"
                             >
                               Manage Active Pickup &amp; OTP -&gt;
@@ -1766,6 +1911,33 @@ export function SellerDeliveriesPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {!loading && pagination.total > pagination.limit && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-xs">
+          <span className="font-semibold text-slate-600">
+            Showing page <strong>{pagination.page}</strong> of{' '}
+            <strong>{pagination.totalPages}</strong> ({pagination.total} total)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!pagination.hasPrev}
+              onClick={() => handlePageChange(pagination.page - 1)}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-3.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" /> Previous
+            </button>
+            <button
+              type="button"
+              disabled={!pagination.hasNext}
+              onClick={() => handlePageChange(pagination.page + 1)}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-3.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Next <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
     </div>

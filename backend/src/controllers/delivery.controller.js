@@ -141,6 +141,16 @@ export const getSellerDeliveries = asyncHandler(async (req, res) => {
   res.status(200).json(new ApiResponse(200, { deliveries }, 'Seller deliveries fetched'));
 });
 
+// @desc    Get aggregated counts and paginated active tab items for Seller Delivery Management dashboard
+// @route   GET /api/delivery/seller/dashboard
+// @access  Private (Approved Seller / Staff)
+// Ye controller seller delivery dashboard ke 5 sections ke counts aur current tab ka paginated data ek hi fast response me return karta hai.
+export const getSellerDeliveryDashboard = asyncHandler(async (req, res) => {
+  const sellerTenantId = req.sellerTenantId || req.user._id;
+  const data = await deliveryService.getSellerDeliveryDashboard(sellerTenantId, req.query);
+  res.status(200).json(new ApiResponse(200, data, 'Seller delivery dashboard fetched'));
+});
+
 // @desc    View full authorized delivery booking details with role-scoped OTP visibility
 // @route   GET /api/delivery/:id
 // @access  Private (Buyer / Seller / Assigned Rider / Admin)

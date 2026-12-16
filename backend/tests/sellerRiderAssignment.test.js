@@ -922,4 +922,228 @@ describe('SWAYYSL Seller-Controlled Manual Delivery Boy Assignment System', () =
     assert.equal(buyerNotif.metadata?.deliveryOtp, undefined);
     assert.ok(!buyerNotif.body.includes(buyerDeliveryOtp), 'Buyer notification body must not embed plaintext Delivery OTP');
   });
+
+  it('returns accurate aggregated counts and server-side pagination across all 5 tabs in GET /api/delivery/seller/dashboard and fast seller login/dashboard', async () => {
+    const { sellerUser, listing } = await createSellerWithListing({
+      name: 'Fast Dash Seller',
+      email: 'fastdash.seller@swayysl.in',
+      phone: '9826401001',
+      title: 'Fast Dash Monitor',
+      price: 18500,
+    });
+
+    const sellerLoginRes = await request(app)
+      .post('/api/seller/login')
+      .send({ email: 'fastdash.seller@swayysl.in', password: 'Password123', identifier: 'fastdash.seller@swayysl.in' });
+    assert.equal(sellerLoginRes.status, 200);
+    assert.ok(sellerLoginRes.body.data.accessToken);
+    assert.ok(sellerLoginRes.body.data.sessionId);
+    const sellerToken = sellerLoginRes.body.data.accessToken;
+
+    const overviewRes = await request(app)
+      .get('/api/seller/dashboard')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(overviewRes.status, 200);
+    assert.equal(overviewRes.body.data.summary.totalActiveListings, 1);
+
+    const listing2 = await Listing.create({
+      sellerId: sellerUser.id,
+      title: 'Mechanical Keyboard Pro',
+      category: 'Electronics',
+      description: 'Tactile mechanical keyboard for dashboard pagination check.',
+      condition: 'Like New',
+      price: 6500,
+      shippingWeightKg: 1.5,
+      dimensions: { lengthCm: 30, widthCm: 20, heightCm: 10 },
+      checkoutEnabled: true,
+      supportedDeliveryMethods: ['SWAYYSL_DELIVERY', 'SELLER_DELIVERY', 'SELF_PICKUP'],
+      inventoryQuantity: 1,
+      location: { state: 'Madhya Pradesh', city: 'Indore', area: 'Palasia', pincode: '452001', lat: 22.7196, lng: 75.8577 },
+      status: LISTING_STATUSES.ACTIVE,
+    });
+    const listing3 = await Listing.create({
+      sellerId: sellerUser.id,
+      title: 'Studio Microphone Kit',
+      category: 'Electronics',
+      description: 'Condenser studio mic for dashboard tab counts verification.',
+      condition: 'Like New',
+      price: 9200,
+      shippingWeightKg: 1.5,
+      dimensions: { lengthCm: 30, widthCm: 20, heightCm: 10 },
+      checkoutEnabled: true,
+      supportedDeliveryMethods: ['SWAYYSL_DELIVERY', 'SELLER_DELIVERY', 'SELF_PICKUP'],
+      inventoryQuantity: 1,
+      location: { state: 'Madhya Pradesh', city: 'Indore', area: 'Palasia', pincode: '452001', lat: 22.7196, lng: 75.8577 },
+      status: LISTING_STATUSES.ACTIVE,
+    });
+
+    const buyer1 = await registerUser({ name: 'Dash Buyer 1', email: 'db1@swayysl.in', phone: '9826402001' });
+    const buyer2 = await registerUser({ name: 'Dash Buyer 2', email: 'db2@swayysl.in', phone: '9826402002' });
+    const buyer3 = await registerUser({ name: 'Dash Buyer 3', email: 'db3@swayysl.in', phone: '9826402003' });
+
+    // 403 guard for buyer
+    const unauthDash = await request(app)
+      .get('/api/delivery/seller/dashboard')
+      .set('Authorization', `Bearer ${buyer1.token}`);
+    assert.equal(unauthDash.status, 403);
+
+    // Order 1 stays AWAITING_DELIVERY_SELECTION -> awaitingCustomerMethod = 1
+    const ptb1 = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer1.token}`)
+      .send({ listingId: listing._id.toString() });
+    assert.equal(ptb1.status, 201);
+
+    // Order 2 -> SELLER_DELIVERY with BIKE -> awaitingAssignment = 1, pendingRequests = 1
+    const ptb2 = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer2.token}`)
+      .send({ listingId: listing2._id.toString() });
+    assert.equal(ptb2.status, 201);
+    const dr2 = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer2.token}`)
+      .send({
+        orderId: ptb2.body.data.order._id,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'BIKE',
+        deliveryAddress: {
+          fullName: 'Dash Buyer 2',
+          phone: '9826402002',
+          addressLine: '45 Vijay Nagar',
+          city: 'Indore',
+          postalCode: '452010',
+        },
+      });
+    assert.equal(dr2.status, 201, JSON.stringify(dr2.body));
+
+    // Order 3 -> SELF_PICKUP -> pendingRequests = 2 (does NOT increment awaitingAssignment)
+    const ptb3 = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer3.token}`)
+      .send({ listingId: listing3._id.toString() });
+    assert.equal(ptb3.status, 201);
+    const dr3 = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer3.token}`)
+      .send({
+        orderId: ptb3.body.data.order._id,
+        deliveryMethod: 'SELF_PICKUP',
+        pickupSchedule: { preferredDate: '2026-12-22', timeSlot: '11:00 AM - 1:00 PM' },
+      });
+    assert.equal(dr3.status, 201);
+
+    // Add 1 active booking (ASSIGNMENT_ACCEPTED -> pickupOtpPending = 1) + 1 completed DELIVERED booking
+    await Delivery.create({
+      bookingNumber: 'DLV-FAST-ACTIVE-1',
+      orderId: new mongoose.Types.ObjectId(),
+      listingId: listing._id,
+      buyerId: buyer1.user.id,
+      sellerId: sellerUser.id,
+      deliveryMethod: 'SWAYYSL_DELIVERY',
+      vehicleType: 'BIKE',
+      quotation: {
+        distanceKm: 4.5,
+        estimatedMinutes: 25,
+        baseFare: 30,
+        distanceCharge: 36,
+        deliveryTotal: 66,
+        productAmount: 18500,
+        grandTotal: 18566,
+      },
+      pickup: {
+        contactName: 'Seller',
+        addressLine: 'Palasia',
+        city: 'Indore',
+        pincode: '452001',
+        lat: 22.7196,
+        lng: 75.8577,
+      },
+      dropoff: {
+        fullName: 'Buyer',
+        addressLine: 'Vijay Nagar',
+        city: 'Indore',
+        pincode: '452010',
+        lat: 22.7533,
+        lng: 75.8937,
+      },
+      status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+    });
+    await Delivery.create({
+      bookingNumber: 'DLV-FAST-DONE-1',
+      orderId: new mongoose.Types.ObjectId(),
+      listingId: listing2._id,
+      buyerId: buyer2.user.id,
+      sellerId: sellerUser.id,
+      deliveryMethod: 'SWAYYSL_DELIVERY',
+      vehicleType: 'SCOOTER',
+      quotation: {
+        distanceKm: 3.2,
+        estimatedMinutes: 20,
+        baseFare: 35,
+        distanceCharge: 32,
+        deliveryTotal: 67,
+        productAmount: 6500,
+        grandTotal: 6567,
+      },
+      pickup: {
+        contactName: 'Seller',
+        addressLine: 'Palasia',
+        city: 'Indore',
+        pincode: '452001',
+        lat: 22.7196,
+        lng: 75.8577,
+      },
+      dropoff: {
+        fullName: 'Buyer 2',
+        addressLine: 'Bhawarkua',
+        city: 'Indore',
+        pincode: '452001',
+        lat: 22.69,
+        lng: 75.86,
+      },
+      status: DELIVERY_STATUSES.DELIVERED,
+    });
+
+    const tab1 = await request(app)
+      .get('/api/delivery/seller/dashboard?tab=AWAITING_ASSIGNMENT&page=1&limit=10')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(tab1.status, 200);
+    assert.deepEqual(tab1.body.data.counts, {
+      awaitingAssignment: 1,
+      activeDeliveries: 1,
+      pickupOtpPending: 1,
+      pendingRequests: 2,
+      awaitingCustomerMethod: 1,
+      completedDeliveries: 1,
+      completedDeliveredSuccess: 1,
+    });
+    assert.equal(tab1.body.data.awaitingRequestItems.length, 1);
+
+    const reqPage1 = await request(app)
+      .get('/api/delivery/seller/dashboard?tab=REQUESTS&page=1&limit=1')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    const reqPage2 = await request(app)
+      .get('/api/delivery/seller/dashboard?tab=REQUESTS&page=2&limit=1')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(reqPage1.status, 200);
+    assert.equal(reqPage2.status, 200);
+    assert.equal(reqPage1.body.data.pagination.total, 2);
+    assert.equal(reqPage1.body.data.pagination.totalPages, 2);
+    assert.equal(reqPage1.body.data.pagination.hasNext, true);
+    assert.equal(reqPage2.body.data.pagination.hasPrev, true);
+    assert.notEqual(
+      reqPage1.body.data.deliveryRequests[0]._id,
+      reqPage2.body.data.deliveryRequests[0]._id
+    );
+
+    const [activeTab, awaitingTab, completedTab] = await Promise.all([
+      request(app).get('/api/delivery/seller/dashboard?tab=ACTIVE').set('Authorization', `Bearer ${sellerToken}`),
+      request(app).get('/api/delivery/seller/dashboard?tab=AWAITING_CUSTOMER').set('Authorization', `Bearer ${sellerToken}`),
+      request(app).get('/api/delivery/seller/dashboard?tab=COMPLETED').set('Authorization', `Bearer ${sellerToken}`),
+    ]);
+    assert.equal(activeTab.body.data.deliveries.length, 1);
+    assert.equal(awaitingTab.body.data.awaitingOrders.length, 1);
+    assert.equal(completedTab.body.data.deliveries.length, 1);
+  });
 });

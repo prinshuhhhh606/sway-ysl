@@ -211,6 +211,7 @@ export function SellerSocketProvider({
         }
         clearFrontendApiCache('/messages/conversations');
         clearFrontendApiCache('/users/buyer-dashboard');
+        clearFrontendApiCache('/seller/dashboard');
         refreshBadges();
         msgListenersRef.current.forEach((cb) => cb(msg));
       });
@@ -224,7 +225,10 @@ export function SellerSocketProvider({
         (payload: Record<string, unknown>) => {
           if (eventType !== 'delivery:location' && eventType !== 'delivery:location-updated') {
             clearFrontendApiCache('/delivery');
+            clearFrontendApiCache('/delivery-requests');
             clearFrontendApiCache('/orders');
+            clearFrontendApiCache('/seller/dashboard');
+            clearFrontendApiCache('/seller/orders');
             clearFrontendApiCache('/users/buyer-dashboard');
           }
           const ev: LogisticsDeliveryEvent = {
@@ -264,19 +268,24 @@ export function SellerSocketProvider({
 
       sock.on('offer:updated', (update: { offerId: string; status: string }) => {
         clearFrontendApiCache('/offers/buyer');
+        clearFrontendApiCache('/offers/seller');
+        clearFrontendApiCache('/seller/dashboard');
         clearFrontendApiCache('/users/buyer-dashboard');
         offerListenersRef.current.forEach((cb) => cb(update));
       });
 
       sock.on('deal:updated', (update: DealUpdate) => {
         clearFrontendApiCache('/deals/buyer');
+        clearFrontendApiCache('/deals/seller');
         clearFrontendApiCache('/orders');
+        clearFrontendApiCache('/seller/dashboard');
         clearFrontendApiCache('/users/buyer-dashboard');
         dealListenersRef.current.forEach((cb) => cb(update));
       });
 
       sock.on('notification:new', (notif: NotificationItem) => {
         clearFrontendApiCache('/notifications');
+        clearFrontendApiCache('/seller/notifications');
         clearFrontendApiCache('/users/buyer-dashboard');
         setUnreadNotifications((c) => c + 1);
         if (soundRef.current) playSoftPing();

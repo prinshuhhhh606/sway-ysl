@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import mongoose from 'mongoose';
+import { getFastCache, setFastCache } from '../utils/fastCache.js';
 import { ACTIVE_PANELS, SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
 import {
   SELLER_APPROVAL_STATUSES,
@@ -337,12 +339,14 @@ export async function loginSeller({ identifier, password, rememberMe = false, to
     );
   }
 
-  const seller = await Seller.findOne({ userId: user._id });
+  const [seller, ver] = await Promise.all([
+    Seller.findOne({ userId: user._id }),
+    SellerVerification.findOne({ userId: user._id }).select('+twoFactorSecret'),
+  ]);
   if (!seller) {
     throw new ApiError(403, 'Seller business profile not found. Complete seller registration first.');
   }
 
-  const ver = await SellerVerification.findOne({ userId: user._id }).select('+twoFactorSecret');
   if (ver?.twoFactorEnabled) {
     if (!totpCode) {
       return {
@@ -376,29 +380,37 @@ export async function loginSeller({ identifier, password, rememberMe = false, to
   const refreshToken = signRefreshToken(user, { rememberMe: Boolean(rememberMe) });
   user.refreshTokenHash = hashToken(refreshToken);
   user.lastLoginAt = new Date();
-  await user.save({ validateBeforeSave: false });
 
-  const sessionDoc = await recordLoginSessionAndAlerts({
-    userId: user._id,
-    sellerId: seller._id,
-    userAgent: meta.userAgent,
-    ip: meta.ip,
-    rememberMe: Boolean(rememberMe),
-    isNewAccount: false,
-  });
-
+  const sessionId = crypto.randomUUID();
+  const deviceLabel = (meta.userAgent || 'Web Browser').slice(0, 180);
+  const clientIp = meta.ip || '';
   seller.activeSessions = [
     {
-      sessionId: sessionDoc.sessionId,
-      device: sessionDoc.device,
-      ip: sessionDoc.ip,
+      sessionId,
+      device: deviceLabel,
+      ip: clientIp,
       rememberMe: Boolean(rememberMe),
       createdAt: new Date(),
       lastActiveAt: new Date(),
     },
     ...(seller.activeSessions || []).slice(0, 9),
   ];
-  await seller.save();
+
+  const [, , sessionDoc] = await Promise.all([
+    user.save({ validateBeforeSave: false }),
+    seller.save(),
+    recordLoginSessionAndAlerts({
+      userId: user._id,
+      sellerId: seller._id,
+      userAgent: meta.userAgent,
+      ip: meta.ip,
+      rememberMe: Boolean(rememberMe),
+      isNewAccount: false,
+      sessionId,
+      sellerDoc: seller,
+      verificationDoc: ver,
+    }),
+  ]);
 
   return {
     requires2fa: false,
@@ -1268,39 +1280,77 @@ export async function deleteSellerAccount(userId, password) {
 // @access  Private (Non-Restricted Seller)
 // Ye function seller service ke 'getSellerDashboardData' operation se related hai — active listings, revenue, recent enquiries/orders aur 6-month chart data load karta hai.
 export async function getSellerDashboardData(userId) {
-  const user = await User.findById(userId);
-  if (!user) throw new ApiError(404, 'User not found');
-  const seller = await Seller.findOne({ userId });
-  if (!seller) throw new ApiError(403, 'Seller profile required. Please register as a seller first.');
+  const uid = userId.toString();
+  const cacheKey = `seller:dashboard:${uid}`;
+  const cached = getFastCache(cacheKey);
+  if (cached) return cached;
 
-  const [listings, conversations, orders, transactions] = await Promise.all([
-    Listing.find({ sellerId: userId }).sort({ createdAt: -1 }),
+  const sellerObjectId = new mongoose.Types.ObjectId(uid);
+
+  const [user, seller, listings, conversations, orders, revAgg] = await Promise.all([
+    User.findById(userId)
+      .select('name email phone location profileImage role roles activeRole activePanel sellerStatus')
+      .lean(),
+    Seller.findOne({ userId }),
+    Listing.find({ sellerId: userId })
+      .select('title category price status viewsCount enquiriesCount favouritesCount dailyStats createdAt images')
+      .sort({ createdAt: -1 })
+      .lean(),
     Conversation.find({ sellerId: userId })
+      .select('buyerId listingId lastMessageText lastMessageAt status unreadCount')
       .sort({ lastMessageAt: -1 })
       .limit(5)
       .populate('buyerId', 'name profileImage location.city')
-      .populate('listingId', 'title price images'),
+      .populate('listingId', 'title price images')
+      .lean(),
     Order.find({ sellerId: userId })
+      .select('orderNumber status paymentStatus totalAmount itemPrice buyerId listingId deliveryMethod createdAt')
       .sort({ createdAt: -1 })
       .limit(5)
       .populate('buyerId', 'name location.city')
-      .populate('listingId', 'title price images'),
-    Transaction.find({
-      sellerId: userId,
-      type: TRANSACTION_TYPES.ORDER_PAYMENT,
-      status: TRANSACTION_STATUSES.COMPLETED,
-    }),
+      .populate('listingId', 'title price images')
+      .lean(),
+    Transaction.aggregate([
+      {
+        $match: {
+          sellerId: sellerObjectId,
+          type: TRANSACTION_TYPES.ORDER_PAYMENT,
+          status: TRANSACTION_STATUSES.COMPLETED,
+        },
+      },
+      { $group: { _id: null, totalRevenue: { $sum: '$netAmount' } } },
+    ]),
   ]);
+
+  if (!user) throw new ApiError(404, 'User not found');
+  if (!seller) throw new ApiError(403, 'Seller profile required. Please register as a seller first.');
+
+  const totalRevenue = revAgg[0]?.totalRevenue || 0;
+  let totalActiveListings = 0;
+  let pendingApproval = 0;
+  let totalViews = 0;
+  let totalEnquiries = 0;
+  let totalFavourites = 0;
+  let soldProducts = 0;
+
+  for (const l of listings) {
+    if (l.status === LISTING_STATUSES.ACTIVE) totalActiveListings += 1;
+    else if (l.status === LISTING_STATUSES.PENDING_APPROVAL) pendingApproval += 1;
+    else if (l.status === LISTING_STATUSES.SOLD) soldProducts += 1;
+    totalViews += l.viewsCount || 0;
+    totalEnquiries += l.enquiriesCount || 0;
+    totalFavourites += l.favouritesCount || 0;
+  }
 
   const summary = {
     totalListings: listings.length,
-    totalActiveListings: listings.filter((l) => l.status === LISTING_STATUSES.ACTIVE).length,
-    pendingApproval: listings.filter((l) => l.status === LISTING_STATUSES.PENDING_APPROVAL).length,
-    totalViews: listings.reduce((sum, l) => sum + (l.viewsCount || 0), 0),
-    totalEnquiries: listings.reduce((sum, l) => sum + (l.enquiriesCount || 0), 0),
-    totalFavourites: listings.reduce((sum, l) => sum + (l.favouritesCount || 0), 0),
-    soldProducts: listings.filter((l) => l.status === LISTING_STATUSES.SOLD).length,
-    totalRevenue: transactions.reduce((sum, t) => sum + (t.netAmount || 0), 0),
+    totalActiveListings,
+    pendingApproval,
+    totalViews,
+    totalEnquiries,
+    totalFavourites,
+    soldProducts,
+    totalRevenue,
   };
 
   // Build 6-month chart buckets from real listing dailyStats + conversation timestamps
@@ -1354,7 +1404,7 @@ export async function getSellerDashboardData(userId) {
       ctr: l.viewsCount ? Number((((l.enquiriesCount || 0) / l.viewsCount) * 100).toFixed(1)) : 0,
     }));
 
-  return {
+  const payload = {
     seller: seller.toSafeProfile(user),
     summary,
     recentListings: listings.slice(0, 5),
@@ -1363,4 +1413,6 @@ export async function getSellerDashboardData(userId) {
     listingPerformance,
     monthlyCharts: buckets,
   };
+  setFastCache(cacheKey, payload, 12000);
+  return payload;
 }

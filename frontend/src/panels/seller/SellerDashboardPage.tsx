@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Area,
@@ -33,38 +33,111 @@ import {
   Tag,
 } from 'lucide-react';
 import { sellerApi } from '../../api/seller.api';
+import { useAuth } from '../../context/AuthContext';
+import { useSellerSocket } from '../../context/SellerSocketContext';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { DashboardSkeleton } from '../../components/common/SkeletonLoader';
 import type { SellerDashboardResponse } from '../../types/seller.types';
 
+const SELLER_DASH_SNAP_PREFIX = 'swayysl_seller_dash_snap_v1_';
+
+function readSellerDashboardSnapshot(userId?: string): SellerDashboardResponse | null {
+  if (typeof window === 'undefined' || !userId) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${SELLER_DASH_SNAP_PREFIX}${userId}`);
+    return raw ? (JSON.parse(raw) as SellerDashboardResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSellerDashboardSnapshot(userId: string | undefined, data: SellerDashboardResponse) {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.sessionStorage.setItem(`${SELLER_DASH_SNAP_PREFIX}${userId}`, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 export function SellerDashboardPage() {
-  const [data, setData] = useState<SellerDashboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  const { onIncomingMessage, onOfferUpdated, onDealUpdated, onLogisticsDeliveryUpdated } =
+    useSellerSocket();
+  const initialSnapshot = useMemo(() => readSellerDashboardSnapshot(user?.id), [user?.id]);
+
+  const [data, setData] = useState<SellerDashboardResponse | null>(() => initialSnapshot);
+  const hasDataRef = useRef(Boolean(initialSnapshot));
+  const [loading, setLoading] = useState(() => !initialSnapshot);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [resubmitting, setResubmitting] = useState(false);
-  const [editStoreName, setEditStoreName] = useState('');
-  const [editBusinessPhone, setEditBusinessPhone] = useState('');
-  const [editBusinessAddress, setEditBusinessAddress] = useState('');
+  const [editStoreName, setEditStoreName] = useState(
+    () =>
+      initialSnapshot?.seller?.storeName ||
+      initialSnapshot?.seller?.businessName ||
+      initialSnapshot?.seller?.name ||
+      ''
+  );
+  const [editBusinessPhone, setEditBusinessPhone] = useState(
+    () => initialSnapshot?.seller?.businessPhone || initialSnapshot?.seller?.phone || ''
+  );
+  const [editBusinessAddress, setEditBusinessAddress] = useState(
+    () => initialSnapshot?.seller?.businessAddress?.line1 || initialSnapshot?.seller?.address || ''
+  );
 
-  const loadDashboard = () => {
-    setLoading(true);
-    sellerApi
-      .getDashboard()
-      .then((res) => {
-        const d = res.data.data;
-        setData(d);
-        setEditStoreName(d.seller?.storeName || d.seller?.businessName || d.seller?.name || '');
-        setEditBusinessPhone(d.seller?.businessPhone || d.seller?.phone || '');
-        setEditBusinessAddress(d.seller?.businessAddress?.line1 || d.seller?.address || '');
-      })
-      .catch(() => setError('Could not load Seller Dashboard data.'))
-      .finally(() => setLoading(false));
-  };
+  const loadDashboard = useCallback(
+    (background = false) => {
+      if (!background && !hasDataRef.current) {
+        setLoading(true);
+      }
+      sellerApi
+        .getDashboard()
+        .then((res) => {
+          const d = res.data.data;
+          hasDataRef.current = true;
+          setData(d);
+          writeSellerDashboardSnapshot(user?.id, d);
+          setEditStoreName(d.seller?.storeName || d.seller?.businessName || d.seller?.name || '');
+          setEditBusinessPhone(d.seller?.businessPhone || d.seller?.phone || '');
+          setEditBusinessAddress(d.seller?.businessAddress?.line1 || d.seller?.address || '');
+        })
+        .catch(() => {
+          if (!background && !hasDataRef.current) setError('Could not load Seller Dashboard data.');
+        })
+        .finally(() => setLoading(false));
+    },
+    [user?.id]
+  );
 
   useEffect(() => {
-    loadDashboard();
-  }, []);
+    loadDashboard(Boolean(initialSnapshot));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  useEffect(() => {
+    const refreshSilently = () => loadDashboard(true);
+    const unsubMsg = onIncomingMessage(refreshSilently);
+    const unsubOffer = onOfferUpdated(refreshSilently);
+    const unsubDeal = onDealUpdated(refreshSilently);
+    const unsubDel = onLogisticsDeliveryUpdated((ev) => {
+      if (ev.eventType !== 'delivery:location' && ev.eventType !== 'delivery:location-updated') {
+        refreshSilently();
+      }
+    });
+    return () => {
+      unsubMsg();
+      unsubOffer();
+      unsubDeal();
+      unsubDel();
+    };
+  }, [
+    loadDashboard,
+    onDealUpdated,
+    onIncomingMessage,
+    onLogisticsDeliveryUpdated,
+    onOfferUpdated,
+  ]);
 
   const handleSaveBusinessInfo = async (e: React.FormEvent) => {
     e.preventDefault();

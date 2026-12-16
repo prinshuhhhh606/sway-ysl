@@ -22,6 +22,8 @@ import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { JOB_TYPES } from '../models/ScheduledJob.js';
 import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
+import { getFastCache, setFastCache } from '../utils/fastCache.js';
+import { loadVehicleDetailsMap, sanitizeDeliveryRequestForViewer } from './deliveryRequest.service.js';
 import { createNotification } from './notification.service.js';
 import { cancelEntityJobs } from './jobQueue.service.js';
 import { recordAuditLog } from './audit.service.js';
@@ -1306,7 +1308,8 @@ export async function listBuyerDeliveries(buyerId) {
     .populate('listingId', 'title price images status location.city')
     .populate('orderId', 'orderNumber status paymentStatus itemPrice totalAmount deliveryCharges')
     .populate('sellerId', 'name profileImage location.city')
-    .populate('riderId', 'fullName profileImage vehicleType vehicleModel registrationNumber ratingAverage phone');
+    .populate('riderId', 'fullName profileImage vehicleType vehicleModel registrationNumber ratingAverage phone')
+    .lean();
 
   return deliveries.map((d) => serializeDeliveryForActor(d, 'BUYER'));
 }
@@ -1322,9 +1325,336 @@ export async function listSellerDeliveries(sellerTenantId) {
     .populate('listingId', 'title price images status location.city')
     .populate('orderId', 'orderNumber status paymentStatus itemPrice totalAmount deliveryCharges')
     .populate('buyerId', 'name phone profileImage location.city')
-    .populate('riderId', 'fullName profileImage vehicleType vehicleModel registrationNumber ratingAverage phone');
+    .populate('riderId', 'fullName profileImage vehicleType vehicleModel registrationNumber ratingAverage phone')
+    .lean();
 
   return deliveries.map((d) => serializeDeliveryForActor(d, 'SELLER'));
+}
+
+const SELLER_DASH_TABS = new Set([
+  'AWAITING_ASSIGNMENT',
+  'ACTIVE',
+  'REQUESTS',
+  'AWAITING_CUSTOMER',
+  'COMPLETED',
+]);
+
+const SELLER_TERMINAL_DELIVERY_STATUSES = [
+  DELIVERY_STATUSES.DELIVERED,
+  DELIVERY_STATUSES.SELLER_REJECTED,
+  DELIVERY_STATUSES.DELIVERY_FAILED,
+  DELIVERY_STATUSES.CANCELLED,
+  DELIVERY_STATUSES.REFUNDED,
+  DELIVERY_STATUSES.FAILED,
+];
+
+const SELLER_PICKUP_OTP_PENDING_STATUSES = [
+  DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+  DELIVERY_STATUSES.RIDER_ACCEPTED,
+  DELIVERY_STATUSES.PICKUP_PENDING,
+  DELIVERY_STATUSES.REACHED_PICKUP,
+];
+
+const SELLER_AWAITING_BOOKING_STATUSES = [
+  DELIVERY_STATUSES.DELIVERY_REQUESTED,
+  DELIVERY_STATUSES.SELLER_ACCEPTED,
+  DELIVERY_STATUSES.PAYMENT_COMPLETED,
+  DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+  DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
+  DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+  DELIVERY_STATUSES.RIDER_ASSIGNED,
+];
+
+const SELLER_AWAITING_REQUEST_METHODS = [
+  DELIVERY_METHODS.SELLER_DELIVERY,
+  DELIVERY_METHODS.SWAYYSL_DELIVERY,
+];
+
+const SELLER_AWAITING_REQUEST_STATUSES = [
+  DELIVERY_REQUEST_STATUSES.REQUESTED,
+  DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
+  DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
+  DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED,
+  DELIVERY_REQUEST_STATUSES.ACCEPTED,
+  DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED,
+  DELIVERY_REQUEST_STATUSES.ASSIGNMENT_REJECTED,
+  DELIVERY_REQUEST_STATUSES.DELIVERY_BOY_ASSIGNED,
+];
+
+const SELLER_INACTIVE_REQUEST_STATUSES = [
+  DELIVERY_REQUEST_STATUSES.REJECTED,
+  DELIVERY_REQUEST_STATUSES.CANCELLED,
+  DELIVERY_REQUEST_STATUSES.SELLER_REJECTED,
+];
+
+// @desc    Aggregated paginated Seller Delivery Management dashboard across all 5 workflow sections
+// @layer   Service
+// @access  Private (Approved Seller / Staff)
+// Ye function ek hi call me 5 delivery sections ke accurate counts aur active tab ki paginated projected list return karta hai.
+export async function getSellerDeliveryDashboard(sellerTenantId, query = {}) {
+  const sellerIdStr = sellerTenantId.toString();
+  const sellerObjectId = new mongoose.Types.ObjectId(sellerIdStr);
+  const rawTab = String(query.tab || 'AWAITING_ASSIGNMENT').toUpperCase();
+  const tab = SELLER_DASH_TABS.has(rawTab) ? rawTab : 'AWAITING_ASSIGNMENT';
+  const page = Math.max(1, Number.parseInt(String(query.page || '1'), 10) || 1);
+  const limit = Math.min(50, Math.max(1, Number.parseInt(String(query.limit || '12'), 10) || 12));
+  const skip = (page - 1) * limit;
+
+  const cacheKey = `seller:deliveryDash:${sellerIdStr}:${tab}:${page}:${limit}`;
+  const cached = getFastCache(cacheKey);
+  if (cached) return cached;
+
+  const [delAggRows, drAggRows] = await Promise.all([
+    Delivery.aggregate([
+      { $match: { sellerId: sellerObjectId } },
+      {
+        $facet: {
+          activeDeliveries: [
+            { $match: { status: { $nin: SELLER_TERMINAL_DELIVERY_STATUSES } } },
+            { $count: 'count' },
+          ],
+          pickupOtpPending: [
+            { $match: { status: { $in: SELLER_PICKUP_OTP_PENDING_STATUSES } } },
+            { $count: 'count' },
+          ],
+          completedDeliveries: [
+            { $match: { status: { $in: SELLER_TERMINAL_DELIVERY_STATUSES } } },
+            { $count: 'count' },
+          ],
+          completedDeliveredSuccess: [
+            { $match: { status: DELIVERY_STATUSES.DELIVERED } },
+            { $count: 'count' },
+          ],
+          awaitingStandaloneBookings: [
+            { $match: { status: { $in: SELLER_AWAITING_BOOKING_STATUSES } } },
+            { $sort: { createdAt: -1 } },
+            { $project: { _id: 1 } },
+          ],
+        },
+      },
+    ]),
+    DeliveryRequest.aggregate([
+      { $match: { sellerId: sellerObjectId } },
+      {
+        $facet: {
+          awaitingRequests: [
+            {
+              $match: {
+                deliveryMethod: { $in: SELLER_AWAITING_REQUEST_METHODS },
+                deliveryStatus: { $in: SELLER_AWAITING_REQUEST_STATUSES },
+              },
+            },
+            { $project: { deliveryBookingId: 1 } },
+          ],
+          pendingRequests: [
+            {
+              $match: {
+                deliveryMethod: { $ne: DELIVERY_METHODS.SWAYYSL_DELIVERY },
+                deliveryStatus: { $nin: SELLER_INACTIVE_REQUEST_STATUSES },
+              },
+            },
+            { $count: 'count' },
+          ],
+          activeOrderIds: [
+            { $match: { deliveryStatus: { $nin: SELLER_INACTIVE_REQUEST_STATUSES } } },
+            { $group: { _id: null, orderIds: { $addToSet: '$orderId' } } },
+          ],
+        },
+      },
+    ]),
+  ]);
+
+  const delFacet = delAggRows[0] || {};
+  const drFacet = drAggRows[0] || {};
+
+  const awaitingReqMeta = drFacet.awaitingRequests || [];
+  const awaitingReqCount = awaitingReqMeta.length;
+  const linkedBookingIdSet = new Set(
+    awaitingReqMeta.map((r) => (r.deliveryBookingId ? r.deliveryBookingId.toString() : '')).filter(Boolean)
+  );
+  const unlinkedStandaloneIds = (delFacet.awaitingStandaloneBookings || [])
+    .map((b) => b._id)
+    .filter((id) => !linkedBookingIdSet.has(id.toString()));
+
+  const activeOrderObjectIds = (drFacet.activeOrderIds?.[0]?.orderIds || []).filter(Boolean);
+  const awaitingCustomerFilter = {
+    sellerId: sellerObjectId,
+    ...(activeOrderObjectIds.length > 0 ? { _id: { $nin: activeOrderObjectIds } } : {}),
+    $or: [
+      { status: ORDER_STATUSES.AWAITING_DELIVERY_SELECTION },
+      {
+        status: { $in: [ORDER_STATUSES.CONFIRMED, ORDER_STATUSES.NEW, ORDER_STATUSES.ACCEPTED] },
+        deliveryId: null,
+      },
+    ],
+  };
+
+  const populateRequestQuery = (q) =>
+    q
+      .select('-statusHistory -pickupOtpHash -pickupOtpEncrypted')
+      .sort({ createdAt: -1 })
+      .populate('orderId', 'orderNumber status paymentStatus totalAmount itemPrice')
+      .populate('listingId', 'title price images category location')
+      .populate('buyerId', 'name phone location.city')
+      .populate(
+        'assignedDeliveryPartnerId',
+        'fullName vehicleType vehicleModel registrationNumber verificationStatus isOnline isAvailable ratingAverage'
+      )
+      .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId')
+      .lean();
+
+  const populateDeliveryQuery = (q, includeOtp = false) =>
+    q
+      .select(`${includeOtp ? '+pickupOtpPreview ' : ''}-statusHistory`)
+      .sort({ createdAt: -1 })
+      .populate('listingId', 'title price images status location.city')
+      .populate('orderId', 'orderNumber status paymentStatus itemPrice totalAmount deliveryCharges')
+      .populate('buyerId', 'name phone profileImage location.city')
+      .populate('riderId', 'fullName profileImage vehicleType vehicleModel registrationNumber ratingAverage phone')
+      .lean();
+
+  const fetchActiveTabSlice = async () => {
+    if (tab === 'AWAITING_ASSIGNMENT') {
+      const reqSlice =
+        skip < awaitingReqCount
+          ? await populateRequestQuery(
+              DeliveryRequest.find({
+                sellerId: sellerObjectId,
+                deliveryMethod: { $in: SELLER_AWAITING_REQUEST_METHODS },
+                deliveryStatus: { $in: SELLER_AWAITING_REQUEST_STATUSES },
+              })
+                .skip(skip)
+                .limit(limit)
+            )
+          : [];
+
+      const remaining = limit - reqSlice.length;
+      const bookingSkip = Math.max(0, skip - awaitingReqCount);
+      const bookingIdsPage =
+        remaining > 0 && bookingSkip < unlinkedStandaloneIds.length
+          ? unlinkedStandaloneIds.slice(bookingSkip, bookingSkip + remaining)
+          : [];
+
+      const [vehicleMap, bookingDocs] = await Promise.all([
+        reqSlice.length > 0 ? loadVehicleDetailsMap(reqSlice) : Promise.resolve(new Map()),
+        bookingIdsPage.length > 0
+          ? populateDeliveryQuery(Delivery.find({ _id: { $in: bookingIdsPage } }), false)
+          : Promise.resolve([]),
+      ]);
+
+      const bookingOrderMap = new Map(bookingIdsPage.map((id, idx) => [id.toString(), idx]));
+      bookingDocs.sort(
+        (a, b) =>
+          (bookingOrderMap.get(a._id.toString()) ?? 0) -
+          (bookingOrderMap.get(b._id.toString()) ?? 0)
+      );
+
+      return {
+        awaitingRequestItems: reqSlice.map((d) =>
+          sanitizeDeliveryRequestForViewer(d, sellerIdStr, 'SELLER', vehicleMap)
+        ),
+        awaitingBookingItems: bookingDocs.map((d) => serializeDeliveryForActor(d, 'SELLER')),
+      };
+    }
+
+    if (tab === 'ACTIVE') {
+      const docs = await populateDeliveryQuery(
+        Delivery.find({
+          sellerId: sellerObjectId,
+          status: { $nin: SELLER_TERMINAL_DELIVERY_STATUSES },
+        })
+          .skip(skip)
+          .limit(limit),
+        true
+      );
+      return { deliveries: docs.map((d) => serializeDeliveryForActor(d, 'SELLER')) };
+    }
+
+    if (tab === 'REQUESTS') {
+      const docs = await populateRequestQuery(
+        DeliveryRequest.find({
+          sellerId: sellerObjectId,
+          deliveryMethod: { $ne: DELIVERY_METHODS.SWAYYSL_DELIVERY },
+          deliveryStatus: { $nin: SELLER_INACTIVE_REQUEST_STATUSES },
+        })
+          .skip(skip)
+          .limit(limit)
+      );
+      const vehicleMap = docs.length > 0 ? await loadVehicleDetailsMap(docs) : new Map();
+      return {
+        deliveryRequests: docs.map((d) =>
+          sanitizeDeliveryRequestForViewer(d, sellerIdStr, 'SELLER', vehicleMap)
+        ),
+      };
+    }
+
+    if (tab === 'AWAITING_CUSTOMER') {
+      const items = await Order.find(awaitingCustomerFilter)
+        .select(
+          'orderNumber status paymentStatus itemPrice agreedPrice totalAmount productSnapshot deliveryMethod deliveryRequestId deliveryId buyerId listingId createdAt'
+        )
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .populate('buyerId', 'name location.city')
+        .populate('listingId', 'title price images category')
+        .lean();
+      return { awaitingOrders: items };
+    }
+
+    const docs = await populateDeliveryQuery(
+      Delivery.find({
+        sellerId: sellerObjectId,
+        status: { $in: SELLER_TERMINAL_DELIVERY_STATUSES },
+      })
+        .skip(skip)
+        .limit(limit),
+      false
+    );
+    return { deliveries: docs.map((d) => serializeDeliveryForActor(d, 'SELLER')) };
+  };
+
+  const [awaitingCustomerMethod, tabPayload] = await Promise.all([
+    Order.countDocuments(awaitingCustomerFilter),
+    fetchActiveTabSlice(),
+  ]);
+
+  const counts = {
+    awaitingAssignment: awaitingReqCount + unlinkedStandaloneIds.length,
+    activeDeliveries: delFacet.activeDeliveries?.[0]?.count || 0,
+    pickupOtpPending: delFacet.pickupOtpPending?.[0]?.count || 0,
+    pendingRequests: drFacet.pendingRequests?.[0]?.count || 0,
+    awaitingCustomerMethod,
+    completedDeliveries: delFacet.completedDeliveries?.[0]?.count || 0,
+    completedDeliveredSuccess: delFacet.completedDeliveredSuccess?.[0]?.count || 0,
+  };
+
+  const totalByTab = {
+    AWAITING_ASSIGNMENT: counts.awaitingAssignment,
+    ACTIVE: counts.activeDeliveries,
+    REQUESTS: counts.pendingRequests,
+    AWAITING_CUSTOMER: counts.awaitingCustomerMethod,
+    COMPLETED: counts.completedDeliveries,
+  };
+  const total = totalByTab[tab] ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+
+  const result = {
+    tab,
+    counts,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages,
+      hasNext: page < totalPages,
+      hasPrev: page > 1,
+    },
+    ...tabPayload,
+  };
+
+  setFastCache(cacheKey, result, 10000);
+  return result;
 }
 
 // @desc    Register or update Delivery Boy application profile and KYC document metadata

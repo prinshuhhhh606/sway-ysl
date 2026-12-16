@@ -55,5 +55,7 @@ const conversationSchema = new mongoose.Schema(
 );
 
 conversationSchema.index({ listingId: 1, buyerId: 1, sellerId: 1 }, { unique: true });
+conversationSchema.index({ sellerId: 1, lastMessageAt: -1 });
+conversationSchema.index({ buyerId: 1, lastMessageAt: -1 });
 
 export const Conversation = mongoose.model('Conversation', conversationSchema);

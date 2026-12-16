@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Eye, EyeOff, LogIn } from 'lucide-react';
 import { sellerApi } from '../../api/seller.api';
+import { deliveryApi } from '../../api/delivery.api';
 import { useAuth } from '../../context/AuthContext';
 import { SwayyslLogo } from '../../components/common/SwayyslLogo';
+import { prefetchRoute } from '../../utils/routeLoaders';
 
 const sellerLoginSchema = z.object({
   identifier: z.string().trim().min(3, 'Enter your email address or mobile number'),
@@ -23,6 +25,12 @@ export function SellerLoginPage() {
   const [serverError, setServerError] = useState('');
   const [requires2fa, setRequires2fa] = useState(false);
   const [totpCode, setTotpCode] = useState('');
+
+  useEffect(() => {
+    prefetchRoute('/seller');
+    prefetchRoute('/seller/deliveries');
+    prefetchRoute('/seller/orders');
+  }, []);
 
   const {
     register,
@@ -54,6 +62,13 @@ export function SellerLoginPage() {
               res.data.data.sellerApproval.approvalStatus !== 'APPROVED'
             ? '/become-seller'
             : '/buyer';
+      if (nextRoute === '/seller') {
+        prefetchRoute('/seller');
+        void sellerApi.getDashboard().catch(() => {});
+        void deliveryApi
+          .getSellerDeliveryDashboard({ tab: 'AWAITING_ASSIGNMENT', page: 1, limit: 12 })
+          .catch(() => {});
+      }
       navigate(nextRoute, { replace: true });
     } catch (err: unknown) {
       const msg =

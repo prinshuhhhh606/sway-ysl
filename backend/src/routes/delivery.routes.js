@@ -219,6 +219,21 @@ router.post('/book', validate(bookDeliverySchema), deliveryController.bookDelive
 router.get('/my-bookings', requireCustomerPanel, authorizeRoles(USER_ROLES.BUYER), deliveryController.getMyDeliveryBookings);
 
 router.get(
+  '/seller/dashboard',
+  resolveSellerTenant,
+  (req, _res, next) => {
+    if (
+      req.isStaffMember ||
+      req.user.hasAnyRole(USER_ROLES.SELLER, USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN)
+    ) {
+      return next();
+    }
+    return next(new ApiError(403, 'Seller or authorized staff access required'));
+  },
+  deliveryController.getSellerDeliveryDashboard
+);
+
+router.get(
   '/seller/orders',
   resolveSellerTenant,
   (req, _res, next) => {

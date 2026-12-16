@@ -1413,3 +1413,38 @@ export interface SupportMessageItem {
   attachments?: string[];
   createdAt: string;
 }
+
+export type SellerDeliveryTab =
+  | 'AWAITING_ASSIGNMENT'
+  | 'ACTIVE'
+  | 'REQUESTS'
+  | 'AWAITING_CUSTOMER'
+  | 'COMPLETED';
+
+export interface SellerDeliveryDashboardCounts {
+  awaitingAssignment: number;
+  activeDeliveries: number;
+  pickupOtpPending: number;
+  pendingRequests: number;
+  awaitingCustomerMethod: number;
+  completedDeliveries: number;
+  completedDeliveredSuccess: number;
+}
+
+export interface SellerDeliveryDashboardResponse {
+  tab: SellerDeliveryTab;
+  counts: SellerDeliveryDashboardCounts;
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasNext: boolean;
+    hasPrev: boolean;
+  };
+  awaitingRequestItems?: DeliveryRequestItem[];
+  awaitingBookingItems?: DeliveryBookingItem[];
+  deliveries?: DeliveryBookingItem[];
+  deliveryRequests?: DeliveryRequestItem[];
+  awaitingOrders?: OrderItem[];
+}

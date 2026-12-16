@@ -280,7 +280,9 @@ const deliveryRequestSchema = new mongoose.Schema(
 );
 
 deliveryRequestSchema.index({ buyerId: 1, deliveryStatus: 1, createdAt: -1 });
+deliveryRequestSchema.index({ sellerId: 1, createdAt: -1 });
 deliveryRequestSchema.index({ sellerId: 1, deliveryStatus: 1, createdAt: -1 });
+deliveryRequestSchema.index({ sellerId: 1, deliveryMethod: 1, deliveryStatus: 1, createdAt: -1 });
 deliveryRequestSchema.index({ deliveryMethod: 1, deliveryStatus: 1, createdAt: -1 });
 deliveryRequestSchema.index(
   { orderId: 1, idempotencyKey: 1 },

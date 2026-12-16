@@ -246,6 +246,8 @@ listingSchema.index({
 });
 
 listingSchema.index({ status: 1, 'activePromotion.boostScore': -1, createdAt: -1 });
+listingSchema.index({ sellerId: 1, createdAt: -1 });
+listingSchema.index({ sellerId: 1, status: 1, createdAt: -1 });
 listingSchema.index({ geo: '2dsphere' }, { sparse: true });
 
 const CITY_CENTER_COORDS = {

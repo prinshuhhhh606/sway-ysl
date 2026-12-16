@@ -188,7 +188,10 @@ const orderSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+orderSchema.index({ sellerId: 1, createdAt: -1 });
 orderSchema.index({ sellerId: 1, status: 1, createdAt: -1 });
+orderSchema.index({ sellerId: 1, deliveryId: 1, status: 1, createdAt: -1 });
+orderSchema.index({ buyerId: 1, createdAt: -1 });
 orderSchema.index(
   { buyerId: 1, listingId: 1, idempotencyKey: 1 },
   {

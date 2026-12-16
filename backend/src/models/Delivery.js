@@ -301,6 +301,7 @@ const deliverySchema = new mongoose.Schema(
 );
 
 deliverySchema.index({ buyerId: 1, createdAt: -1 });
+deliverySchema.index({ sellerId: 1, createdAt: -1 });
 deliverySchema.index({ sellerId: 1, status: 1, createdAt: -1 });
 deliverySchema.index({ riderUserId: 1, status: 1, createdAt: -1 });
 deliverySchema.index(

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -32,6 +32,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { SellerSocketProvider, useSellerSocket } from '../context/SellerSocketContext';
 import { sellerApi } from '../api/seller.api';
+import { deliveryApi } from '../api/delivery.api';
 import { SwayyslLogo } from '../components/common/SwayyslLogo';
 import { RoleSwitcher } from '../components/common/RoleSwitcher';
 import { ThemeToggleButton } from '../components/common/ThemeToggle';
@@ -39,21 +40,75 @@ import { resolveMediaUrl } from '../utils/mediaUrl';
 import { prefetchRoute } from '../utils/routeLoaders';
 import type { SellerProfile } from '../types/seller.types';
 
+const SELLER_PROFILE_SNAP_PREFIX = 'swayysl_seller_profile_snap_v1_';
+
+function readSellerProfileSnapshot(userId?: string): SellerProfile | null {
+  if (typeof window === 'undefined' || !userId) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${SELLER_PROFILE_SNAP_PREFIX}${userId}`);
+    return raw ? (JSON.parse(raw) as SellerProfile) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSellerProfileSnapshot(userId: string | undefined, profile: SellerProfile) {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.sessionStorage.setItem(`${SELLER_PROFILE_SNAP_PREFIX}${userId}`, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 function SellerShell() {
   const { user, logout } = useAuth();
   const { unreadMessages, unreadNotifications, connected } = useSellerSocket();
   const navigate = useNavigate();
 
+  const initialProfile = useMemo(() => readSellerProfileSnapshot(user?.id), [user?.id]);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [sellerProfile, setSellerProfile] = useState<SellerProfile | null>(null);
+  const [sellerProfile, setSellerProfile] = useState<SellerProfile | null>(() => initialProfile);
 
   useEffect(() => {
     sellerApi
       .getProfile()
-      .then((res) => setSellerProfile(res.data.data.seller))
+      .then((res) => {
+        const profile = res.data.data.seller;
+        setSellerProfile(profile);
+        writeSellerProfileSnapshot(user?.id, profile);
+      })
       .catch(() => {});
-  }, []);
+
+    const sellerRoutes = [
+      '/seller',
+      '/seller/deliveries',
+      '/seller/orders',
+      '/seller/listings',
+      '/seller/messages',
+      '/seller/offers',
+      '/seller/deals',
+      '/seller/post-ad',
+      '/seller/payments',
+      '/seller/leads',
+    ];
+    const timers: number[] = [];
+    sellerRoutes.forEach((route, idx) => {
+      timers.push(window.setTimeout(() => prefetchRoute(route), idx * 45));
+    });
+    timers.push(
+      window.setTimeout(() => {
+        void Promise.allSettled([
+          sellerApi.getDashboard(),
+          deliveryApi.getSellerDeliveryDashboard({ tab: 'AWAITING_ASSIGNMENT', page: 1, limit: 12 }),
+        ]);
+      }, 180)
+    );
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [user?.id]);
 
   const isSellerApproved =
     sellerProfile === null

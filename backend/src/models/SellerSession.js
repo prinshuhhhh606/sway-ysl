@@ -34,4 +34,7 @@ const sellerSessionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+sellerSessionSchema.index({ userId: 1, deviceFingerprint: 1 });
+sellerSessionSchema.index({ userId: 1, createdAt: -1 });
+
 export const SellerSession = mongoose.model('SellerSession', sellerSessionSchema);

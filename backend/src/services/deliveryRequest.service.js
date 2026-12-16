@@ -16,6 +16,7 @@ import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ensureDefaultCatalog } from '../config/seedDefaults.js';
+import { getFastCache, setFastCache } from '../utils/fastCache.js';
 import { createNotification } from './notification.service.js';
 import { emitAdminEvent, emitToUser } from '../socket/index.js';
 import {
@@ -44,7 +45,7 @@ function resolveActorSellerId(actorUser, sellerTenantId = null) {
   return sellerTenantId ? sellerTenantId.toString() : actorUser._id.toString();
 }
 
-function sanitizeDeliveryRequestForViewer(doc, viewerUserId, viewerRole = '', vehicleMap = null) {
+export function sanitizeDeliveryRequestForViewer(doc, viewerUserId, viewerRole = '', vehicleMap = null) {
   if (!doc) return null;
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
   const isBuyer =
@@ -82,7 +83,7 @@ function sanitizeDeliveryRequestForViewer(doc, viewerUserId, viewerRole = '', ve
 // @layer   Service Helper
 // @access  Internal
 // Ye helper delivery requests ke vehicle keys ke liye ek single query me Vehicle specs load karta hai.
-async function loadVehicleDetailsMap(docs = []) {
+export async function loadVehicleDetailsMap(docs = []) {
   const types = Array.from(
     new Set(
       docs
@@ -91,10 +92,25 @@ async function loadVehicleDetailsMap(docs = []) {
     )
   );
   if (types.length === 0) return new Map();
-  const vehicles = await Vehicle.find({ type: { $in: types } })
+
+  let fullMap = getFastCache('deliveryVehicles:catalogMap');
+  if (!fullMap) {
+    const vehicles = await Vehicle.find({})
+      .select('type name tagline description imageUrl maxWeightKg maxDimensionsCm')
+      .lean();
+    fullMap = new Map(vehicles.map((v) => [v.type, v]));
+    if (fullMap.size > 0) {
+      setFastCache('deliveryVehicles:catalogMap', fullMap, 60000);
+    }
+  }
+  const missingTypes = types.filter((t) => !fullMap.has(t));
+  if (missingTypes.length === 0) return fullMap;
+
+  const extra = await Vehicle.find({ type: { $in: missingTypes } })
     .select('type name tagline description imageUrl maxWeightKg maxDimensionsCm')
     .lean();
-  return new Map(vehicles.map((v) => [v.type, v]));
+  for (const v of extra) fullMap.set(v.type, v);
+  return fullMap;
 }
 
 // @desc    Normalize and extract customer-selected vehicle type from vehicleCategory/vehicleType/preferredVehicle
@@ -831,7 +847,8 @@ export async function listBuyerDeliveryRequests(buyerId) {
       'assignedDeliveryPartnerId',
       'fullName vehicleType vehicleModel registrationNumber verificationStatus isOnline isAvailable ratingAverage'
     )
-    .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId statusHistory');
+    .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId statusHistory')
+    .lean();
   const vehicleMap = await loadVehicleDetailsMap(docs);
   return docs.map((d) => sanitizeDeliveryRequestForViewer(d, buyerId, 'BUYER', vehicleMap));
 }
@@ -853,7 +870,8 @@ export async function listSellerDeliveryRequests(sellerId) {
       'assignedDeliveryPartnerId',
       'fullName vehicleType vehicleModel registrationNumber verificationStatus isOnline isAvailable ratingAverage'
     )
-    .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId statusHistory');
+    .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId statusHistory')
+    .lean();
   const vehicleMap = await loadVehicleDetailsMap(docs);
   return docs.map((d) => sanitizeDeliveryRequestForViewer(d, sellerId, 'SELLER', vehicleMap));
 }

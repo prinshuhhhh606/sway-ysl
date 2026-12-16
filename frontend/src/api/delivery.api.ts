@@ -14,6 +14,8 @@ import type {
   OrderItem,
   OrderTrackingResponse,
   RejectedAssignmentItem,
+  SellerDeliveryDashboardResponse,
+  SellerDeliveryTab,
 } from '../types/seller.types';
 
 export interface AddressLocationPayload {
@@ -233,6 +235,15 @@ export const deliveryApi = {
     apiClient.get<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(`/delivery/${deliveryId}`),
 
   // Seller Delivery Queue & Manual Assignment
+  getSellerDeliveryDashboard: (params?: {
+    tab?: SellerDeliveryTab;
+    page?: number;
+    limit?: number;
+  }) =>
+    apiClient.get<ApiEnvelope<SellerDeliveryDashboardResponse>>('/delivery/seller/dashboard', {
+      params,
+    }),
+
   getSellerDeliveries: () =>
     apiClient.get<ApiEnvelope<{ deliveries: DeliveryBookingItem[] }>>('/delivery/seller/orders'),
 

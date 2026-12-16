@@ -59,23 +59,35 @@ export async function recordLoginSessionAndAlerts({
   ip = '',
   rememberMe = false,
   isNewAccount = false,
+  sessionId: providedSessionId = '',
+  sellerDoc = null,
+  verificationDoc = null,
 }) {
-  const sessionId = crypto.randomUUID();
+  const sessionId = providedSessionId || crypto.randomUUID();
   const fingerprint = crypto
     .createHash('sha256')
     .update(`${userId}:${userAgent}`)
     .digest('hex')
     .slice(0, 16);
 
-  const existingSameDevice = await SellerSession.exists({
-    userId,
-    deviceFingerprint: fingerprint,
-  });
-  const priorSessionCount = await SellerSession.countDocuments({ userId });
-  const isNewDevice = !isNewAccount && priorSessionCount > 0 && !existingSameDevice;
+  const [existingSameDevice, hasPriorSession] = await Promise.all([
+    SellerSession.exists({ userId, deviceFingerprint: fingerprint }),
+    isNewAccount ? Promise.resolve(null) : SellerSession.exists({ userId }),
+  ]);
+  const isNewDevice = !isNewAccount && Boolean(hasPriorSession) && !existingSameDevice;
   const isSuspicious = Boolean(isNewDevice);
 
-  const session = await SellerSession.create({
+  const securityEvent = {
+    event: isNewAccount ? 'SELLER_REGISTERED' : isNewDevice ? 'NEW_DEVICE_LOGIN' : 'LOGIN_SUCCESS',
+    severity: isNewDevice ? 'WARNING' : 'INFO',
+    ip,
+    device: userAgent.slice(0, 120),
+    details: isNewDevice
+      ? 'Signed in from a previously unseen device/browser'
+      : 'Authenticated session started',
+  };
+
+  const sessionPromise = SellerSession.create({
     userId,
     sellerId,
     sessionId,
@@ -91,32 +103,38 @@ export async function recordLoginSessionAndAlerts({
     lastActiveAt: new Date(),
   });
 
-  const ver = await ensureSellerVerification(userId);
-  if (ver) {
-    ver.securityEvents.unshift({
-      event: isNewAccount ? 'SELLER_REGISTERED' : isNewDevice ? 'NEW_DEVICE_LOGIN' : 'LOGIN_SUCCESS',
-      severity: isNewDevice ? 'WARNING' : 'INFO',
-      ip,
-      device: userAgent.slice(0, 120),
-      details: isNewDevice
-        ? 'Signed in from a previously unseen device/browser'
-        : 'Authenticated session started',
-    });
-    ver.securityEvents = ver.securityEvents.slice(0, 30);
-    await ver.save();
-  }
+  const verificationUpdatePromise = verificationDoc?._id
+    ? SellerVerification.updateOne(
+        { _id: verificationDoc._id },
+        {
+          $push: {
+            securityEvents: {
+              $each: [securityEvent],
+              $position: 0,
+              $slice: 30,
+            },
+          },
+        }
+      )
+    : ensureSellerVerification(userId, sellerDoc).then((ver) => {
+        if (!ver) return null;
+        ver.securityEvents.unshift(securityEvent);
+        ver.securityEvents = ver.securityEvents.slice(0, 30);
+        return ver.save();
+      });
 
-  if (isNewDevice) {
-    await createNotification({
-      userId,
-      type: NOTIFICATION_TYPES.SUSPICIOUS_LOGIN,
-      title: 'New device login detected',
-      body: `A new sign-in occurred from ${userAgent.slice(0, 60)}. Review Active Sessions if this wasn't you.`,
-      link: '/seller/settings',
-      metadata: { sessionId, ip },
-    });
-  }
+  const alertPromise = isNewDevice
+    ? createNotification({
+        userId,
+        type: NOTIFICATION_TYPES.SUSPICIOUS_LOGIN,
+        title: 'New device login detected',
+        body: `A new sign-in occurred from ${userAgent.slice(0, 60)}. Review Active Sessions if this wasn't you.`,
+        link: '/seller/settings',
+        metadata: { sessionId, ip },
+      })
+    : Promise.resolve(null);
 
+  const [session] = await Promise.all([sessionPromise, verificationUpdatePromise, alertPromise]);
   return session;
 }
 

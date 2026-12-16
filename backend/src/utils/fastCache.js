@@ -174,7 +174,10 @@ export function invalidateCacheOnMutation(req, res, next) {
         p.includes('/store') ||
         p.includes('/categories') ||
         p.includes('/promotions') ||
-        p.includes('/marketing')
+        p.includes('/marketing') ||
+        p.includes('/deals') ||
+        p.includes('/messages') ||
+        p.includes('/payments')
       ) {
         invalidateCacheByPrefix([
           'listings:',
@@ -187,14 +190,18 @@ export function invalidateCacheOnMutation(req, res, next) {
           'public:',
           'excluded:',
           'deliveryVehicles:',
+          'seller:dashboard:',
+          'seller:deliveryDash:',
         ]);
-      } else if (p.includes('/customer') || p.includes('/delivery')) {
+      } else if (p.includes('/customer') || p.includes('/delivery') || p.includes('/delivery-requests')) {
         invalidateCacheByPrefix([
           'discover:',
           'store:',
           'listings:',
           'excluded:',
           'deliveryVehicles:',
+          'seller:dashboard:',
+          'seller:deliveryDash:',
         ]);
       }
     }
