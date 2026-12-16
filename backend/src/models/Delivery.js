@@ -66,12 +66,14 @@ export const DELIVERY_PAYMENT_STATUSES = Object.freeze({
 // Ye sub-schema Delivery model ke 'status timeline audit log' operation se related hai — har status change ka actor, role, note aur coordinates record karta hai.
 const deliveryHistorySchema = new mongoose.Schema(
   {
+    previousStatus: { type: String, trim: true, default: '' },
     status: { type: String, required: true },
     note: { type: String, trim: true, default: '', maxlength: 400 },
     actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     actorRole: { type: String, default: 'SYSTEM' },
     lat: { type: Number, default: null },
     lng: { type: Number, default: null },
+    timestamp: { type: Date, default: Date.now },
     createdAt: { type: Date, default: Date.now },
   },
   { _id: false }

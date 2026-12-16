@@ -59,3 +59,20 @@ export const apiRateLimiter = rateLimit({
     message: 'Too many requests. Please slow down.',
   },
 });
+
+// @desc    Strict brute-force limiter for Delivery Pickup & Doorstep OTP verification attempts
+// @layer   Middleware
+// @access  Private (Participant)
+// Ye rate limiter pickup aur delivery OTP verification par brute-force attempts rokta hai.
+export const otpRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  message: {
+    success: false,
+    statusCode: 429,
+    message: 'Too many OTP verification attempts. Please wait before trying again.',
+  },
+});

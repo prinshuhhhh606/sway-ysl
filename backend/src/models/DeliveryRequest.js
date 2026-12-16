@@ -96,6 +96,7 @@ const partyConfirmationSchema = new mongoose.Schema(
 
 const statusHistorySchema = new mongoose.Schema(
   {
+    previousStatus: { type: String, default: '' },
     status: { type: String, required: true },
     changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     role: { type: String, default: 'SYSTEM' },

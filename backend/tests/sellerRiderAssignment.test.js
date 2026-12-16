@@ -23,6 +23,7 @@ const { DeliveryAssignment, DELIVERY_ASSIGNMENT_STATUSES } = await import('../sr
 const { DeliveryRequest, DELIVERY_REQUEST_STATUSES } = await import('../src/models/DeliveryRequest.js');
 const { DeliveryBoy, RIDER_VERIFICATION_STATUSES } = await import('../src/models/DeliveryBoy.js');
 const { DeliveryPricing } = await import('../src/models/DeliveryPricing.js');
+const { Notification } = await import('../src/models/Notification.js');
 const { resetSeedCache } = await import('../src/config/seedDefaults.js');
 const { seedDevDeliveryBoys } = await import('../src/scripts/seedDevDeliveryBoys.js');
 
@@ -746,5 +747,179 @@ describe('SWAYYSL Seller-Controlled Manual Delivery Boy Assignment System', () =
       .send({ riderId: vijay.riderId, reason: 'Car needed for iMac safety' });
     assert.equal(assignRes.status, 200);
     assert.equal(assignRes.body.data.delivery.status, DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED);
+  });
+
+  it('enforces OTP expiry/attempt lockout, step-skip guards, zero OTP leaks in notifications, Seller pickup confirmation & previousStatus history', async () => {
+    const { adminToken } = await setupAdmin();
+    const { sellerToken, sellerUser, listing } = await createSellerWithListing({
+      name: 'Audit Seller',
+      email: 'audit.seller@swayysl.in',
+      phone: '+919826301010',
+      title: 'Mechanical Keyboard Pro',
+      price: 8500,
+    });
+    const { sellerToken: wrongSellerToken } = await createSellerWithListing({
+      name: 'Wrong Audit Seller',
+      email: 'wrong.audit.seller@swayysl.in',
+      phone: '+919826302020',
+      title: 'Mouse Pad',
+      price: 900,
+    });
+    const buyer = await registerUser({
+      name: 'Audit Buyer',
+      email: 'audit.buyer@swayysl.in',
+      phone: '+919826303030',
+    });
+
+    const rahul = await registerApproveAndSetRiderOnline(adminToken, {
+      fullName: 'Rahul Audit',
+      email: 'rahul.audit@swayysl.in',
+      phone: '+919800300001',
+      vehicleType: 'BIKE',
+      vehicleModel: 'Honda Shine',
+      registrationNumber: 'MP09BK7777',
+      maxWeightKg: 15,
+      documentNumber: 'MP09DL7777',
+      lat: 22.72,
+      lng: 75.858,
+    });
+
+    const ptb = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: listing._id.toString() });
+    assert.equal(ptb.status, 201);
+
+    const reqRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: ptb.body.data.order._id,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'BIKE',
+        deliveryAddress: {
+          fullName: 'Audit Buyer',
+          phone: '9826303030',
+          addressLine: '12AB Scheme 78',
+          city: 'Indore',
+          postalCode: '452010',
+        },
+      });
+    assert.equal(reqRes.status, 201);
+    const reqId = reqRes.body.data.deliveryRequest._id;
+
+    // Seller sees masked contact & product details safely
+    const sellerReqs = await request(app)
+      .get('/api/delivery-requests/seller')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(sellerReqs.status, 200);
+    assert.ok(sellerReqs.body.data.deliveryRequests[0].buyerContactMasked.endsWith('3030'));
+    assert.equal(sellerReqs.body.data.deliveryRequests[0].buyerId.phone, undefined);
+
+    const assignRes = await request(app)
+      .post(`/api/delivery-requests/${reqId}/assign-rider`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ riderId: rahul.riderId });
+    assert.equal(assignRes.status, 200);
+    const deliveryId = assignRes.body.data.delivery._id;
+
+    const accRes = await request(app)
+      .post(`/api/delivery/${deliveryId}/accept`)
+      .set('Authorization', `Bearer ${rahul.token}`);
+    assert.equal(accRes.status, 200);
+
+    // Skipping straight to OUT_FOR_DELIVERY or DELIVERED before PICKED_UP MUST fail cleanly (400)
+    const skipTransit = await request(app)
+      .post(`/api/delivery/${deliveryId}/transit`)
+      .set('Authorization', `Bearer ${rahul.token}`)
+      .send({ status: 'OUT_FOR_DELIVERY' });
+    assert.equal(skipTransit.status, 400);
+
+    const skipDeliverOtp = await request(app)
+      .post(`/api/delivery/${deliveryId}/verify-otp`)
+      .set('Authorization', `Bearer ${rahul.token}`)
+      .send({ otp: '123456' });
+    assert.equal(skipDeliverOtp.status, 400);
+
+    // Fetch real Seller Pickup OTP from authenticated Seller endpoint
+    const sellerView = await request(app)
+      .get(`/api/delivery/${deliveryId}`)
+      .set('Authorization', `Bearer ${sellerToken}`);
+    const pickupOtp = sellerView.body.data.delivery.pickupOtp;
+    assert.match(pickupOtp, /^[0-9]{6}$/);
+
+    // Seller notification must NOT contain plaintext OTP
+    const sellerNotif = await Notification.findOne({
+      userId: sellerUser.id,
+      category: 'DELIVERY',
+    }).sort({ createdAt: -1 });
+    assert.ok(sellerNotif);
+    assert.equal(String(sellerNotif.metadata?.deliveryId), deliveryId);
+    assert.equal(sellerNotif.metadata?.pickupOtp, undefined);
+    assert.ok(!sellerNotif.body.includes(pickupOtp), 'Seller notification body must not embed plaintext Pickup OTP');
+
+    // Expired OTP check -> 400
+    await Delivery.updateOne(
+      { _id: deliveryId },
+      { $set: { pickupOtpExpiresAt: new Date(Date.now() - 60000) } }
+    );
+    const expiredAttempt = await request(app)
+      .post(`/api/delivery/${deliveryId}/seller-confirm-pickup`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ otp: pickupOtp });
+    assert.equal(expiredAttempt.status, 400);
+
+    // Restore valid expiry & verify 5 wrong attempts lock out 6th attempt with 429
+    await Delivery.updateOne(
+      { _id: deliveryId },
+      { $set: { pickupOtpExpiresAt: new Date(Date.now() + 600000), pickupOtpAttempts: 0 } }
+    );
+    for (let i = 0; i < 5; i += 1) {
+      const bad = await request(app)
+        .post(`/api/delivery/${deliveryId}/pickup`)
+        .set('Authorization', `Bearer ${rahul.token}`)
+        .send({ otp: '000000' });
+      assert.equal(bad.status, 400);
+    }
+    const lockedAttempt = await request(app)
+      .post(`/api/delivery/${deliveryId}/pickup`)
+      .set('Authorization', `Bearer ${rahul.token}`)
+      .send({ otp: pickupOtp });
+    assert.equal(lockedAttempt.status, 429);
+
+    // Unauthorized seller blocked from confirming pickup OTP -> 403
+    await Delivery.updateOne({ _id: deliveryId }, { $set: { pickupOtpAttempts: 0 } });
+    const wrongSellerConfirm = await request(app)
+      .post(`/api/delivery/${deliveryId}/seller-confirm-pickup`)
+      .set('Authorization', `Bearer ${wrongSellerToken}`)
+      .send({ otp: pickupOtp });
+    assert.equal(wrongSellerConfirm.status, 403);
+
+    // Owning Seller confirms Pickup OTP directly -> PICKED_UP cleanly + statusHistory captures previousStatus!
+    const sellerConfirm = await request(app)
+      .post(`/api/delivery/${deliveryId}/seller-confirm-pickup`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ otp: pickupOtp });
+    assert.equal(sellerConfirm.status, 200);
+    assert.equal(sellerConfirm.body.data.delivery.status, DELIVERY_STATUSES.PICKED_UP);
+    const lastHist = sellerConfirm.body.data.delivery.statusHistory.slice(-1)[0];
+    assert.equal(lastHist.previousStatus, DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED);
+    assert.equal(lastHist.status, DELIVERY_STATUSES.PICKED_UP);
+
+    // Buyer sees Delivery OTP in authenticated tracking, while notification must NOT expose plaintext Delivery OTP
+    const buyerTracking = await request(app)
+      .get(`/api/delivery/${deliveryId}`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    const buyerDeliveryOtp = buyerTracking.body.data.delivery.deliveryOtp;
+    assert.match(buyerDeliveryOtp, /^[0-9]{6}$/);
+
+    const buyerNotif = await Notification.findOne({
+      userId: buyer.user.id,
+      category: 'DELIVERY',
+    }).sort({ createdAt: -1 });
+    assert.ok(buyerNotif);
+    assert.equal(String(buyerNotif.metadata?.deliveryId), deliveryId);
+    assert.equal(buyerNotif.metadata?.deliveryOtp, undefined);
+    assert.ok(!buyerNotif.body.includes(buyerDeliveryOtp), 'Buyer notification body must not embed plaintext Delivery OTP');
   });
 });

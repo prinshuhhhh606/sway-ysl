@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { ApiError } from '../utils/ApiError.js';
 import { authenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
-import { authRateLimiter } from '../middleware/rateLimit.middleware.js';
+import { authRateLimiter, otpRateLimiter } from '../middleware/rateLimit.middleware.js';
 import { authorizeRoles, requireApprovedRider, requireApprovedSeller } from '../middleware/role.middleware.js';
 import { requireCustomerPanel } from '../middleware/panel.middleware.js';
 import { requireAdminPermission } from '../middleware/adminPermission.middleware.js';
@@ -257,14 +257,14 @@ router.post('/:id/cancel', deliveryController.cancelBooking);
 router.post('/:id/accept', requireApprovedRider, deliveryController.acceptRequest);
 router.post('/:id/reject', requireApprovedRider, validate(reasonSchema), deliveryController.rejectRequest);
 router.post('/:id/reached-pickup', requireApprovedRider, deliveryController.markReachedPickup);
-router.post('/:id/pickup', requireApprovedRider, validate(otpSchema), deliveryController.confirmPickup);
+router.post('/:id/pickup', requireApprovedRider, otpRateLimiter, validate(otpSchema), deliveryController.confirmPickup);
 router.post('/:id/transit', requireApprovedRider, deliveryController.markInTransit);
 router.post('/:id/reached-customer', requireApprovedRider, (req, _res, next) => {
   req.body = { ...(req.body || {}), status: DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION };
   next();
 }, deliveryController.markInTransit);
 router.post('/:id/location', requireApprovedRider, validate(locationUpdateSchema), deliveryController.updateLocation);
-router.post('/:id/verify-otp', requireApprovedRider, validate(otpSchema), deliveryController.verifyOtpComplete);
+router.post('/:id/verify-otp', requireApprovedRider, otpRateLimiter, validate(otpSchema), deliveryController.verifyOtpComplete);
 
 const requireSellerDeliveryControl = [
   resolveSellerTenant,
@@ -326,6 +326,14 @@ router.post(
   '/:id/ready-for-pickup',
   ...requireSellerDeliveryControl,
   deliveryController.markSellerReadyForPickup
+);
+
+router.post(
+  '/:id/seller-confirm-pickup',
+  ...requireSellerDeliveryControl,
+  otpRateLimiter,
+  validate(otpSchema),
+  deliveryController.sellerConfirmPickupOtp
 );
 
 router.post(

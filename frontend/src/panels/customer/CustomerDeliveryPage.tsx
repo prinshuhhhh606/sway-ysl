@@ -2255,9 +2255,44 @@ export function CustomerDeliveryPage() {
 
                           {activeOrderDeliveryRequest.deliveryStatus === 'PENDING_SELLER_CONFIRMATION' && (
                             <p className="text-amber-700 font-semibold">
-                              Waiting for Seller confirmation. Checkout unlocks as soon as Seller confirms.
+                              Waiting for Seller confirmation &amp; manual Delivery Boy assignment.
                             </p>
                           )}
+
+                          {activeOrderDeliveryRequest.assignedDeliveryPartnerId &&
+                            typeof activeOrderDeliveryRequest.assignedDeliveryPartnerId === 'object' && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                                <div>
+                                  <p className="font-bold text-emerald-900">
+                                    Assigned Delivery Boy:{' '}
+                                    {activeOrderDeliveryRequest.assignedDeliveryPartnerId.fullName}
+                                  </p>
+                                  <p className="text-[11px] text-emerald-800">
+                                    {activeOrderDeliveryRequest.assignedDeliveryPartnerId.vehicleType.replace(/_/g, ' ')} ·{' '}
+                                    <span className="font-mono font-bold">
+                                      {activeOrderDeliveryRequest.assignedDeliveryPartnerId.registrationNumber}
+                                    </span>
+                                  </p>
+                                </div>
+                                {activeOrderDeliveryRequest.deliveryBookingId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const bid =
+                                        typeof activeOrderDeliveryRequest.deliveryBookingId === 'object' &&
+                                        activeOrderDeliveryRequest.deliveryBookingId
+                                          ? activeOrderDeliveryRequest.deliveryBookingId._id
+                                          : String(activeOrderDeliveryRequest.deliveryBookingId || '');
+                                      if (bid) setSelectedBookingId(bid);
+                                      setActiveTab('ACTIVE');
+                                    }}
+                                    className="rounded-full bg-emerald-700 px-3.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800"
+                                  >
+                                    Open Live Tracking -&gt;
+                                  </button>
+                                )}
+                              </div>
+                            )}
 
                           {['REJECTED', 'SELLER_REJECTED'].includes(activeOrderDeliveryRequest.deliveryStatus) && (
                             <p className="text-red-700 font-semibold">

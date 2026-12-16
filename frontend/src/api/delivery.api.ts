@@ -287,6 +287,12 @@ export const deliveryApi = {
       { note }
     ),
 
+  sellerConfirmPickupOtp: (deliveryId: string, payload: { otp: string }) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/seller-confirm-pickup`,
+      payload
+    ),
+
   // Rider / Delivery Boy Panel
   applyRiderPublic: (formOrPayload: FormData | Record<string, unknown>) =>
     formOrPayload instanceof FormData

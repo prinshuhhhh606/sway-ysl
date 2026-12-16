@@ -1003,6 +1003,7 @@ export interface DeliveryBookingItem {
   status: DeliveryStatusType;
   pickupOtp?: string;
   deliveryOtp?: string;
+  buyerContactMasked?: string;
   riderEarning?: number;
   platformDeliveryFee?: number;
   pickedUpAt?: string | null;
@@ -1019,7 +1020,7 @@ export interface DeliveryBookingItem {
   cancellationReason?: string;
   failureReason?: string;
   proofNote?: string;
-  statusHistory: Array<{ status: string; note: string; actorRole?: string; createdAt: string }>;
+  statusHistory: Array<{ previousStatus?: string; status: string; note: string; actorRole?: string; createdAt: string }>;
   createdAt: string;
 }
 
@@ -1185,6 +1186,7 @@ export interface DeliveryRequestItem {
   pickupSchedule?: { preferredDate?: string; timeSlot?: string; notes?: string; confirmedAt?: string | null };
   mutualArrangement?: { meetingLocation?: string; proposedDate?: string; proposedTime?: string; lastProposedBy?: 'BUYER' | 'SELLER' | null; notes?: string; confirmedAt?: string | null };
   pickupOtp?: string;
+  buyerContactMasked?: string;
   pickupOtpVerifiedAt?: string | null;
   rejectionReason?: string;
   cancellationReason?: string;

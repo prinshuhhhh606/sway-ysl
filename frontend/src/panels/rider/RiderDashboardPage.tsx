@@ -584,18 +584,18 @@ export function RiderDashboardPage() {
                         runAction(
                           d._id,
                           async () => {
-                            await deliveryApi.markReachedPickup(d._id, {
-                              lat: Number(gpsLat) || undefined,
-                              lng: Number(gpsLng) || undefined,
-                            });
-                          },
-                          'Marked arrived at Seller pickup location.'
-                        )
-                      }
-                      className="rounded-full bg-zinc-900 px-4 py-2 text-xs font-bold text-white hover:bg-zinc-800 disabled:opacity-60"
-                    >
-                      Confirm Arrival at Seller
-                    </button>
+                              await deliveryApi.markReachedPickup(d._id, {
+                                lat: Number(gpsLat) || undefined,
+                                lng: Number(gpsLng) || undefined,
+                              });
+                            },
+                            'Marked arrived at Seller pickup! Ask Seller to view or verify Pickup OTP.'
+                          )
+                        }
+                        className="rounded-full bg-zinc-900 px-4 py-2 text-xs font-bold text-white hover:bg-zinc-800 disabled:opacity-60"
+                      >
+                        Confirm Arrival &amp; Request Pickup OTP
+                      </button>
                   )}
 
                   {['ASSIGNMENT_ACCEPTED', 'RIDER_ACCEPTED', 'PICKUP_PENDING', 'REACHED_PICKUP'].includes(d.status) && (

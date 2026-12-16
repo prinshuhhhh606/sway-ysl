@@ -58,11 +58,38 @@ export const register = asyncHandler(async (req, res) => {
 // @route   POST /api/auth/login
 // @access  Public
 // Ye function auth controller ke 'login' operation se related hai — email/password verify karke unified user profile aur fresh tokens issue karta hai.
+
 export const login = asyncHandler(async (req, res) => {
-  const result = await authService.loginUser(req.body);
+  const { email, phone, password } = req.body;
+
+  // 1. Required field validation
+  if ((!email?.trim() && !phone?.trim()) || !password?.trim()) {
+    return res.status(400).json({
+      success: false,
+      statusCode: 400,
+      message: 'Email or phone and password are required',
+    });
+  }
+
+  // 2. Normalize login credentials
+  const credentials = {
+    ...(email?.trim() && {
+      email: email.trim().toLowerCase(),
+    }),
+    ...(phone?.trim() && {
+      phone: phone.trim(),
+    }),
+    password,
+  };
+
+  // 3. Authenticate user through service
+  const result = await authService.loginUser(credentials);
+
+  // 4. Set refresh token in secure HTTP-only cookie
   setRefreshCookie(res, result.refreshToken);
 
-  res.status(200).json(
+  // 5. Send successful response
+  return res.status(200).json(
     new ApiResponse(
       200,
       {

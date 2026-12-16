@@ -65,9 +65,14 @@ function sanitizeDeliveryRequestForViewer(doc, viewerUserId, viewerRole = '', ve
   const resolvedVehicleType = obj.approvedVehicle || obj.preferredVehicle || obj.vehicleCategory || null;
   const vehicleDetails =
     resolvedVehicleType && vehicleMap instanceof Map ? vehicleMap.get(resolvedVehicleType) || null : null;
+  const buyerPhoneRaw = obj.buyerId?.phone || obj.deliveryAddress?.phone || '';
+  if (obj.buyerId && typeof obj.buyerId === 'object' && obj.buyerId.phone !== undefined) {
+    delete obj.buyerId.phone;
+  }
   return {
     ...obj,
     vehicleType: resolvedVehicleType,
+    buyerContactMasked: maskPhone(buyerPhoneRaw),
     ...(vehicleDetails ? { vehicleDetails } : {}),
     ...(pickupOtp ? { pickupOtp } : {}),
   };
@@ -791,7 +796,7 @@ export async function listSellerDeliveryRequests(sellerId) {
     .sort({ createdAt: -1 })
     .populate('orderId', 'orderNumber status paymentStatus totalAmount itemPrice')
     .populate('listingId', 'title price images category location')
-    .populate('buyerId', 'name location.city')
+    .populate('buyerId', 'name phone location.city')
     .populate(
       'assignedDeliveryPartnerId',
       'fullName vehicleType vehicleModel registrationNumber verificationStatus isOnline isAvailable ratingAverage'

@@ -379,6 +379,20 @@ export const markSellerReadyForPickup = asyncHandler(async (req, res) => {
   res.status(200).json(new ApiResponse(200, { delivery }, 'Product marked ready for rider pickup'));
 });
 
+// @desc    Allow owning Seller (or Admin/Staff) to verify Pickup OTP directly at handover
+// @route   POST /api/delivery/:id/seller-confirm-pickup
+// @access  Private (Approved Order Seller / Staff / Admin)
+// Ye controller Seller dwara Pickup OTP enter karke parcel PICKED_UP confirm karne deta hai.
+export const sellerConfirmPickupOtp = asyncHandler(async (req, res) => {
+  const delivery = await deliveryService.sellerConfirmPickupOtp(
+    req.params.id,
+    req.sellerTenantId || req.user._id,
+    req.user,
+    req.body || {}
+  );
+  res.status(200).json(new ApiResponse(200, { delivery }, 'Seller verified pickup OTP; parcel marked PICKED_UP'));
+});
+
 // @desc    Accept or reject incoming customer delivery request from owning Seller Panel
 // @route   POST /api/delivery/:id/seller-accept | /api/delivery/:id/seller-reject
 // @access  Private (Approved Order Seller / Admin)

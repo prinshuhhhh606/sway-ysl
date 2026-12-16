@@ -121,6 +121,7 @@ async function verifyRazorpayPaymentViaApi(razorpayPaymentId) {
 async function syncLinkedRequestAndAssignment(
   delivery,
   {
+    previousStatus = '',
     requestStatus,
     assignmentStatus,
     actorId = null,
@@ -144,6 +145,7 @@ async function syncLinkedRequestAndAssignment(
         ? {
             $push: {
               statusHistory: {
+                previousStatus: previousStatus || '',
                 status: requestStatus || delivery.status,
                 changedBy: actorId,
                 role: actorRole,
@@ -202,6 +204,13 @@ export function serializeDeliveryForActor(doc, actorRole = 'BUYER') {
 
   if (obj.pickup) delete obj.pickup.phone;
   if (obj.dropoff) delete obj.dropoff.phone;
+  const buyerPhoneRaw = obj.buyerId?.phone || '';
+  if (obj.buyerId && typeof obj.buyerId === 'object' && obj.buyerId.phone !== undefined) {
+    delete obj.buyerId.phone;
+  }
+  if (actorRole === 'SELLER' || actorRole === 'ADMIN') {
+    obj.buyerContactMasked = obj.dropoff?.maskedPhone || maskPhone(buyerPhoneRaw);
+  }
 
   if (actorRole === 'SELLER' || actorRole === 'ADMIN') {
     if (pickupOtp) obj.pickupOtp = pickupOtp;
@@ -1312,7 +1321,7 @@ export async function listSellerDeliveries(sellerTenantId) {
     .sort({ createdAt: -1 })
     .populate('listingId', 'title price images status location.city')
     .populate('orderId', 'orderNumber status paymentStatus itemPrice totalAmount deliveryCharges')
-    .populate('buyerId', 'name profileImage location.city')
+    .populate('buyerId', 'name phone profileImage location.city')
     .populate('riderId', 'fullName profileImage vehicleType vehicleModel registrationNumber ratingAverage phone');
 
   return deliveries.map((d) => serializeDeliveryForActor(d, 'SELLER'));
@@ -1805,10 +1814,12 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
       },
       $push: {
         statusHistory: {
+          previousStatus: existingDelivery.status,
           status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
           note: `Delivery Boy ${rider.fullName} (${rider.registrationNumber}) accepted the assignment`,
           actorId: riderUser._id,
           actorRole: 'RIDER',
+          timestamp: now,
           createdAt: now,
         },
       },
@@ -1840,9 +1851,9 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
       type: NOTIFICATION_TYPES.RIDER_ACCEPTED,
       category: 'DELIVERY',
       title: `Delivery Boy Accepted (${updated.bookingNumber})`,
-      body: `${rider.fullName} (${rider.vehicleType}, ${rider.registrationNumber}) is heading for pickup. Pickup OTP: ${pickupOtp}`,
+      body: `${rider.fullName} (${rider.vehicleType}, ${rider.registrationNumber}) is heading for pickup. Open Pickup & Deliveries to view your Seller Pickup OTP.`,
       link: '/seller/deliveries',
-      metadata: { deliveryId: updated._id, pickupOtp },
+      metadata: { deliveryId: updated._id },
     }),
     createNotification({
       userId: updated.buyerId,
@@ -1870,13 +1881,12 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
     assignedAt: updated.assignedAt,
   };
   emitToDelivery(updated._id, 'delivery:rider-assigned', riderConfirmedEvent);
-  emitToUser(updated.sellerId, 'delivery:rider-assigned', { ...riderConfirmedEvent, pickupOtp });
+  emitToUser(updated.sellerId, 'delivery:rider-assigned', riderConfirmedEvent);
   emitToUser(updated.buyerId, 'delivery:rider-assigned', riderConfirmedEvent);
   emitToUser(riderUser._id, 'delivery:rider-assigned', riderConfirmedEvent);
   emitToUser(updated.sellerId, 'delivery:updated', {
     deliveryId: updated._id.toString(),
     status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
-    pickupOtp,
   });
   emitToUser(updated.buyerId, 'delivery:updated', {
     deliveryId: updated._id.toString(),
@@ -2020,25 +2030,21 @@ export async function rejectDeliveryRequest(deliveryId, riderUser, reason = '') 
   return serializeDeliveryForActor(updated, 'RIDER');
 }
 
-// @desc    Verify seller pickup OTP at handover, mark PICKED_UP, generate Buyer Delivery OTP & mark Order SHIPPED
-// @layer   Service (Rider)
-// @access  Private (Assigned Rider)
-// Ye function delivery service ke 'confirmPickupWithOtp' operation se related hai — seller OTP validate karke PICKED_UP status aur Buyer ke liye Delivery OTP generate karta hai.
-export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, lng }) {
-  const delivery = await Delivery.findById(deliveryId).select('+pickupOtpHash +pickupOtpPreview');
-  if (!delivery) throw new ApiError(404, 'Delivery booking not found');
-  if (delivery.riderUserId?.toString() !== riderUser._id.toString()) {
-    throw new ApiError(403, 'Only the assigned rider can verify pickup');
-  }
+// @desc    Core shared Seller Pickup OTP validator transitioning delivery atomically to PICKED_UP
+// @layer   Security Helper (Pickup Handover)
+// @access  Internal
+// Ye shared helper rate limit, expiry, timing-safe OTP check, atomic PICKED_UP transition aur Buyer Delivery OTP generation handle karta hai.
+async function verifyPickupOtpCore(delivery, { otp, actorUser, actorRole, lat, lng }) {
+  const prevStatus = delivery.status;
   if (
     ![
       DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
       DELIVERY_STATUSES.RIDER_ACCEPTED,
       DELIVERY_STATUSES.PICKUP_PENDING,
       DELIVERY_STATUSES.REACHED_PICKUP,
-    ].includes(delivery.status)
+    ].includes(prevStatus)
   ) {
-    throw new ApiError(400, `Cannot confirm pickup when delivery is in ${delivery.status} state`);
+    throw new ApiError(400, `Cannot confirm pickup when delivery is in ${prevStatus} state`);
   }
 
   const pricingCfg = await DeliveryPricing.findOne({ key: 'GLOBAL' });
@@ -2062,7 +2068,6 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
   const updated = await Delivery.findOneAndUpdate(
     {
       _id: delivery._id,
-      riderUserId: riderUser._id,
       status: {
         $in: [
           DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
@@ -2091,12 +2096,14 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
       },
       $push: {
         statusHistory: {
+          previousStatus: prevStatus,
           status: DELIVERY_STATUSES.PICKED_UP,
-          note: 'Pickup verified with seller OTP; product handed over to rider',
-          actorId: riderUser._id,
-          actorRole: 'RIDER',
+          note: `Pickup verified via seller OTP (${actorRole}); product handed over to rider`,
+          actorId: actorUser._id,
+          actorRole,
           lat: lat !== undefined ? Number(lat) : null,
           lng: lng !== undefined ? Number(lng) : null,
+          timestamp: now,
           createdAt: now,
         },
       },
@@ -2108,10 +2115,11 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
   }
 
   await syncLinkedRequestAndAssignment(updated, {
+    previousStatus: prevStatus,
     requestStatus: DELIVERY_REQUEST_STATUSES.PICKED_UP,
     assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.PICKED_UP,
-    actorId: riderUser._id,
-    actorRole: 'RIDER',
+    actorId: actorUser._id,
+    actorRole,
     note: 'Pickup verified with seller OTP; product handed over to delivery boy',
     assignmentSet: { pickupAt: now },
   });
@@ -2129,7 +2137,7 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
         statusHistory: {
           status: ORDER_STATUSES.SHIPPED,
           note: `Picked up by SWAYYSL rider (${delivery.bookingNumber})`,
-          actorId: riderUser._id,
+          actorId: actorUser._id,
           updatedAt: now,
         },
       },
@@ -2141,10 +2149,10 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
       userId: delivery.buyerId,
       type: NOTIFICATION_TYPES.DELIVERY_OTP,
       category: 'DELIVERY',
-      title: `Product picked up! Delivery OTP: ${deliveryOtp}`,
-      body: `Rider has picked up your item (${delivery.bookingNumber}). Share OTP ${deliveryOtp} only after receiving the product.`,
+      title: `Product picked up (${delivery.bookingNumber})`,
+      body: `Rider picked up your item (${delivery.bookingNumber}). Check Delivery Tracking in Customer Panel for your private Delivery OTP.`,
       link: `/buyer/delivery?booking=${delivery._id}`,
-      metadata: { deliveryId: delivery._id, deliveryOtp },
+      metadata: { deliveryId: delivery._id },
     }),
     createNotification({
       userId: delivery.sellerId,
@@ -2170,19 +2178,49 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
     liveLocation: updated.liveLocation,
   };
   emitToDelivery(delivery._id, 'delivery:picked-up', pickedEvent);
-  emitToUser(delivery.buyerId, 'delivery:picked-up', { ...pickedEvent, deliveryOtp });
+  emitToUser(delivery.buyerId, 'delivery:picked-up', pickedEvent);
   emitToUser(delivery.sellerId, 'delivery:picked-up', pickedEvent);
   emitToUser(delivery.buyerId, 'delivery:updated', {
     deliveryId: delivery._id.toString(),
     status: DELIVERY_STATUSES.PICKED_UP,
-    deliveryOtp,
   });
   emitToUser(delivery.sellerId, 'delivery:updated', {
     deliveryId: delivery._id.toString(),
     status: DELIVERY_STATUSES.PICKED_UP,
   });
 
-  return serializeDeliveryForActor(updated, 'RIDER');
+  return serializeDeliveryForActor(updated, actorRole);
+}
+
+// @desc    Verify seller pickup OTP submitted by the assigned Delivery Boy at pickup handover
+// @layer   Service (Rider)
+// @access  Private (Assigned Rider)
+// Ye function rider ke dwara Pickup OTP verify karke product PICKED_UP aur Buyer Delivery OTP generate karta hai.
+export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, lng }) {
+  const delivery = await Delivery.findById(deliveryId).select('+pickupOtpHash +pickupOtpPreview');
+  if (!delivery) throw new ApiError(404, 'Delivery booking not found');
+  if (delivery.riderUserId?.toString() !== riderUser._id.toString()) {
+    throw new ApiError(403, 'Only the assigned rider can verify pickup');
+  }
+  return verifyPickupOtpCore(delivery, { otp, actorUser: riderUser, actorRole: 'RIDER', lat, lng });
+}
+
+// @desc    Allow owning Seller (or Staff/Admin) to verify Pickup OTP directly on rider arrival
+// @layer   Service (Seller / Admin)
+// @access  Private (Approved Order Seller / Admin)
+// Ye function Seller ko rider pahunchne par seedha Pickup OTP confirm karke handover complete karne deta hai.
+export async function sellerConfirmPickupOtp(deliveryId, sellerTenantId, actorUser, { otp }) {
+  const delivery = await Delivery.findById(deliveryId).select('+pickupOtpHash +pickupOtpPreview');
+  if (!delivery) throw new ApiError(404, 'Delivery booking not found');
+  const isAdmin = actorUser.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN);
+  if (!isAdmin && delivery.sellerId.toString() !== sellerTenantId.toString()) {
+    throw new ApiError(403, 'Not authorized to verify pickup OTP for another seller’s order');
+  }
+  return verifyPickupOtpCore(delivery, {
+    otp,
+    actorUser,
+    actorRole: isAdmin ? 'ADMIN' : 'SELLER',
+  });
 }
 
 // @desc    Update rider GPS coordinates and transition transit milestones with live Socket.IO tracking broadcast
@@ -2239,6 +2277,7 @@ export async function updateDeliveryProgressAndLocation(deliveryId, riderUser, p
     normalizedNextStatus = DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION;
   }
 
+  const prevStatus = delivery.status;
   if (payload.status && payload.status !== delivery.status) {
     const allowed = ALLOWED_RIDER_PROGRESS[delivery.status] || [];
     if (!allowed.includes(payload.status) && !allowed.includes(normalizedNextStatus)) {
@@ -2246,12 +2285,14 @@ export async function updateDeliveryProgressAndLocation(deliveryId, riderUser, p
     }
     delivery.status = normalizedNextStatus;
     delivery.statusHistory.push({
+      previousStatus: prevStatus,
       status: normalizedNextStatus,
       note: payload.note || `Delivery Boy updated status to ${normalizedNextStatus}`,
       actorId: riderUser._id,
       actorRole: 'RIDER',
       lat: payload.lat !== undefined ? Number(payload.lat) : null,
       lng: payload.lng !== undefined ? Number(payload.lng) : null,
+      timestamp: now,
       createdAt: now,
     });
   }
@@ -2285,6 +2326,7 @@ export async function updateDeliveryProgressAndLocation(deliveryId, riderUser, p
     }
 
     await syncLinkedRequestAndAssignment(delivery, {
+      previousStatus: prevStatus,
       requestStatus: normalizedNextStatus,
       assignmentStatus: normalizedNextStatus,
       actorId: riderUser._id,
@@ -2292,6 +2334,18 @@ export async function updateDeliveryProgressAndLocation(deliveryId, riderUser, p
       note: payload.note || `Delivery milestone: ${normalizedNextStatus}`,
       assignmentSet,
     });
+
+    if ([DELIVERY_STATUSES.PICKUP_PENDING, DELIVERY_STATUSES.REACHED_PICKUP].includes(normalizedNextStatus)) {
+      await createNotification({
+        userId: delivery.sellerId,
+        type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+        category: 'DELIVERY',
+        title: `Delivery Boy Arrived for Pickup (${delivery.bookingNumber})`,
+        body: 'Assigned Delivery Boy reached pickup and requested Pickup OTP verification. Open Pickup & Deliveries to confirm handover.',
+        link: '/seller/deliveries',
+        metadata: { deliveryId: delivery._id },
+      }).catch(() => {});
+    }
   }
 
   const trackingPayload = {
@@ -2411,12 +2465,14 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
       },
       $push: {
         statusHistory: {
+          previousStatus: delivery.status,
           status: DELIVERY_STATUSES.DELIVERED,
           note: 'Delivery OTP verified with customer; parcel handed over successfully',
           actorId: riderUser._id,
           actorRole: 'RIDER',
           lat: lat !== undefined ? Number(lat) : null,
           lng: lng !== undefined ? Number(lng) : null,
+          timestamp: now,
           createdAt: now,
         },
       },
