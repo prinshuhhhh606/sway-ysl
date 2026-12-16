@@ -1418,7 +1418,56 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
     const prevFrontendUrls = process.env.FRONTEND_URLS;
     const prevNodeEnv = process.env.NODE_ENV;
     try {
-      process.env.FRONTEND_URLS = 'https://sway-ysl.vercel.app';
+      const { getAllowedOrigins } = await import('../src/config/cors.js');
+
+      // Localhost dev origins remain allowed when not in production
+      const devOrigins = getAllowedOrigins();
+      assert.ok(devOrigins.includes('http://localhost:5173'));
+
+      // Wildcard '*' must be stripped when credentials: true is enabled
+      process.env.FRONTEND_URLS = '*,https://sway-ysl.vercel.app';
+      process.env.NODE_ENV = 'production';
+      assert.ok(!getAllowedOrigins().includes('*'));
+      assert.ok(getAllowedOrigins().includes('https://sway-ysl.vercel.app'));
+
+      // OPTIONS preflight on /api/users/buyer-dashboard with authorization + x-skip-cache must succeed cleanly
+      const preflightRes = await request(app)
+        .options('/api/users/buyer-dashboard?full=1&city=Indore')
+        .set('Origin', 'https://sway-ysl.vercel.app')
+        .set('Access-Control-Request-Method', 'GET')
+        .set('Access-Control-Request-Headers', 'authorization,x-skip-cache,x-seller-tenant');
+      assert.equal(preflightRes.status, 204);
+      assert.equal(preflightRes.headers['access-control-allow-origin'], 'https://sway-ysl.vercel.app');
+      assert.equal(preflightRes.headers['access-control-allow-credentials'], 'true');
+      const allowHeaders = String(preflightRes.headers['access-control-allow-headers'] || '').toLowerCase();
+      assert.ok(allowHeaders.includes('x-skip-cache'));
+      assert.ok(allowHeaders.includes('authorization'));
+      assert.ok(allowHeaders.includes('x-seller-tenant'));
+      assert.ok(allowHeaders.includes('content-type'));
+
+      // Disallowed preflight origin must still be rejected
+      const blockedPreflightRes = await request(app)
+        .options('/api/users/buyer-dashboard?full=1&city=Indore')
+        .set('Origin', 'https://evil-site.example.com')
+        .set('Access-Control-Request-Method', 'GET')
+        .set('Access-Control-Request-Headers', 'authorization,x-skip-cache');
+      assert.equal(blockedPreflightRes.status, 403);
+
+      // Authenticated buyer-dashboard request with x-skip-cache from Vercel origin works end-to-end
+      const buyerCorsAuth = await registerCustomerUser({
+        name: 'Cors Buyer',
+        email: 'cors.buyer@example.com',
+        phone: '9826099112',
+      });
+      const buyerDashCorsRes = await request(app)
+        .get('/api/users/buyer-dashboard?full=1&city=Indore')
+        .set('Origin', 'https://sway-ysl.vercel.app')
+        .set('Authorization', `Bearer ${buyerCorsAuth.token}`)
+        .set('x-skip-cache', '1');
+      assert.equal(buyerDashCorsRes.status, 200);
+      assert.equal(buyerDashCorsRes.headers['access-control-allow-origin'], 'https://sway-ysl.vercel.app');
+      assert.equal(buyerDashCorsRes.headers['access-control-allow-credentials'], 'true');
+
       const allowedRes = await request(app)
         .get('/api/health')
         .set('Origin', 'https://sway-ysl.vercel.app');
@@ -1440,7 +1489,6 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
         .set('Origin', 'https://evil-site.example.com');
       assert.equal(blockedRes.status, 403);
 
-      process.env.NODE_ENV = 'production';
       const setCalls = [];
       const clearCalls = [];
       const mockRes = {

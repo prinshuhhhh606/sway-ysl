@@ -101,10 +101,20 @@ function buildGetCacheKey(url: string, config?: AxiosRequestConfig): string {
   return `${authTag}:${tenant}:${url}:${params}`;
 }
 
+function getSkipCacheHeaderValue(config?: AxiosRequestConfig): string {
+  const headers = config?.headers as
+    | (Record<string, unknown> & { get?: (name: string) => unknown })
+    | undefined;
+  if (!headers) return '';
+  if (typeof headers.get === 'function') {
+    return String(headers.get('x-skip-cache') ?? '');
+  }
+  return String(headers['x-skip-cache'] ?? headers['X-Skip-Cache'] ?? '');
+}
+
 function isCacheableGet(url: string, config?: AxiosRequestConfig): boolean {
   if (config?.responseType === 'blob') return false;
-  const headers = config?.headers as Record<string, string> | undefined;
-  if (headers?.['x-skip-cache'] === '1') return false;
+  if (getSkipCacheHeaderValue(config) === '1') return false;
   return FAST_CACHEABLE_PREFIXES.some((p) => url.startsWith(p));
 }
 

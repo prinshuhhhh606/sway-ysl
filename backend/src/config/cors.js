@@ -18,18 +18,19 @@ const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/sway-ysl(?:-[a-z0-9-]+)?\.vercel
 export function normalizeOrigin(value = '') {
   return String(value || '')
     .trim()
-    .replace(/\/+$/, '');
+    .replace(/\/+$/, '')
+    .toLowerCase();
 }
 
-// @desc    Parse comma-separated CORS origins from env variable
+// @desc    Parse comma-separated CORS origins from env variable (filtering out unsafe '*' wildcards)
 // @layer   Config Helper
 // @access  Internal
-// Ye helper FRONTEND_URL / FRONTEND_URLS csv strings ko normalized array mein split karta hai.
+// Ye helper FRONTEND_URL / FRONTEND_URLS csv strings ko normalized array mein split karta hai aur credentials ke saath unsafe '*' wildcard ko ignore karta hai.
 function splitOrigins(rawValue = '') {
   return String(rawValue || '')
     .split(',')
     .map((entry) => normalizeOrigin(entry))
-    .filter(Boolean);
+    .filter((entry) => Boolean(entry) && entry !== '*');
 }
 
 // @desc    Build allowlist of frontend origins combining env URLs and production/dev defaults
@@ -98,7 +99,7 @@ export const corsOptions = {
     return callback(new ApiError(403, `Origin ${origin} is not allowed by CORS`));
   },
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Seller-Tenant'],
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Seller-Tenant', 'X-Skip-Cache'],
   maxAge: 86400,
 };

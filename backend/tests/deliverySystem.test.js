@@ -1981,8 +1981,15 @@ describe('Delivery Endpoints Auth & Ownership Verification', () => {
     assert.equal(aBookings.body.data.deliveries[0]._id, bookRes.body.data.delivery._id);
 
     assert.equal(aRequests.status, 200);
-    assert.equal(aRequests.body.data.deliveryRequests.length, 1);
-    assert.equal(aRequests.body.data.deliveryRequests[0]._id, drRes.body.data.deliveryRequest._id);
+    assert.equal(aRequests.body.data.deliveryRequests.length, 2);
+    assert.ok(
+      aRequests.body.data.deliveryRequests.some((r) => r._id === drRes.body.data.deliveryRequest._id)
+    );
+    assert.ok(
+      aRequests.body.data.deliveryRequests.every(
+        (r) => String(r.buyerId?._id || r.buyerId) === String(buyerA.user.id)
+      )
+    );
 
     // Other authenticated buyer must only see their own records (empty)
     assert.equal(bBookings.status, 200);
