@@ -2,9 +2,7 @@ import axios, { type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import type { ApiEnvelope, AuthResponseData, User } from '../types/auth.types';
 
 const rawApiUrl = (import.meta.env.VITE_API_URL ?? '').trim();
-const API_BASE_URL = (
-  rawApiUrl || (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:5000/api')
-).replace(/\/+$/, '');
+const API_BASE_URL = (rawApiUrl || '/api').replace(/\/+$/, '');
 
 let accessTokenMemory: string | null = null;
 const SELLER_TENANT_STORAGE_KEY = 'swayysl_seller_tenant';

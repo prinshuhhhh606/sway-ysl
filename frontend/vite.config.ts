@@ -19,6 +19,7 @@ const devProxy = {
 };
 
 export default defineConfig({
+  base: '/',
   plugins: [react(), tailwindcss()],
   server: {
     host: true,
@@ -32,6 +33,8 @@ export default defineConfig({
     proxy: devProxy,
   },
   build: {
+    outDir: 'dist',
+    assetsDir: 'assets',
     rollupOptions: {
       output: {
         manualChunks: {

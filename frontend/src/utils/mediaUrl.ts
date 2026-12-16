@@ -1,7 +1,5 @@
 const rawApiBase = (import.meta.env.VITE_API_URL ?? '').trim();
-const API_BASE = (
-  rawApiBase || (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:5000/api')
-).replace(/\/+$/, '');
+const API_BASE = (rawApiBase || '/api').replace(/\/+$/, '');
 const BACKEND_ORIGIN = API_BASE === '/api' ? '' : API_BASE.replace(/\/api\/?$/, '');
 const rawSocketBase = (import.meta.env.VITE_SOCKET_URL ?? '').trim();
 const SOCKET_BASE = rawSocketBase

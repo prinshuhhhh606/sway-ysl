@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { clearChunkReloadCooldown, isChunkLoadError } from '../../utils/chunkRecovery';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -7,19 +8,24 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   hasError: boolean;
+  isChunkError: boolean;
   errorMessage: string;
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, isChunkError: false, errorMessage: '' };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    const chunkError = isChunkLoadError(error);
     return {
       hasError: true,
-      errorMessage: error?.message || 'Unexpected rendering error occurred.',
+      isChunkError: chunkError,
+      errorMessage: chunkError
+        ? 'A newer version of SWAYYSL was deployed or a page script could not be loaded. Reload to load the latest version.'
+        : error?.message || 'Unexpected rendering error occurred.',
     };
   }
 
@@ -36,7 +42,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               <AlertTriangle className="h-6 w-6" />
             </div>
             <div>
-              <h1 className="font-serif-display text-lg font-bold">Something went wrong</h1>
+              <h1 className="font-serif-display text-lg font-bold">
+                {this.state.isChunkError ? 'App update available' : 'Something went wrong'}
+              </h1>
               <p className="mt-1 text-xs text-[var(--color-text-muted)]">
                 {this.state.errorMessage}
               </p>
@@ -44,14 +52,20 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <div className="flex justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => window.location.assign('/')}
+                onClick={() => {
+                  clearChunkReloadCooldown();
+                  window.location.assign('/');
+                }}
                 className="btn-soft rounded-xl px-4 py-2 text-xs font-semibold"
               >
                 Marketplace Home
               </button>
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  clearChunkReloadCooldown();
+                  window.location.reload();
+                }}
                 className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
               >
                 <RefreshCw className="h-3.5 w-3.5" /> Reload Page
