@@ -1175,4 +1175,88 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
       });
     assert.equal(deliveredAttempt.status, 400);
   });
+
+  it('surfaces legacy ACCEPTED SELLER_DELIVERY requests without vehicle in Seller Panel and allows buyer to attach a vehicle once without 409', async () => {
+    const { sellerToken, sellerUser, listing } = await setupSellerAndListing({
+      email: 'mj.legacy@swayysl.in',
+      phone: '+919826099911',
+      title: 'Apsica Smart Gadget',
+      price: 5500,
+    });
+    const buyer = await registerUser({
+      name: 'prince1 Legacy Buyer',
+      email: 'prince1.legacy@swayysl.in',
+      phone: '+919826099922',
+    });
+
+    const ptbRes = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: listing._id });
+    assert.equal(ptbRes.status, 201);
+    const order = ptbRes.body.data.order;
+
+    const legacyReq = await DeliveryRequest.create({
+      orderReference: order.orderNumber,
+      orderId: order._id,
+      listingId: listing._id,
+      buyerId: buyer.user.id,
+      sellerId: sellerUser.id,
+      deliveryMethod: 'SELLER_DELIVERY',
+      deliveryStatus: DELIVERY_REQUEST_STATUSES.ACCEPTED,
+      vehicleCategory: null,
+      preferredVehicle: null,
+      approvedVehicle: null,
+      pickupAddress: { addressLine: 'Vijay Nagar, Indore', city: 'Indore' },
+      deliveryAddress: { addressLine: 'Bhawarkua, Indore', city: 'Indore' },
+      buyerConfirmation: { confirmed: true, confirmedBy: buyer.user.id, confirmedAt: new Date() },
+      sellerConfirmation: { confirmed: true, confirmedBy: sellerUser.id, confirmedAt: new Date() },
+    });
+    await Order.updateOne(
+      { _id: order._id },
+      { $set: { deliveryMethod: 'SELLER_DELIVERY', deliveryRequestId: legacyReq._id } }
+    );
+
+    const sellerBeforeRes = await request(app)
+      .get('/api/delivery-requests/seller')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(sellerBeforeRes.status, 200);
+    assert.equal(sellerBeforeRes.body.data.deliveryRequests.length, 1);
+    assert.equal(sellerBeforeRes.body.data.deliveryRequests[0]._id, legacyReq._id.toString());
+    assert.equal(sellerBeforeRes.body.data.deliveryRequests[0].vehicleCategory, null);
+
+    const attachVehicleRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: order._id,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'BIKE',
+        deliveryAddress: 'Bhawarkua Main Road, Indore 452001',
+      });
+    assert.equal(attachVehicleRes.status, 201);
+    assert.equal(attachVehicleRes.body.data.deliveryRequest._id, legacyReq._id.toString());
+    assert.equal(attachVehicleRes.body.data.deliveryRequest.vehicleCategory, 'BIKE');
+    assert.equal(attachVehicleRes.body.data.deliveryRequest.preferredVehicle, 'BIKE');
+    assert.equal(attachVehicleRes.body.data.deliveryRequest.approvedVehicle, 'BIKE');
+    assert.equal(await DeliveryRequest.countDocuments({ orderId: order._id }), 1);
+
+    const duplicateAfterAttach = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: order._id,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'BIKE',
+        deliveryAddress: 'Bhawarkua Main Road, Indore 452001',
+      });
+    assert.equal(duplicateAfterAttach.status, 409);
+
+    const sellerAfterRes = await request(app)
+      .get('/api/delivery-requests/seller')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(sellerAfterRes.status, 200);
+    assert.equal(sellerAfterRes.body.data.deliveryRequests.length, 1);
+    assert.equal(sellerAfterRes.body.data.deliveryRequests[0].vehicleCategory, 'BIKE');
+  });
 });

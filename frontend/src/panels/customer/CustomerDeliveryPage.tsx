@@ -707,7 +707,9 @@ export function CustomerDeliveryPage() {
         activeExisting.vehicleCategory ||
         activeExisting.vehicleType ||
         '';
-      if (LOCKED_DELIVERY_REQUEST_STATUSES.includes(activeExisting.deliveryStatus)) {
+      const needsLegacyVehicle =
+        activeExisting.deliveryMethod === 'SELLER_DELIVERY' && !existingVehicle;
+      if (LOCKED_DELIVERY_REQUEST_STATUSES.includes(activeExisting.deliveryStatus) && !needsLegacyVehicle) {
         pushToast(
           `Delivery request is already ${activeExisting.deliveryStatus.replace(/_/g, ' ').toLowerCase()} — check live status below.`,
           'info'
@@ -715,6 +717,7 @@ export function CustomerDeliveryPage() {
         return;
       }
       if (
+        !needsLegacyVehicle &&
         activeExisting.deliveryMethod === selectedMethod &&
         (selectedMethod !== 'SELLER_DELIVERY' || existingVehicle === selectedVehicleType)
       ) {
@@ -2190,12 +2193,19 @@ export function CustomerDeliveryPage() {
                           existingActive?.vehicleCategory ||
                           existingActive?.vehicleType ||
                           '';
+                        const needsLegacyVehicle = Boolean(
+                          existingActive &&
+                            existingActive.deliveryMethod === 'SELLER_DELIVERY' &&
+                            !existingVehicle
+                        );
                         const isLockedRequest = Boolean(
                           existingActive &&
-                            LOCKED_DELIVERY_REQUEST_STATUSES.includes(existingActive.deliveryStatus)
+                            LOCKED_DELIVERY_REQUEST_STATUSES.includes(existingActive.deliveryStatus) &&
+                            !needsLegacyVehicle
                         );
                         const isSameActiveRequest = Boolean(
                           existingActive &&
+                            !needsLegacyVehicle &&
                             existingActive.deliveryMethod === selectedMethod &&
                             (selectedMethod !== 'SELLER_DELIVERY' || existingVehicle === selectedVehicleType)
                         );

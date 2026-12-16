@@ -531,6 +531,66 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
         DELIVERY_REQUEST_STATUSES.REACHED_CUSTOMER_LOCATION,
       ];
 
+      const hasExistingVehicle = Boolean(
+        existingActiveRequest.approvedVehicle ||
+          existingActiveRequest.preferredVehicle ||
+          existingActiveRequest.vehicleCategory
+      );
+      if (
+        ['ACCEPTED', 'SELLER_ACCEPTED'].includes(existingActiveRequest.deliveryStatus) &&
+        !existingActiveRequest.assignedDeliveryPartnerId &&
+        !hasExistingVehicle &&
+        vehicleCategory
+      ) {
+        const now = new Date();
+        existingActiveRequest.vehicleCategory = vehicleCategory;
+        existingActiveRequest.preferredVehicle = vehicleCategory;
+        existingActiveRequest.approvedVehicle = vehicleCategory;
+        if (deliveryAddress.addressLine) {
+          existingActiveRequest.deliveryAddress = {
+            ...deliveryAddress,
+            phone: maskPhone(rawDeliveryAddress.phone || deliveryAddress.phone),
+          };
+        }
+        existingActiveRequest.statusHistory.push({
+          previousStatus: existingActiveRequest.deliveryStatus,
+          status: existingActiveRequest.deliveryStatus,
+          changedBy: buyerUser._id,
+          role: 'BUYER',
+          note: `Customer selected ${selectedVehicleDoc?.name || vehicleCategory} vehicle for existing delivery request`,
+          timestamp: now,
+        });
+        await existingActiveRequest.save();
+        await createNotification({
+          userId: order.sellerId,
+          type: NOTIFICATION_TYPES.NEW_ORDER,
+          category: 'DELIVERY',
+          title: `Vehicle Selected for ${order.orderNumber}`,
+          body: `${buyerUser.name} selected ${selectedVehicleDoc?.name || vehicleCategory}. You can now assign an eligible Delivery Boy in Seller Deliveries.`,
+          link: '/seller/deliveries',
+          metadata: {
+            orderId: order._id,
+            deliveryRequestId: existingActiveRequest._id,
+            deliveryMethod: method,
+            vehicleType: vehicleCategory,
+          },
+        }).catch(() => {});
+        emitToUser(order.sellerId, 'delivery:updated', {
+          deliveryRequestId: existingActiveRequest._id.toString(),
+          orderId: order._id.toString(),
+          deliveryMethod: method,
+          vehicleType: vehicleCategory,
+          deliveryStatus: existingActiveRequest.deliveryStatus,
+        });
+        const vMap = selectedVehicleDoc ? new Map([[selectedVehicleDoc.type, selectedVehicleDoc]]) : null;
+        return sanitizeDeliveryRequestForViewer(
+          existingActiveRequest,
+          buyerUser._id,
+          buyerUser.role,
+          vMap
+        );
+      }
+
       if (lockedStatuses.includes(existingActiveRequest.deliveryStatus)) {
         throw new ApiError(
           409,
@@ -783,15 +843,7 @@ export async function listBuyerDeliveryRequests(buyerId) {
 export async function listSellerDeliveryRequests(sellerId) {
   const docs = await DeliveryRequest.find({
     sellerId,
-    $or: [
-      {
-        deliveryMethod: {
-          $nin: [DELIVERY_METHODS.SWAYYSL_DELIVERY, DELIVERY_METHODS.SELLER_DELIVERY],
-        },
-      },
-      { vehicleCategory: { $in: Object.values(VEHICLE_TYPES) } },
-      { preferredVehicle: { $in: Object.values(VEHICLE_TYPES) } },
-    ],
+    deliveryStatus: { $ne: DELIVERY_REQUEST_STATUSES.CANCELLED },
   })
     .sort({ createdAt: -1 })
     .populate('orderId', 'orderNumber status paymentStatus totalAmount itemPrice')

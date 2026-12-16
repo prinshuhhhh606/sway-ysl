@@ -97,15 +97,38 @@ export function SellerDeliveriesPage() {
   const loadData = useCallback(async () => {
     setError('');
     try {
-      const [delRes, ordRes, reqRes] = await Promise.all([
+      const [delRes, ordRes, reqRes] = await Promise.allSettled([
         deliveryApi.getSellerDeliveries(),
         sellerApi.getSellerOrders(),
-        deliveryApi.getSellerDeliveryRequests().catch(() => null),
+        deliveryApi.getSellerDeliveryRequests(),
       ]);
-      setDeliveries(delRes.data.data.deliveries || []);
-      setOrders(ordRes.data.data.items || []);
-      if (reqRes?.data?.data?.deliveryRequests) {
-        setDeliveryRequests(reqRes.data.data.deliveryRequests);
+      const partialErrors: string[] = [];
+      if (delRes.status === 'fulfilled') {
+        setDeliveries(delRes.value.data.data.deliveries || []);
+      } else {
+        partialErrors.push(
+          (delRes.reason as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+            'Could not load SWAYYSL delivery bookings.'
+        );
+      }
+      if (ordRes.status === 'fulfilled') {
+        setOrders(ordRes.value.data.data.items || []);
+      } else {
+        partialErrors.push(
+          (ordRes.reason as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+            'Could not load seller orders.'
+        );
+      }
+      if (reqRes.status === 'fulfilled') {
+        setDeliveryRequests(reqRes.value.data.data.deliveryRequests || []);
+      } else {
+        partialErrors.push(
+          (reqRes.reason as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+            'Could not load customer delivery requests.'
+        );
+      }
+      if (partialErrors.length > 0) {
+        setError(Array.from(new Set(partialErrors)).join(' · '));
       }
     } catch (err: unknown) {
       const msg =
@@ -430,11 +453,6 @@ export function SellerDeliveriesPage() {
       deliveryRequests.filter((r) => {
         if (r.deliveryMethod === 'SWAYYSL_DELIVERY') return false;
         if (['REJECTED', 'CANCELLED', 'SELLER_REJECTED'].includes(r.deliveryStatus)) return false;
-        if (r.deliveryMethod === 'SELLER_DELIVERY') {
-          return Boolean(
-            r.vehicleCategory || r.preferredVehicle || r.approvedVehicle || r.vehicleType
-          );
-        }
         return true;
       }),
     [deliveryRequests]
@@ -443,23 +461,24 @@ export function SellerDeliveriesPage() {
     () => deliveries.filter((d) => TERMINAL_DELIVERY_STATUSES.includes(d.status)),
     [deliveries]
   );
-  const awaitingOrders = useMemo(
-    () =>
-      orders.filter(
-        (o) =>
-          o.status === 'AWAITING_DELIVERY_SELECTION' ||
-          (!o.deliveryId && ['CONFIRMED', 'NEW', 'ACCEPTED'].includes(o.status))
-      ),
-    [orders]
-  );
+  const awaitingOrders = useMemo(() => {
+    const activeRequestOrderIds = new Set(
+      deliveryRequests
+        .filter((r) => !['REJECTED', 'CANCELLED', 'SELLER_REJECTED'].includes(r.deliveryStatus))
+        .map((r) => (typeof r.orderId === 'object' && r.orderId ? r.orderId._id : String(r.orderId || '')))
+        .filter(Boolean)
+    );
+    return orders.filter(
+      (o) =>
+        !activeRequestOrderIds.has(o._id) &&
+        (o.status === 'AWAITING_DELIVERY_SELECTION' ||
+          (!o.deliveryId && ['CONFIRMED', 'NEW', 'ACCEPTED'].includes(o.status)))
+    );
+  }, [orders, deliveryRequests]);
 
   const awaitingRequestItems = useMemo(
     () =>
       deliveryRequests.filter((r) => {
-        const hasVehicle = Boolean(
-          r.vehicleCategory || r.preferredVehicle || r.approvedVehicle || r.vehicleType
-        );
-        if (!hasVehicle) return false;
         if (!['SELLER_DELIVERY', 'SWAYYSL_DELIVERY'].includes(r.deliveryMethod)) return false;
         return [
           'REQUESTED',
@@ -660,7 +679,7 @@ export function SellerDeliveriesPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded-full bg-orange-100 px-3 py-1 text-[11px] font-bold text-orange-800">
-                        Vehicle: {req.vehicleDetails?.name || reqVehicle}
+                        Vehicle: {req.vehicleDetails?.name || reqVehicle || 'Pending Customer Selection'}
                       </span>
                       <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${badgeColor(req.deliveryStatus)}`}>
                         {req.deliveryStatus.replace(/_/g, ' ')}
@@ -719,19 +738,28 @@ export function SellerDeliveriesPage() {
                       <div>
                         <p className="font-extrabold text-black">Manual Delivery Boy Assignment</p>
                         <p className="text-[11px] text-slate-600">
-                          Only verified online riders matching <strong>{reqVehicle}</strong> are listed.
+                          {reqVehicle ? (
+                            <>
+                              Only verified online riders matching <strong>{reqVehicle}</strong> are listed.
+                            </>
+                          ) : (
+                            'Legacy request created before vehicle selection — customer can select a vehicle on their Delivery page to unlock rider matching.'
+                          )}
                         </p>
                       </div>
                       <button
                         type="button"
+                        disabled={!reqVehicle}
                         onClick={() => handleLoadEligibleRidersForRequest(req._id)}
-                        className="rounded-full bg-slate-900 px-4 py-1.5 font-bold text-white hover:bg-black"
+                        className="rounded-full bg-slate-900 px-4 py-1.5 font-bold text-white hover:bg-black disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {riderInfo?.loading
                           ? 'Loading Riders...'
-                          : req.deliveryStatus === 'DELIVERY_BOY_ASSIGNED'
-                            ? 'Reassign Rider'
-                            : 'Assign Rider'}
+                          : !reqVehicle
+                            ? 'Awaiting Customer Vehicle'
+                            : req.deliveryStatus === 'DELIVERY_BOY_ASSIGNED'
+                              ? 'Reassign Rider'
+                              : 'Assign Rider'}
                       </button>
                     </div>
 
