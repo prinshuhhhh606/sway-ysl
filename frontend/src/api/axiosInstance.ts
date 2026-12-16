@@ -263,7 +263,11 @@ apiClient.interceptors.response.use(
   },
   async (error) => {
     const originalRequest = error.config as (AxiosRequestConfig & { _retry?: boolean }) | undefined;
+    const reqMethod = (originalRequest?.method || 'get').toLowerCase();
     const reqUrl = originalRequest?.url || '';
+    if (['post', 'put', 'patch', 'delete'].includes(reqMethod) && error.response?.status !== 401) {
+      clearFrontendApiCache();
+    }
     const shouldSkipRefresh = AUTH_SKIP_REFRESH_PATHS.some((path) => reqUrl.includes(path));
 
     if (

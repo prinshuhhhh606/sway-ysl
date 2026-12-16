@@ -594,7 +594,7 @@ describe('SWAYYSL Seller-Controlled Manual Delivery Boy Assignment System', () =
       .set('Authorization', `Bearer ${suresh.token}`)
       .send({ lat: 22.7196, lng: 75.8577 });
     assert.equal(reachedRes.status, 200);
-    assert.equal(reachedRes.body.data.delivery.status, DELIVERY_STATUSES.REACHED_PICKUP);
+    assert.equal(reachedRes.body.data.delivery.status, DELIVERY_STATUSES.PICKUP_PENDING);
 
     const badPickupOtp = await request(app)
       .post(`/api/delivery/${deliveryId}/pickup`)

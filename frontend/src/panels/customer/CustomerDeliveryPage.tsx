@@ -22,6 +22,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
+import { clearFrontendApiCache } from '../../api/axiosInstance';
 import { deliveryApi } from '../../api/delivery.api';
 import { sellerApi } from '../../api/seller.api';
 import { useAuth } from '../../context/AuthContext';
@@ -50,6 +51,27 @@ import type {
   OrderItem,
   OrderTrackingResponse,
 } from '../../types/seller.types';
+
+const TERMINAL_DELIVERY_REQUEST_STATUSES = [
+  'REJECTED',
+  'SELLER_REJECTED',
+  'CANCELLED',
+  'DELIVERY_FAILED',
+];
+
+const LOCKED_DELIVERY_REQUEST_STATUSES = [
+  'SELLER_ACCEPTED',
+  'ACCEPTED',
+  'ASSIGNED',
+  'DELIVERY_BOY_ASSIGNED',
+  'ASSIGNMENT_ACCEPTED',
+  'ASSIGNMENT_REJECTED',
+  'PICKUP_PENDING',
+  'PICKED_UP',
+  'OUT_FOR_DELIVERY',
+  'REACHED_CUSTOMER_LOCATION',
+  'DELIVERED',
+];
 
 const DELIVERY_METHODS_META: Array<{
   key: DeliveryMethodType;
@@ -301,6 +323,20 @@ export function CustomerDeliveryPage() {
   const selectedOrderIdRef = useRef(selectedOrderId);
   selectedOrderIdRef.current = selectedOrderId;
   const prevActiveOrderIdRef = useRef('');
+  const submitRequestLockRef = useRef(false);
+
+  const upsertOrderDeliveryRequest = useCallback((savedReq?: DeliveryRequestItem | null) => {
+    if (!savedReq?._id) return;
+    setDeliveryRequests((prev) => {
+      const idx = prev.findIndex((item) => item._id === savedReq._id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = savedReq;
+        return next;
+      }
+      return [savedReq, ...prev];
+    });
+  }, []);
 
   const handleSelectVehicle = useCallback(
     (vehicleType: DeliveryVehicleType | '') => {
@@ -408,11 +444,14 @@ export function CustomerDeliveryPage() {
 
   const activeOrderDeliveryRequest = useMemo(() => {
     if (!activeOrder) return null;
+    const forOrder = deliveryRequests.filter((r) => {
+      const oid = typeof r.orderId === 'object' && r.orderId ? r.orderId._id : String(r.orderId || '');
+      return oid === activeOrder._id;
+    });
     return (
-      deliveryRequests.find((r) => {
-        const oid = typeof r.orderId === 'object' && r.orderId ? r.orderId._id : String(r.orderId || '');
-        return oid === activeOrder._id && !['CANCELLED'].includes(r.deliveryStatus);
-      }) || null
+      forOrder.find((r) => !TERMINAL_DELIVERY_REQUEST_STATUSES.includes(r.deliveryStatus)) ||
+      forOrder.find((r) => r.deliveryStatus !== 'CANCELLED') ||
+      null
     );
   }, [activeOrder, deliveryRequests]);
 
@@ -652,8 +691,40 @@ export function CustomerDeliveryPage() {
 
   const handleSubmitNonSwayyslRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeOrder) return;
+    if (!activeOrder || submitRequestLockRef.current || savingMethod) return;
     setVehicleValidationError('');
+
+    const activeExisting =
+      activeOrderDeliveryRequest &&
+      !TERMINAL_DELIVERY_REQUEST_STATUSES.includes(activeOrderDeliveryRequest.deliveryStatus)
+        ? activeOrderDeliveryRequest
+        : null;
+
+    if (activeExisting) {
+      const existingVehicle =
+        activeExisting.approvedVehicle ||
+        activeExisting.preferredVehicle ||
+        activeExisting.vehicleCategory ||
+        activeExisting.vehicleType ||
+        '';
+      if (LOCKED_DELIVERY_REQUEST_STATUSES.includes(activeExisting.deliveryStatus)) {
+        pushToast(
+          `Delivery request is already ${activeExisting.deliveryStatus.replace(/_/g, ' ').toLowerCase()} — check live status below.`,
+          'info'
+        );
+        return;
+      }
+      if (
+        activeExisting.deliveryMethod === selectedMethod &&
+        (selectedMethod !== 'SELLER_DELIVERY' || existingVehicle === selectedVehicleType)
+      ) {
+        pushToast(
+          `Your ${selectedMethod.replace(/_/g, ' ')} request is already active (${activeExisting.deliveryStatus.replace(/_/g, ' ')}).`,
+          'info'
+        );
+        return;
+      }
+    }
 
     if (selectedMethod === 'SELLER_DELIVERY') {
       if (!selectedVehicleType) {
@@ -673,12 +744,15 @@ export function CustomerDeliveryPage() {
       }
     }
 
+    submitRequestLockRef.current = true;
     setSavingMethod(true);
     setPaymentFailureMsg('');
     try {
-      await deliveryApi.createDeliveryRequest({
+      const idempotencyKey = `dr-${activeOrder._id}-${selectedMethod}-${selectedVehicleType || 'NONE'}`;
+      const createRes = await deliveryApi.createDeliveryRequest({
         orderId: activeOrder._id,
         deliveryMethod: selectedMethod,
+        idempotencyKey,
         ...(selectedMethod === 'SELLER_DELIVERY'
           ? {
               vehicleCategory: selectedVehicleType as DeliveryVehicleType,
@@ -696,15 +770,39 @@ export function CustomerDeliveryPage() {
         ...(selectedMethod === 'SELF_PICKUP' ? { pickupSchedule: pickupScheduleForm } : {}),
         ...(selectedMethod === 'MUTUAL_ARRANGEMENT' ? { mutualArrangement: mutualForm } : {}),
       });
+      upsertOrderDeliveryRequest(createRes.data.data.deliveryRequest);
       pushToast(
         selectedMethod === 'SELLER_DELIVERY'
           ? `Delivery request with ${(selectedSellerVehicleObj?.name || selectedVehicleType).replace(/_/g, ' ')} sent to Seller for confirmation.`
           : `${selectedMethod.replace(/_/g, ' ')} request sent to Seller for confirmation.`
       );
+      clearFrontendApiCache();
       await loadAll();
-    } catch (err) {
-      pushToast(extractApiError(err, 'Could not submit delivery request.'), 'error');
+    } catch (err: unknown) {
+      const errObj = err as {
+        response?: {
+          status?: number;
+          data?: { message?: string; data?: { existingDeliveryRequest?: DeliveryRequestItem } };
+        };
+      };
+      if (errObj?.response?.status === 409) {
+        const existingReq = errObj.response.data?.data?.existingDeliveryRequest;
+        if (existingReq) {
+          upsertOrderDeliveryRequest(existingReq);
+        }
+        clearFrontendApiCache();
+        await loadAll();
+        pushToast(
+          existingReq
+            ? `Delivery request already active (${existingReq.deliveryStatus.replace(/_/g, ' ')}). Displayed your existing request below.`
+            : extractApiError(err, 'A delivery request is already active for this order. Loaded latest status.'),
+          'info'
+        );
+      } else {
+        pushToast(extractApiError(err, 'Could not submit delivery request.'), 'error');
+      }
     } finally {
+      submitRequestLockRef.current = false;
       setSavingMethod(false);
     }
   };
@@ -747,13 +845,14 @@ export function CustomerDeliveryPage() {
   };
 
   const handlePrepareCheckoutAndPay = async (confirmUpdatedCharges = false) => {
-    if (!activeOrder) return;
+    if (!activeOrder || submitRequestLockRef.current || payingOrder) return;
     if (selectedMethod === 'SWAYYSL_DELIVERY' && (!selectedQuote || !selectedQuote.eligible)) {
       const msg = 'Please select a delivery vehicle before submitting your delivery request.';
       setVehicleValidationError(msg);
       pushToast(msg, 'error');
       return;
     }
+    submitRequestLockRef.current = true;
     setPayingOrder(true);
     setPaymentFailureMsg('');
     setVehicleValidationError('');
@@ -768,39 +867,69 @@ export function CustomerDeliveryPage() {
           activeOrderDeliveryRequest &&
           activeOrderDeliveryRequest.deliveryMethod === 'SWAYYSL_DELIVERY' &&
           existingVehicle === selectedQuote.vehicleType &&
-          !['REJECTED', 'CANCELLED'].includes(activeOrderDeliveryRequest.deliveryStatus);
+          !TERMINAL_DELIVERY_REQUEST_STATUSES.includes(activeOrderDeliveryRequest.deliveryStatus);
 
         if (!alreadySavedSameRequest) {
-          await deliveryApi.createDeliveryRequest({
-            orderId: activeOrder._id,
-            deliveryMethod: 'SWAYYSL_DELIVERY',
-            deliverySpeed,
-            vehicleCategory: selectedQuote.vehicleType,
-            vehicleType: selectedQuote.vehicleType,
-            pickupAddress: {
-              contactName: pickupForm.contactName,
-              addressLine: pickupForm.addressLine || pickupForm.city,
-              city: pickupForm.city,
-              state: pickupForm.state,
-              pincode: pickupForm.pincode,
-            },
-            deliveryAddress: {
-              fullName: dropoffForm.fullName || user?.name || 'Customer',
-              phone: dropoffForm.phone || user?.phone || '',
-              addressLine: dropoffForm.addressLine,
-              city: dropoffForm.city,
-              state: dropoffForm.state,
-              pincode: dropoffForm.pincode,
-            },
-            pickupCoordinates: {
-              lat: pickupForm.lat ? Number(pickupForm.lat) : undefined,
-              lng: pickupForm.lng ? Number(pickupForm.lng) : undefined,
-            },
-            deliveryCoordinates: {
-              lat: dropoffForm.lat ? Number(dropoffForm.lat) : undefined,
-              lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
-            },
-          });
+          try {
+            const drRes = await deliveryApi.createDeliveryRequest({
+              orderId: activeOrder._id,
+              deliveryMethod: 'SWAYYSL_DELIVERY',
+              deliverySpeed,
+              vehicleCategory: selectedQuote.vehicleType,
+              vehicleType: selectedQuote.vehicleType,
+              idempotencyKey: `dr-${activeOrder._id}-SWAYYSL_DELIVERY-${selectedQuote.vehicleType}`,
+              pickupAddress: {
+                contactName: pickupForm.contactName,
+                addressLine: pickupForm.addressLine || pickupForm.city,
+                city: pickupForm.city,
+                state: pickupForm.state,
+                pincode: pickupForm.pincode,
+              },
+              deliveryAddress: {
+                fullName: dropoffForm.fullName || user?.name || 'Customer',
+                phone: dropoffForm.phone || user?.phone || '',
+                addressLine: dropoffForm.addressLine,
+                city: dropoffForm.city,
+                state: dropoffForm.state,
+                pincode: dropoffForm.pincode,
+              },
+              pickupCoordinates: {
+                lat: pickupForm.lat ? Number(pickupForm.lat) : undefined,
+                lng: pickupForm.lng ? Number(pickupForm.lng) : undefined,
+              },
+              deliveryCoordinates: {
+                lat: dropoffForm.lat ? Number(dropoffForm.lat) : undefined,
+                lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
+              },
+            });
+            upsertOrderDeliveryRequest(drRes.data.data.deliveryRequest);
+          } catch (drErr: unknown) {
+            const errObj = drErr as {
+              response?: {
+                status?: number;
+                data?: { data?: { existingDeliveryRequest?: DeliveryRequestItem } };
+              };
+            };
+            const existingReq = errObj?.response?.data?.data?.existingDeliveryRequest;
+            const existingSame =
+              errObj?.response?.status === 409 &&
+              existingReq &&
+              existingReq.deliveryMethod === 'SWAYYSL_DELIVERY' &&
+              (existingReq.approvedVehicle ||
+                existingReq.preferredVehicle ||
+                existingReq.vehicleCategory ||
+                existingReq.vehicleType) === selectedQuote.vehicleType;
+            if (existingReq) {
+              upsertOrderDeliveryRequest(existingReq);
+            }
+            if (!existingSame) {
+              if (errObj?.response?.status === 409) {
+                clearFrontendApiCache();
+                await loadAll();
+              }
+              throw drErr;
+            }
+          }
         }
       }
 
@@ -895,6 +1024,7 @@ export function CustomerDeliveryPage() {
       setPaymentFailureMsg(msg);
       pushToast(msg, 'error');
     } finally {
+      submitRequestLockRef.current = false;
       setPayingOrder(false);
     }
   };
@@ -2048,17 +2178,50 @@ export function CustomerDeliveryPage() {
                         </div>
                       )}
 
-                      <button
-                        type="submit"
-                        disabled={savingMethod || (selectedMethod === 'SELLER_DELIVERY' && !selectedVehicleType)}
-                        className="customer-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {savingMethod
-                          ? 'Submitting Request...'
-                          : selectedMethod === 'SELLER_DELIVERY'
-                            ? 'Confirm Delivery Request'
-                            : 'Send Delivery Request to Seller'}
-                      </button>
+                      {(() => {
+                        const existingActive =
+                          activeOrderDeliveryRequest &&
+                          !TERMINAL_DELIVERY_REQUEST_STATUSES.includes(activeOrderDeliveryRequest.deliveryStatus)
+                            ? activeOrderDeliveryRequest
+                            : null;
+                        const existingVehicle =
+                          existingActive?.approvedVehicle ||
+                          existingActive?.preferredVehicle ||
+                          existingActive?.vehicleCategory ||
+                          existingActive?.vehicleType ||
+                          '';
+                        const isLockedRequest = Boolean(
+                          existingActive &&
+                            LOCKED_DELIVERY_REQUEST_STATUSES.includes(existingActive.deliveryStatus)
+                        );
+                        const isSameActiveRequest = Boolean(
+                          existingActive &&
+                            existingActive.deliveryMethod === selectedMethod &&
+                            (selectedMethod !== 'SELLER_DELIVERY' || existingVehicle === selectedVehicleType)
+                        );
+                        const isBlockedDuplicate = isLockedRequest || isSameActiveRequest;
+                        return (
+                          <button
+                            type="submit"
+                            disabled={
+                              savingMethod ||
+                              isBlockedDuplicate ||
+                              (selectedMethod === 'SELLER_DELIVERY' && !selectedVehicleType)
+                            }
+                            className="customer-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {savingMethod
+                              ? 'Submitting Request...'
+                              : isLockedRequest
+                                ? 'Delivery Request Accepted & Active'
+                                : isSameActiveRequest
+                                  ? 'Delivery Request Already Submitted'
+                                  : selectedMethod === 'SELLER_DELIVERY'
+                                    ? 'Confirm Delivery Request'
+                                    : 'Send Delivery Request to Seller'}
+                          </button>
+                        );
+                      })()}
                     </form>
 
                     {/* Active Request Status, Buyer Fee Approval & Counter-Proposal Box */}
@@ -2096,7 +2259,7 @@ export function CustomerDeliveryPage() {
                             </p>
                           )}
 
-                          {activeOrderDeliveryRequest.deliveryStatus === 'REJECTED' && (
+                          {['REJECTED', 'SELLER_REJECTED'].includes(activeOrderDeliveryRequest.deliveryStatus) && (
                             <p className="text-red-700 font-semibold">
                               Rejected by Seller: {activeOrderDeliveryRequest.rejectionReason || 'Choose another option above.'}
                             </p>

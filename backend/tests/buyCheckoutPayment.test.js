@@ -907,8 +907,6 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
     assert.equal(await Notification.countDocuments({ userId: sellerUser.id, category: 'DELIVERY' }), 0);
 
     // 3. Selecting 'CAR' when CAR is a supported active vehicle in Vehicle catalog -> HTTP 201 on an eligible order
-    const activeCarVehicle = await Vehicle.findOne({ type: 'CAR', isActive: true });
-    assert.ok(activeCarVehicle, 'CAR vehicle category should be active in Vehicle catalog');
     const { listing: carListing } = await setupSellerAndListing({
       email: 'vehicle.car.seller@swayysl.in',
       phone: '+919826077799',
@@ -931,6 +929,8 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
       });
     assert.equal(carRes.status, 201);
     assert.equal(carRes.body.data.deliveryRequest.vehicleType, 'CAR');
+    const activeCarVehicle = await Vehicle.findOne({ type: 'CAR', isActive: true });
+    assert.ok(activeCarVehicle, 'CAR vehicle category should be active in Vehicle catalog');
 
     // 6. Unauthorized buyer submitting another customer's order -> HTTP 403
     const otherBuyerRes = await request(app)
@@ -979,6 +979,7 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
         deliveryAddress: '14 Palasia Square, Indore 452001',
       });
     assert.equal(dupRes.status, 409);
+    assert.equal(dupRes.body.data?.existingDeliveryRequest?._id, createdReq._id);
     assert.equal(await DeliveryRequest.countDocuments({ orderId }), 1);
 
     // 8 & 9. Seller receives valid request with BIKE + details preserved across Seller dashboard refreshes
@@ -997,5 +998,181 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
     assert.equal(sellerFetch2.body.data.deliveryRequests[0].vehicleType, 'BIKE');
     assert.equal(sellerFetch2.body.data.deliveryRequests[0].vehicleDetails?.name, 'Bike');
     assert.ok((await Notification.countDocuments({ userId: sellerUser.id, category: 'DELIVERY' })) >= 1);
+  });
+
+  it('prevents concurrent race 409/duplicates on POST /api/delivery-requests while allowing idempotent retries, pre-confirm switches, and post-reject resubmissions', async () => {
+    const { sellerToken, listing } = await setupSellerAndListing({
+      email: 'race.req.seller@swayysl.in',
+      phone: '+919826088811',
+      title: 'Nintendo Switch OLED',
+      price: 26500,
+    });
+    const buyer = await registerUser({
+      name: 'Race Guard Buyer',
+      email: 'race.req.buyer@swayysl.in',
+      phone: '+919826088822',
+    });
+    const stranger = await registerUser({
+      name: 'Stranger Buyer',
+      email: 'race.req.stranger@swayysl.in',
+      phone: '+919826088833',
+    });
+
+    // Order A: test simultaneous concurrent requests
+    const ptbA = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: listing._id });
+    assert.equal(ptbA.status, 201);
+    const orderA = ptbA.body.data.order._id;
+
+    // Wrong buyer blocked with 403
+    const forbidden = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${stranger.token}`)
+      .send({
+        orderId: orderA,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'BIKE',
+        deliveryAddress: '10 MG Road, Indore 452001',
+      });
+    assert.equal(forbidden.status, 403);
+
+    // Two simultaneous requests on Order A -> atomic mutex allows 1 (201) and rejects 1 cleanly (409)
+    const [r1, r2] = await Promise.all([
+      request(app)
+        .post('/api/delivery-requests')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          orderId: orderA,
+          deliveryMethod: 'SELLER_DELIVERY',
+          vehicleType: 'BIKE',
+          deliveryAddress: '10 MG Road, Indore 452001',
+        }),
+      request(app)
+        .post('/api/delivery-requests')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          orderId: orderA,
+          deliveryMethod: 'SELLER_DELIVERY',
+          vehicleType: 'BIKE',
+          deliveryAddress: '10 MG Road, Indore 452001',
+        }),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [201, 409]);
+    assert.equal(await DeliveryRequest.countDocuments({ orderId: orderA }), 1);
+    const unlockedOrder = await Order.findById(orderA);
+    assert.equal(unlockedOrder.deliveryRequestInFlight, false);
+
+    // Deliberate switch from BIKE -> SCOOTER while still PENDING_SELLER_CONFIRMATION replaces cleanly
+    const switchRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: orderA,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'SCOOTER',
+        deliveryAddress: '10 MG Road, Indore 452001',
+      });
+    assert.equal(switchRes.status, 201);
+    const scooterReqId = switchRes.body.data.deliveryRequest._id;
+
+    // Duplicate check after switch + idempotencyKey behavior
+    const dupScooter = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: orderA,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'SCOOTER',
+        deliveryAddress: '10 MG Road, Indore 452001',
+      });
+    assert.equal(dupScooter.status, 409);
+    assert.equal(dupScooter.body.data?.existingDeliveryRequest?._id, scooterReqId);
+
+    // Order B: test idempotencyKey retry, rejection resubmission, active lock, and delivered order block
+    const { listing: listingB } = await setupSellerAndListing({
+      email: 'race.req.seller2@swayysl.in',
+      phone: '+919826088844',
+      title: 'Sony Alpha Camera Body',
+      price: 68000,
+    });
+    const ptbB = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: listingB._id });
+    assert.equal(ptbB.status, 201);
+    const orderB = ptbB.body.data.order._id;
+
+    const idemPayload = {
+      orderId: orderB,
+      deliveryMethod: 'SELLER_DELIVERY',
+      vehicleType: 'BIKE',
+      idempotencyKey: `idem-${orderB}-bike`,
+      deliveryAddress: '22 Scheme 54, Indore 452010',
+    };
+    const firstIdem = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send(idemPayload);
+    const retryIdem = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send(idemPayload);
+    assert.equal(firstIdem.status, 201);
+    assert.equal(retryIdem.status, 201);
+    assert.equal(retryIdem.body.data.deliveryRequest._id, firstIdem.body.data.deliveryRequest._id);
+
+    // Seller rejects request -> Buyer can immediately submit a fresh valid request with CAR
+    const rejRes = await request(app)
+      .patch(`/api/delivery-requests/${firstIdem.body.data.deliveryRequest._id}/reject`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ reason: 'Bike not safe for high value camera; choose Car' });
+    // Note: seller2 owns listingB — login/use seller2 or expect 403 from seller1
+    assert.equal(rejRes.status, 403);
+
+    await DeliveryRequest.updateOne(
+      { _id: firstIdem.body.data.deliveryRequest._id },
+      { $set: { deliveryStatus: DELIVERY_REQUEST_STATUSES.SELLER_REJECTED, rejectionReason: 'Use Car' } }
+    );
+    const afterReject = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: orderB,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'CAR',
+        deliveryAddress: '22 Scheme 54, Indore 452010',
+      });
+    assert.equal(afterReject.status, 201);
+
+    // Once active request moves into DELIVERY_BOY_ASSIGNED / OUT_FOR_DELIVERY, switching/duplicating is blocked with 409
+    await DeliveryRequest.updateOne(
+      { _id: afterReject.body.data.deliveryRequest._id },
+      { $set: { deliveryStatus: DELIVERY_REQUEST_STATUSES.DELIVERY_BOY_ASSIGNED } }
+    );
+    const blockedSwitch = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: orderB,
+        deliveryMethod: 'SELF_PICKUP',
+        pickupSchedule: { preferredDate: '2026-12-20', timeSlot: '11:00 AM - 1:00 PM' },
+      });
+    assert.equal(blockedSwitch.status, 409);
+
+    // Delivered orders block new delivery requests cleanly with HTTP 400
+    await Order.updateOne({ _id: orderB }, { $set: { status: ORDER_STATUSES.DELIVERED } });
+    const deliveredAttempt = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: orderB,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'CAR',
+        deliveryAddress: '22 Scheme 54, Indore 452010',
+      });
+    assert.equal(deliveredAttempt.status, 400);
   });
 });

@@ -100,6 +100,7 @@ const orderSchema = new mongoose.Schema(
       index: true,
     },
     bookingInFlight: { type: Boolean, default: false },
+    deliveryRequestInFlight: { type: Boolean, default: false },
     negotiatedPriceLocked: { type: Boolean, default: false },
     checkoutConfirmedAt: { type: Date, default: null },
     checkoutSummary: {

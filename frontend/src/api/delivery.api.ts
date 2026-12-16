@@ -76,6 +76,7 @@ export const deliveryApi = {
     pickupCoordinates?: { lat?: number; lng?: number };
     pickupSchedule?: { preferredDate: string; timeSlot: string; notes?: string };
     mutualArrangement?: { meetingLocation: string; proposedDate: string; proposedTime: string; notes?: string };
+    idempotencyKey?: string;
   }) =>
     apiClient.post<ApiEnvelope<{ deliveryRequest: DeliveryRequestItem }>>(
       '/delivery-requests',

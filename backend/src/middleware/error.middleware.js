@@ -51,6 +51,7 @@ export function errorHandler(err, req, res, _next) {
     statusCode,
     message,
     ...(errors.length ? { errors } : {}),
+    ...(err.data !== undefined ? { data: err.data } : {}),
     ...(env.nodeEnv === 'development' && statusCode >= 500 ? { stack: err.stack } : {}),
   });
 }

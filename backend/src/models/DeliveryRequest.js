@@ -26,6 +26,31 @@ export const DELIVERY_REQUEST_STATUSES = Object.freeze({
   CANCELLED: 'CANCELLED',
 });
 
+export const TERMINAL_DELIVERY_REQUEST_STATUSES = Object.freeze([
+  DELIVERY_REQUEST_STATUSES.REJECTED,
+  DELIVERY_REQUEST_STATUSES.SELLER_REJECTED,
+  DELIVERY_REQUEST_STATUSES.CANCELLED,
+  DELIVERY_REQUEST_STATUSES.DELIVERY_FAILED,
+  DELIVERY_REQUEST_STATUSES.DELIVERED,
+]);
+
+export const ACTIVE_DELIVERY_REQUEST_STATUSES = Object.freeze([
+  DELIVERY_REQUEST_STATUSES.REQUESTED,
+  DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
+  DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
+  DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED,
+  DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED,
+  DELIVERY_REQUEST_STATUSES.ACCEPTED,
+  DELIVERY_REQUEST_STATUSES.ASSIGNED,
+  DELIVERY_REQUEST_STATUSES.DELIVERY_BOY_ASSIGNED,
+  DELIVERY_REQUEST_STATUSES.ASSIGNMENT_ACCEPTED,
+  DELIVERY_REQUEST_STATUSES.ASSIGNMENT_REJECTED,
+  DELIVERY_REQUEST_STATUSES.PICKUP_PENDING,
+  DELIVERY_REQUEST_STATUSES.PICKED_UP,
+  DELIVERY_REQUEST_STATUSES.OUT_FOR_DELIVERY,
+  DELIVERY_REQUEST_STATUSES.REACHED_CUSTOMER_LOCATION,
+]);
+
 export const DELIVERY_SPEEDS = Object.freeze({
   STANDARD: 'STANDARD',
   EXPRESS: 'EXPRESS',
@@ -83,6 +108,7 @@ const statusHistorySchema = new mongoose.Schema(
 const deliveryRequestSchema = new mongoose.Schema(
   {
     orderReference: { type: String, trim: true, required: true, index: true },
+    idempotencyKey: { type: String, trim: true, default: '' },
     orderId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Order',
@@ -255,6 +281,13 @@ const deliveryRequestSchema = new mongoose.Schema(
 deliveryRequestSchema.index({ buyerId: 1, deliveryStatus: 1, createdAt: -1 });
 deliveryRequestSchema.index({ sellerId: 1, deliveryStatus: 1, createdAt: -1 });
 deliveryRequestSchema.index({ deliveryMethod: 1, deliveryStatus: 1, createdAt: -1 });
+deliveryRequestSchema.index(
+  { orderId: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string', $gt: '' } },
+  }
+);
 
 export const DeliveryRequest =
   mongoose.models.DeliveryRequest || mongoose.model('DeliveryRequest', deliveryRequestSchema);

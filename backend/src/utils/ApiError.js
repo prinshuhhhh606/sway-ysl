@@ -7,10 +7,13 @@ export class ApiError extends Error {
   // @layer   Constructor
   // @access  Internal
   // Ye constructor ApiError object ko statusCode, message aur field validation details ke saath initialize karta hai.
-  constructor(statusCode, message, errors = []) {
+  constructor(statusCode, message, errors = [], data = undefined) {
     super(message);
     this.statusCode = statusCode;
     this.errors = errors;
+    if (data !== undefined) {
+      this.data = data;
+    }
     this.isOperational = true;
     Error.captureStackTrace(this, this.constructor);
   }

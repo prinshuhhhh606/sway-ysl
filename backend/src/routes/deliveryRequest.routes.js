@@ -39,6 +39,7 @@ const createRequestSchema = z.object({
     pickupCoordinates: z.record(z.any()).optional(),
     pickupSchedule: z.record(z.any()).optional(),
     mutualArrangement: z.record(z.any()).optional(),
+    idempotencyKey: z.string().trim().max(120).optional(),
   }),
 });
 

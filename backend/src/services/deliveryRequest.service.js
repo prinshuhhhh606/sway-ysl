@@ -1,11 +1,12 @@
 import mongoose from 'mongoose';
 import {
+  ACTIVE_DELIVERY_REQUEST_STATUSES,
   DeliveryRequest,
   DELIVERY_REQUEST_STATUSES,
   DELIVERY_SPEEDS,
   CHARGE_APPROVAL_STATUSES,
 } from '../models/DeliveryRequest.js';
-import { DELIVERY_METHODS, Delivery } from '../models/Delivery.js';
+import { DELIVERY_METHODS, DELIVERY_STATUSES, Delivery } from '../models/Delivery.js';
 import { VEHICLE_TYPES, Vehicle } from '../models/Vehicle.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
 import { Listing, INVENTORY_STATUSES, LISTING_STATUSES } from '../models/Listing.js';
@@ -139,6 +140,7 @@ function normalizeAddressInput(rawInput) {
 // Ye function customer dwara select kiye gaye delivery method ke mutabik validated DeliveryRequest record MongoDB me banata hai.
 export async function createDeliveryRequest(buyerUser, payload = {}) {
   const { orderId, deliveryMethod } = payload;
+  const idempotencyKey = String(payload.idempotencyKey || '').trim();
   if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
     throw new ApiError(400, 'A valid orderId is required to create a delivery request');
   }
@@ -148,8 +150,11 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
   if (order.buyerId.toString() !== buyerUser._id.toString()) {
     throw new ApiError(403, 'Not authorized to create delivery request for this order');
   }
+  if (order.status === ORDER_STATUSES.DELIVERED) {
+    throw new ApiError(400, 'Cannot create delivery request because this order is already delivered');
+  }
   if (
-    [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED, ORDER_STATUSES.DELIVERED].includes(
+    [ORDER_STATUSES.CANCELLED, ORDER_STATUSES.REJECTED, ORDER_STATUSES.REFUNDED].includes(
       order.status
     )
   ) {
@@ -157,6 +162,19 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
   }
   if (order.paymentStatus === PAYMENT_STATUSES.PAID) {
     throw new ApiError(409, 'Delivery method cannot be changed after order payment is completed');
+  }
+
+  // Idempotent safe return when an active request matches caller idempotencyKey
+  if (idempotencyKey) {
+    const idemHit = await DeliveryRequest.findOne({
+      orderId: order._id,
+      idempotencyKey,
+      deliveryStatus: { $in: ACTIVE_DELIVERY_REQUEST_STATUSES },
+    });
+    if (idemHit) {
+      const vehicleMap = await loadVehicleDetailsMap([idemHit]);
+      return sanitizeDeliveryRequestForViewer(idemHit, buyerUser._id, buyerUser.role, vehicleMap);
+    }
   }
 
   const method = String(deliveryMethod || '').toUpperCase();
@@ -432,104 +450,208 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
     deliveryStatus = DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION;
   }
 
-  // Reject exact duplicate active delivery requests; allow deliberate method/vehicle switch while still unconfirmed
-  const existingActiveRequest = await DeliveryRequest.findOne({
-    orderId: order._id,
-    deliveryStatus: {
-      $in: [
-        DELIVERY_REQUEST_STATUSES.REQUESTED,
-        DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
-        DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
-        DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED,
-        DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED,
-        DELIVERY_REQUEST_STATUSES.ACCEPTED,
-      ],
-    },
-  });
-
-  if (existingActiveRequest) {
-    const sameMethod = existingActiveRequest.deliveryMethod === method;
-    const sameVehicle = (existingActiveRequest.vehicleCategory || '') === (vehicleCategory || '');
-    if (sameMethod && sameVehicle) {
-      throw new ApiError(
-        409,
-        'A delivery request for this order is already active. Wait for Seller review or select a different option.'
-      );
-    }
-    if (
-      [DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED, DELIVERY_REQUEST_STATUSES.ACCEPTED].includes(
-        existingActiveRequest.deliveryStatus
-      )
-    ) {
-      throw new ApiError(
-        409,
-        'Your delivery request has already been accepted and cannot be duplicated.'
-      );
-    }
-    await DeliveryRequest.updateMany(
-      {
-        orderId: order._id,
-        deliveryStatus: {
-          $in: [
-            DELIVERY_REQUEST_STATUSES.REQUESTED,
-            DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
-            DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
-          ],
-        },
-      },
-      {
-        $set: {
-          deliveryStatus: DELIVERY_REQUEST_STATUSES.CANCELLED,
-          cancellationReason: 'Replaced by new customer delivery selection',
-        },
-      }
+  // Atomic per-order lock prevents simultaneous duplicate submissions (race condition -> clean 409)
+  const lockedOrder = await Order.findOneAndUpdate(
+    { _id: order._id, deliveryRequestInFlight: { $ne: true } },
+    { $set: { deliveryRequestInFlight: true } },
+    { returnDocument: 'after' }
+  );
+  if (!lockedOrder) {
+    throw new ApiError(
+      409,
+      'A delivery request is already being submitted for this order. Please refresh and wait a moment.'
     );
   }
 
-  const requestDoc = await DeliveryRequest.create({
-    orderReference: order.orderNumber,
-    orderId: order._id,
-    dealId: order.dealId || null,
-    listingId: order.listingId,
-    buyerId: buyerUser._id,
-    sellerId: order.sellerId,
-    sellerProfileId: sellerProfile?._id || null,
-    deliveryMethod: method,
-    deliverySpeed,
-    vehicleCategory,
-    preferredVehicle: vehicleCategory,
-    approvedVehicle: vehicleCategory,
-    pickupAddress,
-    deliveryAddress: {
-      ...deliveryAddress,
-      phone: maskPhone(rawDeliveryAddress.phone || deliveryAddress.phone),
-    },
-    pickupCoordinates: { lat: pickupCoords.lat, lng: pickupCoords.lng },
-    deliveryCoordinates: deliveryCoords,
-    distanceKm,
-    serviceable,
-    deliveryCharge,
-    taxAmount,
-    handlingFee,
-    chargeApprovalStatus,
-    estimatedDeliveryAt,
-    deliveryStatus,
-    assignedDeliveryPartnerId: null,
-    pickupSchedule,
-    mutualArrangement,
-    buyerConfirmation,
-    sellerConfirmation,
-    statusHistory: [
-      {
-        status: deliveryStatus,
-        changedBy: buyerUser._id,
-        role: 'BUYER',
-        note: `Created delivery request via ${method.replace(/_/g, ' ')}${
-          selectedVehicleDoc ? ` (${selectedVehicleDoc.name})` : ''
-        }`,
+  let requestDoc;
+  try {
+    // Block creating a duplicate request if a Delivery booking is already active/paid for this order
+    const existingDeliveryBooking = await Delivery.findOne({
+      orderId: order._id,
+      status: {
+        $nin: [
+          DELIVERY_STATUSES.CANCELLED,
+          DELIVERY_STATUSES.REFUNDED,
+          DELIVERY_STATUSES.FAILED,
+          DELIVERY_STATUSES.SELLER_REJECTED,
+          DELIVERY_STATUSES.DELIVERY_FAILED,
+          DELIVERY_STATUSES.DELIVERED,
+        ],
       },
-    ],
-  });
+    });
+    if (existingDeliveryBooking) {
+      throw new ApiError(
+        409,
+        `An active delivery booking (${existingDeliveryBooking.bookingNumber}) already exists for this order.`,
+        [],
+        {
+          code: 'ACTIVE_DELIVERY_BOOKING_EXISTS',
+          bookingId: existingDeliveryBooking._id.toString(),
+          bookingNumber: existingDeliveryBooking.bookingNumber,
+          bookingStatus: existingDeliveryBooking.status,
+        }
+      );
+    }
+
+    // Reject exact duplicate or locked active delivery requests across ALL active lifecycle states
+    const existingActiveRequest = await DeliveryRequest.findOne({
+      orderId: order._id,
+      deliveryStatus: { $in: ACTIVE_DELIVERY_REQUEST_STATUSES },
+    }).sort({ createdAt: -1 });
+
+    if (existingActiveRequest) {
+      if (idempotencyKey && existingActiveRequest.idempotencyKey === idempotencyKey) {
+        const vehicleMap = await loadVehicleDetailsMap([existingActiveRequest]);
+        return sanitizeDeliveryRequestForViewer(existingActiveRequest, buyerUser._id, buyerUser.role, vehicleMap);
+      }
+      const existingVehicleMap = await loadVehicleDetailsMap([existingActiveRequest]);
+      const sanitizedExisting = sanitizeDeliveryRequestForViewer(
+        existingActiveRequest,
+        buyerUser._id,
+        buyerUser.role,
+        existingVehicleMap
+      );
+      const sameMethod = existingActiveRequest.deliveryMethod === method;
+      const sameVehicle = (existingActiveRequest.vehicleCategory || '') === (vehicleCategory || '');
+      const lockedStatuses = [
+        DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED,
+        DELIVERY_REQUEST_STATUSES.ACCEPTED,
+        DELIVERY_REQUEST_STATUSES.ASSIGNED,
+        DELIVERY_REQUEST_STATUSES.DELIVERY_BOY_ASSIGNED,
+        DELIVERY_REQUEST_STATUSES.ASSIGNMENT_ACCEPTED,
+        DELIVERY_REQUEST_STATUSES.ASSIGNMENT_REJECTED,
+        DELIVERY_REQUEST_STATUSES.PICKUP_PENDING,
+        DELIVERY_REQUEST_STATUSES.PICKED_UP,
+        DELIVERY_REQUEST_STATUSES.OUT_FOR_DELIVERY,
+        DELIVERY_REQUEST_STATUSES.REACHED_CUSTOMER_LOCATION,
+      ];
+
+      if (lockedStatuses.includes(existingActiveRequest.deliveryStatus)) {
+        throw new ApiError(
+          409,
+          `Delivery request is already ${existingActiveRequest.deliveryStatus.replace(/_/g, ' ').toLowerCase()} and cannot be duplicated.`,
+          [],
+          {
+            code: 'DELIVERY_REQUEST_LOCKED',
+            existingDeliveryRequest: sanitizedExisting,
+          }
+        );
+      }
+
+      if (sameMethod && sameVehicle) {
+        throw new ApiError(
+          409,
+          'A delivery request for this order is already active. Wait for Seller review or select a different option.',
+          [],
+          {
+            code: 'ACTIVE_DELIVERY_REQUEST_EXISTS',
+            existingDeliveryRequest: sanitizedExisting,
+          }
+        );
+      }
+
+      await DeliveryRequest.updateMany(
+        {
+          orderId: order._id,
+          deliveryStatus: {
+            $in: [
+              DELIVERY_REQUEST_STATUSES.REQUESTED,
+              DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
+              DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
+              DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED,
+            ],
+          },
+        },
+        {
+          $set: {
+            deliveryStatus: DELIVERY_REQUEST_STATUSES.CANCELLED,
+            cancellationReason: 'Replaced by new customer delivery selection',
+          },
+        }
+      );
+    }
+
+    try {
+      requestDoc = await DeliveryRequest.create({
+        orderReference: order.orderNumber,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        orderId: order._id,
+        dealId: order.dealId || null,
+        listingId: order.listingId,
+        buyerId: buyerUser._id,
+        sellerId: order.sellerId,
+        sellerProfileId: sellerProfile?._id || null,
+        deliveryMethod: method,
+        deliverySpeed,
+        vehicleCategory,
+        preferredVehicle: vehicleCategory,
+        approvedVehicle: vehicleCategory,
+        pickupAddress,
+        deliveryAddress: {
+          ...deliveryAddress,
+          phone: maskPhone(rawDeliveryAddress.phone || deliveryAddress.phone),
+        },
+        pickupCoordinates: { lat: pickupCoords.lat, lng: pickupCoords.lng },
+        deliveryCoordinates: deliveryCoords,
+        distanceKm,
+        serviceable,
+        deliveryCharge,
+        taxAmount,
+        handlingFee,
+        chargeApprovalStatus,
+        estimatedDeliveryAt,
+        deliveryStatus,
+        assignedDeliveryPartnerId: null,
+        pickupSchedule,
+        mutualArrangement,
+        buyerConfirmation,
+        sellerConfirmation,
+        statusHistory: [
+          {
+            status: deliveryStatus,
+            changedBy: buyerUser._id,
+            role: 'BUYER',
+            note: `Created delivery request via ${method.replace(/_/g, ' ')}${
+              selectedVehicleDoc ? ` (${selectedVehicleDoc.name})` : ''
+            }`,
+          },
+        ],
+      });
+    } catch (err) {
+      if (err?.code === 11000) {
+        const winner = await DeliveryRequest.findOne({
+          orderId: order._id,
+          deliveryStatus: { $in: ACTIVE_DELIVERY_REQUEST_STATUSES },
+        }).sort({ createdAt: -1 });
+        if (winner && idempotencyKey && winner.idempotencyKey === idempotencyKey) {
+          const vehicleMap = await loadVehicleDetailsMap([winner]);
+          return sanitizeDeliveryRequestForViewer(winner, buyerUser._id, buyerUser.role, vehicleMap);
+        }
+        const winnerMap = winner ? await loadVehicleDetailsMap([winner]) : null;
+        throw new ApiError(
+          409,
+          'A delivery request for this order is already active.',
+          [],
+          winner
+            ? {
+                code: 'ACTIVE_DELIVERY_REQUEST_EXISTS',
+                existingDeliveryRequest: sanitizeDeliveryRequestForViewer(
+                  winner,
+                  buyerUser._id,
+                  buyerUser.role,
+                  winnerMap
+                ),
+              }
+            : undefined
+        );
+      }
+      throw err;
+    }
+  } finally {
+    await Order.updateOne({ _id: order._id }, { $set: { deliveryRequestInFlight: false } }).catch(
+      () => {}
+    );
+  }
 
   order.deliveryMethod = method;
   order.deliveryRequestId = requestDoc._id;
