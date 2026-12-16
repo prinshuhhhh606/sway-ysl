@@ -1,19 +1,33 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { getAccessToken } from '../api/axiosInstance';
+import { clearFrontendApiCache, getAccessToken } from '../api/axiosInstance';
 import { sellerApi } from '../api/seller.api';
 import { useAuth } from './AuthContext';
 import { getSocketBaseUrl } from '../utils/mediaUrl';
 import type { MessageItem, NotificationItem } from '../types/seller.types';
 
 export interface LogisticsDeliveryEvent {
-  eventType: 'delivery:updated' | 'delivery:location' | 'delivery:request';
+  eventType:
+    | 'delivery:updated'
+    | 'delivery:location'
+    | 'delivery:request'
+    | 'delivery:booking-created'
+    | 'delivery:rider-assigned'
+    | 'delivery:rider-rejected'
+    | 'delivery:pickup-ready'
+    | 'delivery:picked-up'
+    | 'delivery:location-updated'
+    | 'delivery:in-transit'
+    | 'delivery:delivered'
+    | 'delivery:assignment-failed';
   deliveryId: string;
   status?: string;
   bookingNumber?: string;
   pickupCity?: string;
   dropoffCity?: string;
   vehicleType?: string;
+  riderName?: string;
+  reason?: string;
   liveLocation?: {
     lat?: number | null;
     lng?: number | null;
@@ -119,6 +133,8 @@ export function SellerSocketProvider({
   const dealListenersRef = useRef<Set<(u: DealUpdate) => void>>(new Set());
   const soundRef = useRef(soundEnabled);
   soundRef.current = soundEnabled;
+  const userIdRef = useRef(user?.id);
+  userIdRef.current = user?.id;
 
   const refreshBadges = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -186,13 +202,15 @@ export function SellerSocketProvider({
       );
 
       sock.on('message:new', (msg: MessageItem) => {
-        if (msg.senderId !== user.id) {
+        if (msg.senderId !== userIdRef.current) {
           if (soundRef.current) playSoftPing();
           sock?.emit('message:delivered', {
             messageId: msg._id,
             conversationId: msg.conversationId,
           });
         }
+        clearFrontendApiCache('/messages/conversations');
+        clearFrontendApiCache('/users/buyer-dashboard');
         refreshBadges();
         msgListenersRef.current.forEach((cb) => cb(msg));
       });
@@ -204,6 +222,11 @@ export function SellerSocketProvider({
       const forwardLogistics =
         (eventType: LogisticsDeliveryEvent['eventType']) =>
         (payload: Record<string, unknown>) => {
+          if (eventType !== 'delivery:location' && eventType !== 'delivery:location-updated') {
+            clearFrontendApiCache('/delivery');
+            clearFrontendApiCache('/orders');
+            clearFrontendApiCache('/users/buyer-dashboard');
+          }
           const ev: LogisticsDeliveryEvent = {
             eventType,
             deliveryId: String(payload?.deliveryId || ''),
@@ -212,6 +235,8 @@ export function SellerSocketProvider({
             pickupCity: payload?.pickupCity ? String(payload.pickupCity) : undefined,
             dropoffCity: payload?.dropoffCity ? String(payload.dropoffCity) : undefined,
             vehicleType: payload?.vehicleType ? String(payload.vehicleType) : undefined,
+            riderName: payload?.riderName ? String(payload.riderName) : undefined,
+            reason: payload?.reason ? String(payload.reason) : undefined,
             liveLocation: payload?.liveLocation as LogisticsDeliveryEvent['liveLocation'],
             estimatedArrivalAt: payload?.estimatedArrivalAt
               ? String(payload.estimatedArrivalAt)
@@ -223,20 +248,36 @@ export function SellerSocketProvider({
       sock.on('delivery:updated', forwardLogistics('delivery:updated'));
       sock.on('delivery:location', forwardLogistics('delivery:location'));
       sock.on('delivery:request', forwardLogistics('delivery:request'));
+      sock.on('delivery:booking-created', forwardLogistics('delivery:booking-created'));
+      sock.on('delivery:rider-assigned', forwardLogistics('delivery:rider-assigned'));
+      sock.on('delivery:rider-rejected', forwardLogistics('delivery:rider-rejected'));
+      sock.on('delivery:pickup-ready', forwardLogistics('delivery:pickup-ready'));
+      sock.on('delivery:picked-up', forwardLogistics('delivery:picked-up'));
+      sock.on('delivery:location-updated', forwardLogistics('delivery:location-updated'));
+      sock.on('delivery:in-transit', forwardLogistics('delivery:in-transit'));
+      sock.on('delivery:delivered', forwardLogistics('delivery:delivered'));
+      sock.on('delivery:assignment-failed', forwardLogistics('delivery:assignment-failed'));
 
       sock.on('message:pinned', (update: PinUpdate) => {
         pinListenersRef.current.forEach((cb) => cb(update));
       });
 
       sock.on('offer:updated', (update: { offerId: string; status: string }) => {
+        clearFrontendApiCache('/offers/buyer');
+        clearFrontendApiCache('/users/buyer-dashboard');
         offerListenersRef.current.forEach((cb) => cb(update));
       });
 
       sock.on('deal:updated', (update: DealUpdate) => {
+        clearFrontendApiCache('/deals/buyer');
+        clearFrontendApiCache('/orders');
+        clearFrontendApiCache('/users/buyer-dashboard');
         dealListenersRef.current.forEach((cb) => cb(update));
       });
 
       sock.on('notification:new', (notif: NotificationItem) => {
+        clearFrontendApiCache('/notifications');
+        clearFrontendApiCache('/users/buyer-dashboard');
         setUnreadNotifications((c) => c + 1);
         if (soundRef.current) playSoftPing();
         notifListenersRef.current.forEach((cb) => cb(notif));
@@ -255,7 +296,7 @@ export function SellerSocketProvider({
       setSocket(null);
       setConnected(false);
     };
-  }, [isAuthenticated, user, refreshBadges]);
+  }, [isAuthenticated, user?.id, refreshBadges]);
 
   const onIncomingMessage = useCallback((cb: (msg: MessageItem) => void) => {
     msgListenersRef.current.add(cb);

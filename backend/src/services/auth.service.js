@@ -144,8 +144,15 @@ export async function loginUser({ email, password }) {
   }
 
   await syncUserSellerStatus(user);
+  const effectiveRoles = user.getEffectiveRoles();
+  const isAdminAccount =
+    effectiveRoles.includes(USER_ROLES.SUPER_ADMIN) || effectiveRoles.includes(USER_ROLES.ADMIN);
   user.activePanel = ACTIVE_PANELS.CUSTOMER;
-  user.activeRole = USER_ROLES.BUYER;
+  user.activeRole = isAdminAccount
+    ? effectiveRoles.includes(USER_ROLES.SUPER_ADMIN)
+      ? USER_ROLES.SUPER_ADMIN
+      : USER_ROLES.ADMIN
+    : USER_ROLES.BUYER;
 
   const accessToken = signAccessToken(user);
   const refreshToken = signRefreshToken(user);
@@ -177,6 +184,10 @@ export async function refreshAuthTokens(rawRefreshToken) {
     throw new ApiError(401, 'Invalid or expired refresh token');
   }
 
+  if (decoded?.type !== 'refresh' || !decoded?.sub) {
+    throw new ApiError(401, 'Invalid refresh token type');
+  }
+
   const user = await User.findById(decoded.sub).select('+refreshTokenHash');
   if (!user || !user.refreshTokenHash) {
     throw new ApiError(401, 'Refresh session not found');
@@ -186,11 +197,14 @@ export async function refreshAuthTokens(rawRefreshToken) {
     throw new ApiError(403, 'Your account has been suspended');
   }
 
+  if (decoded.tv !== undefined && Number(decoded.tv) !== Number(user.tokenVersion ?? 0)) {
+    throw new ApiError(401, 'Refresh session has been invalidated');
+  }
+
   const incomingHash = hashToken(rawRefreshToken);
   if (incomingHash !== user.refreshTokenHash) {
     // Possible token reuse: revoke active refresh session
-    user.refreshTokenHash = null;
-    await user.save({ validateBeforeSave: false });
+    await User.updateOne({ _id: user._id }, { $set: { refreshTokenHash: null } });
     disconnectUserSockets(user._id, 'REFRESH_TOKEN_REUSE_DETECTED');
     throw new ApiError(401, 'Refresh token has been revoked');
   }
@@ -198,16 +212,44 @@ export async function refreshAuthTokens(rawRefreshToken) {
   await syncUserSellerStatus(user);
   user.activePanel = user.activePanel || ACTIVE_PANELS.CUSTOMER;
 
+  const rememberMe = Boolean(decoded.rem);
   const newAccessToken = signAccessToken(user);
-  const newRefreshToken = signRefreshToken(user);
+  const newRefreshToken = signRefreshToken(user, { rememberMe });
+  const nextRefreshHash = hashToken(newRefreshToken);
 
-  user.refreshTokenHash = hashToken(newRefreshToken);
-  await user.save({ validateBeforeSave: false });
+  const rotatedUser = await User.findOneAndUpdate(
+    {
+      _id: user._id,
+      refreshTokenHash: incomingHash,
+      isActive: true,
+      tokenVersion: Number(user.tokenVersion ?? 0),
+    },
+    {
+      $set: {
+        refreshTokenHash: nextRefreshHash,
+        sellerStatus: user.sellerStatus,
+        riderStatus: user.riderStatus,
+        activeRole: user.activeRole,
+        activePanel: user.activePanel,
+        roles: user.getEffectiveRoles(),
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!rotatedUser) {
+    await User.updateOne({ _id: user._id }, { $set: { refreshTokenHash: null } });
+    disconnectUserSockets(user._id, 'REFRESH_TOKEN_REUSE_DETECTED');
+    throw new ApiError(401, 'Refresh token has been revoked');
+  }
+
+  rotatedUser._hasStaffAccess = user._hasStaffAccess;
 
   return {
-    user: user.toPublicProfile(),
+    user: rotatedUser.toPublicProfile(),
     accessToken: newAccessToken,
     refreshToken: newRefreshToken,
+    rememberMe,
   };
 }
 
@@ -336,6 +378,7 @@ export async function resetUserPassword({ token, password }) {
   user.resetPasswordTokenHash = null;
   user.resetPasswordExpiresAt = null;
   user.refreshTokenHash = null;
+  user.tokenVersion = Number(user.tokenVersion ?? 0) + 1;
   await user.save();
   disconnectUserSockets(user._id, 'PASSWORD_RESET');
 

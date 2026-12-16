@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import * as authController from '../controllers/auth.controller.js';
-import { authenticate } from '../middleware/auth.middleware.js';
-import { authRateLimiter } from '../middleware/rateLimit.middleware.js';
+import { authenticate, optionalAuthenticate } from '../middleware/auth.middleware.js';
+import { authRateLimiter, refreshRateLimiter } from '../middleware/rateLimit.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import {
   forgotPasswordSchema,
@@ -30,13 +30,13 @@ router.post('/login', authRateLimiter, validate(loginSchema), authController.log
 // @route   POST /api/auth/refresh
 // @access  Public (Requires valid refresh token)
 // Ye route auth module ke 'refresh' operation se related hai — expired access token ko valid refresh token ke base par renew karta hai.
-router.post('/refresh', authRateLimiter, validate(refreshTokenSchema), authController.refresh);
+router.post('/refresh', refreshRateLimiter, validate(refreshTokenSchema), authController.refresh);
 
 // @desc    Revoke current user session and clear auth cookies
 // @route   POST /api/auth/logout
-// @access  Private (Authenticated User)
+// @access  Public / Private (Always clears cookies & revokes DB session)
 // Ye route auth module ke 'logout' operation se related hai — current session/refresh token invalidate karke cookies clear karta hai.
-router.post('/logout', authenticate, authController.logout);
+router.post('/logout', optionalAuthenticate, authController.logout);
 
 // @desc    Get currently logged-in user profile, roles, activeRole, and permissions
 // @route   GET /api/auth/me

@@ -29,6 +29,10 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
+import { authApi } from '../api/auth.api';
+import { deliveryApi } from '../api/delivery.api';
+import { marketplaceApi } from '../api/marketplace.api';
+import { sellerApi } from '../api/seller.api';
 import { useWishlist } from '../context/WishlistContext';
 import { prefetchRoute } from '../utils/routeLoaders';
 import { useAuth } from '../context/AuthContext';
@@ -65,6 +69,57 @@ function CustomerShell() {
   const [globalQuery, setGlobalQuery] = useState('');
 
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!user?.id || typeof window === 'undefined') return;
+    const conn = (navigator as unknown as { connection?: { saveData?: boolean; effectiveType?: string } })
+      .connection;
+    if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+      return;
+    }
+
+    const hubRoutes = [
+      '/buyer',
+      '/buyer/messages',
+      '/buyer/orders',
+      '/buyer/delivery',
+      '/buyer/offers',
+      '/buyer/wishlist',
+      '/buyer/deals',
+      '/buyer/notifications',
+      '/buyer/saved-searches',
+      '/buyer/price-alerts',
+      '/buyer/recently-viewed',
+      '/buyer/addresses',
+      '/buyer/disputes',
+      '/buyer/reviews',
+      '/buyer/settings',
+    ];
+
+    // Stagger JS chunk preloading immediately, then silently warm core Customer Hub API cache.
+    const timers: number[] = [];
+    hubRoutes.forEach((route, idx) => {
+      timers.push(window.setTimeout(() => prefetchRoute(route), idx * 45));
+    });
+
+    const city = user?.preferredLocation?.city || user?.location?.city || undefined;
+    timers.push(
+      window.setTimeout(() => {
+        void Promise.allSettled([
+          authApi.getBuyerDashboard({ full: true, city }),
+          sellerApi.getBuyerOrders(),
+          sellerApi.getBuyerOffers(),
+          deliveryApi.getMyDeliveryRequests(),
+          deliveryApi.getMyBookings(),
+          marketplaceApi.getWishlist(),
+        ]);
+      }, 220)
+    );
+
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [user?.id, user?.preferredLocation?.city, user?.location?.city]);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -181,7 +236,7 @@ function CustomerShell() {
             className={idx > 0 ? 'border-t border-[var(--color-border)] pt-3' : undefined}
           >
             {!isCollapsed && group.heading && (
-              <p className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-wider text-[var(--color-text-subtle)]">
+              <p className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-wider text-[var(--color-text)]">
                 {group.heading}
               </p>
             )}
@@ -201,7 +256,7 @@ function CustomerShell() {
                       `group flex items-center justify-between rounded-xl px-3 py-2 text-[13px] transition-all ${
                         isActive
                           ? 'border border-[var(--color-border)] bg-[var(--color-surface-soft)] font-semibold text-[var(--color-primary)] shadow-2xs'
-                          : 'font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)]/55 hover:text-[var(--color-text)]'
+                          : 'font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]/55 hover:text-[var(--color-text)]'
                       }`
                     }
                   >
@@ -212,7 +267,7 @@ function CustomerShell() {
                             className={`h-[17px] w-[17px] shrink-0 ${
                               isActive
                                 ? 'text-[var(--color-primary)]'
-                                : 'text-[var(--color-text-subtle)] group-hover:text-[var(--color-primary)]'
+                                : 'text-[var(--color-text)] group-hover:text-[var(--color-primary)]'
                             }`}
                           />
                           {!isCollapsed && <span className="truncate">{item.label}</span>}
@@ -269,7 +324,7 @@ function CustomerShell() {
         style={{ backgroundImage: "url('/images/hero-bg-poster.jpg')" }}
       >
         <div
-          className="absolute inset-0 opacity-85"
+          className="absolute inset-0 opacity-85 dark:opacity-96"
           style={{
             background:
               'linear-gradient(125deg, color-mix(in srgb, var(--color-hero-from) 76%, transparent) 0%, color-mix(in srgb, var(--color-hero-via) 60%, transparent) 52%, color-mix(in srgb, var(--color-hero-to) 74%, transparent) 100%)',

@@ -254,6 +254,13 @@ describe('Seller Panel — End-to-End Workflows, Real-time Chat & Security', () 
       .send({ kycDecision: 'APPROVED', isVerifiedSeller: true });
     assert.equal(approveSellerRes.status, 200);
 
+    // Switch approved seller into Seller Panel before publishing & seller-only calls
+    const switchSellerRes = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ activeRole: 'SELLER' });
+    assert.equal(switchSellerRes.status, 200);
+
     // 2. Check categories seeded
     const catRes = await request(app).get('/api/categories');
     assert.equal(catRes.status, 200);

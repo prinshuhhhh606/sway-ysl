@@ -491,12 +491,13 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
                 razorpayPaymentId: providerPaymentId,
                 paidAmount,
                 paidAt: new Date(),
-                status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+                status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+                sellerReviewStatus: 'PENDING_REVIEW',
               },
               $push: {
                 statusHistory: {
-                  status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
-                  note: `Webhook verified delivery payment (${providerPaymentId})`,
+                  status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+                  note: `Webhook verified delivery payment (${providerPaymentId}); sent to Seller for Delivery Boy assignment`,
                   actorRole: 'SYSTEM',
                   createdAt: new Date(),
                 },
@@ -516,8 +517,15 @@ export async function processRazorpayWebhookEvent(rawBodyString, signature) {
                 },
               }
             );
-            const { dispatchDeliveryToNextRider } = await import('./deliveryAssignment.service.js');
-            await dispatchDeliveryToNextRider(deliv._id);
+            await createNotification({
+              userId: updatedDeliv.sellerId,
+              type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+              category: 'DELIVERY',
+              title: `New Delivery Request (${updatedDeliv.bookingNumber})`,
+              body: `Payment verified for ${updatedDeliv.vehicleType}. Review request and assign a Delivery Boy.`,
+              link: '/seller/deliveries',
+              metadata: { deliveryId: updatedDeliv._id },
+            });
           }
         }
       }
@@ -1241,11 +1249,12 @@ async function ensureAndDispatchSwayyslDeliveryForPaidOrder(order, razorpayOrder
       deliveryOtpHash: hashOtp(deliveryOtp),
       deliveryOtpPreview: deliveryOtp,
       deliveryOtpExpiresAt: new Date(Date.now() + 72 * 3600000),
-      status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+      status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+      sellerReviewStatus: 'PENDING_REVIEW',
       statusHistory: [
         {
-          status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
-          note: `Razorpay payment verified (${razorpayPaymentId}); queuing rider dispatch`,
+          status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+          note: `Razorpay payment verified (${razorpayPaymentId}); awaiting Seller review & Delivery Boy assignment`,
           actorRole: 'SYSTEM',
         },
       ],
@@ -1258,7 +1267,8 @@ async function ensureAndDispatchSwayyslDeliveryForPaidOrder(order, razorpayOrder
         {
           $set: {
             deliveryBookingId: delivery._id,
-            deliveryStatus: DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
+            deliveryId: delivery._id,
+            deliveryStatus: DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED,
           },
         }
       );
@@ -1273,12 +1283,13 @@ async function ensureAndDispatchSwayyslDeliveryForPaidOrder(order, razorpayOrder
           razorpayPaymentId,
           paidAmount: Number(order.totalAmount || delivery.quotation?.grandTotal || 0),
           paidAt: new Date(),
-          status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+          status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+          sellerReviewStatus: 'PENDING_REVIEW',
         },
         $push: {
           statusHistory: {
-            status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
-            note: `Order Razorpay payment confirmed (${razorpayPaymentId})`,
+            status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+            note: `Order Razorpay payment confirmed (${razorpayPaymentId}); awaiting Seller review & Delivery Boy assignment`,
             actorRole: 'SYSTEM',
             createdAt: new Date(),
           },
@@ -1289,20 +1300,15 @@ async function ensureAndDispatchSwayyslDeliveryForPaidOrder(order, razorpayOrder
   }
 
   if (delivery && !delivery.riderId) {
-    const { dispatchDeliveryToNextRider } = await import('./deliveryAssignment.service.js');
-    const dispatched = await dispatchDeliveryToNextRider(delivery._id).catch(() => delivery);
-    if (reqDoc && dispatched?.riderId) {
-      await DeliveryRequest.updateOne(
-        { _id: reqDoc._id },
-        {
-          $set: {
-            assignedDeliveryPartnerId: dispatched.riderId,
-            deliveryStatus: DELIVERY_REQUEST_STATUSES.ASSIGNED,
-          },
-        }
-      );
-    }
-    return dispatched;
+    await createNotification({
+      userId: order.sellerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `New Delivery Request (${delivery.bookingNumber})`,
+      body: `Customer selected ${delivery.vehicleType}. Review request and assign a Delivery Boy.`,
+      link: '/seller/deliveries',
+      metadata: { deliveryId: delivery._id, orderId: order._id },
+    }).catch(() => {});
   }
   return delivery;
 }

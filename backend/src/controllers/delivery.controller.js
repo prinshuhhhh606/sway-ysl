@@ -279,17 +279,17 @@ export const rejectRequest = asyncHandler(async (req, res) => {
     req.user,
     req.body?.reason
   );
-  res.status(200).json(new ApiResponse(200, { delivery }, 'Delivery request rejected and reassigned'));
+  res.status(200).json(new ApiResponse(200, { delivery }, 'Delivery assignment declined; Seller notified for reassignment'));
 });
 
 // @desc    Mark rider arrived at Seller pickup location (REACHED_PICKUP)
 // @route   POST /api/delivery/:id/reached-pickup
 // @access  Private (Assigned Rider)
-// Ye controller pickup point pahunchne par REACHED_PICKUP status aur live GPS location update karta hai.
+// Ye controller pickup point pahunchne par PICKUP_PENDING/REACHED_PICKUP status aur live GPS location update karta hai.
 export const markReachedPickup = asyncHandler(async (req, res) => {
   const delivery = await deliveryService.updateDeliveryProgressAndLocation(req.params.id, req.user, {
     ...(req.body || {}),
-    status: DELIVERY_STATUSES.REACHED_PICKUP,
+    status: DELIVERY_STATUSES.PICKUP_PENDING,
   });
   res.status(200).json(new ApiResponse(200, { delivery }, 'Marked reached pickup point'));
 });
@@ -307,23 +307,25 @@ export const confirmPickup = asyncHandler(async (req, res) => {
   res.status(200).json(new ApiResponse(200, { delivery }, 'Pickup verified via OTP; item in custody'));
 });
 
-// @desc    Transition active pickup to IN_TRANSIT or REACHED_DESTINATION milestone
+// @desc    Transition active pickup to OUT_FOR_DELIVERY or REACHED_CUSTOMER_LOCATION milestone
 // @route   POST /api/delivery/:id/transit
 // @access  Private (Assigned Rider)
-// Ye controller transit milestones (IN_TRANSIT / REACHED_DESTINATION) aur live tracking update karta hai.
+// Ye controller transit milestones (OUT_FOR_DELIVERY / REACHED_CUSTOMER_LOCATION) aur live tracking update karta hai.
 export const markInTransit = asyncHandler(async (req, res) => {
   const requestedStatus = req.body?.status;
   const status = [
+    DELIVERY_STATUSES.OUT_FOR_DELIVERY,
     DELIVERY_STATUSES.IN_TRANSIT,
+    DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
     DELIVERY_STATUSES.REACHED_DESTINATION,
   ].includes(requestedStatus)
     ? requestedStatus
-    : DELIVERY_STATUSES.IN_TRANSIT;
+    : DELIVERY_STATUSES.OUT_FOR_DELIVERY;
   const delivery = await deliveryService.updateDeliveryProgressAndLocation(req.params.id, req.user, {
     ...(req.body || {}),
     status,
   });
-  res.status(200).json(new ApiResponse(200, { delivery }, `Delivery updated to ${status}`));
+  res.status(200).json(new ApiResponse(200, { delivery }, `Delivery updated to ${delivery.status}`));
 });
 
 // @desc    Stream updated rider GPS coordinates and ETA to authorized tracking room
@@ -339,6 +341,15 @@ export const updateLocation = asyncHandler(async (req, res) => {
   res.status(200).json(new ApiResponse(200, { delivery }, 'Live delivery location updated'));
 });
 
+// @desc    Fetch customer-eligible vehicles & itemized delivery quotes based on verified specs and GPS distance
+// @route   POST /api/delivery/eligible-vehicles
+// @access  Private (Buyer)
+// Ye controller order/listing ke weight, dimensions, category aur pickup/drop distance check karke eligible vehicles return karta hai.
+export const getEligibleVehicles = asyncHandler(async (req, res) => {
+  const quote = await deliveryService.quoteDeliveryOptions(req.user, req.body);
+  res.status(200).json(new ApiResponse(200, quote, 'Eligible delivery vehicles evaluated'));
+});
+
 // @desc    Verify Customer Delivery OTP at drop-off, complete DELIVERED, settle rider earnings & mark listing SOLD
 // @route   POST /api/delivery/:id/verify-otp
 // @access  Private (Assigned Rider)
@@ -350,6 +361,109 @@ export const verifyOtpComplete = asyncHandler(async (req, res) => {
     req.body || {}
   );
   res.status(200).json(new ApiResponse(200, { delivery }, 'Delivery completed via OTP verification'));
+});
+
+// @desc    Mark confirmed SWAYYSL delivery product prepared & READY_FOR_PICKUP by Seller
+// @route   POST /api/delivery/:id/ready-for-pickup
+// @access  Private (Approved Seller / MANAGE_ORDERS Staff / Admin)
+// Ye controller Seller dwara product pack karke READY_FOR_PICKUP mark karne par buyer aur assigned rider ko alert bhejta hai.
+export const markSellerReadyForPickup = asyncHandler(async (req, res) => {
+  const delivery = await deliveryService.markSellerReadyForPickup(
+    req.params.id,
+    req.sellerTenantId || req.user._id,
+    req.user,
+    req.body?.note
+  );
+  res.status(200).json(new ApiResponse(200, { delivery }, 'Product marked ready for rider pickup'));
+});
+
+// @desc    Accept or reject incoming customer delivery request from owning Seller Panel
+// @route   POST /api/delivery/:id/seller-accept | /api/delivery/:id/seller-reject
+// @access  Private (Approved Order Seller / Admin)
+// Ye controllers Seller ko incoming delivery request accept (rider assign karne ke liye) ya mandatory reason ke saath reject karne dete hain.
+export const sellerAcceptDelivery = asyncHandler(async (req, res) => {
+  const delivery = await deliveryService.sellerReviewDeliveryRequest(
+    req.params.id,
+    req.sellerTenantId || req.user._id,
+    req.user,
+    { decision: 'ACCEPT', reason: req.body?.note || '' }
+  );
+  res.status(200).json(new ApiResponse(200, { delivery }, 'Delivery request accepted; select a verified Delivery Boy'));
+});
+
+export const sellerRejectDelivery = asyncHandler(async (req, res) => {
+  const delivery = await deliveryService.sellerReviewDeliveryRequest(
+    req.params.id,
+    req.sellerTenantId || req.user._id,
+    req.user,
+    { decision: 'REJECT', reason: req.body?.reason }
+  );
+  res.status(200).json(new ApiResponse(200, { delivery }, 'Delivery request rejected'));
+});
+
+// @desc    List verified eligible Delivery Boys & compatible alternative vehicles for Seller selection
+// @route   GET /api/delivery/:id/eligible-riders
+// @access  Private (Approved Order Seller / Admin)
+// Ye controller Seller ko request ki vehicle category ke compatible aur available verified delivery boys dikhata hai.
+export const getEligibleRidersForDelivery = asyncHandler(async (req, res) => {
+  const data = await deliveryService.getEligibleRidersForSellerDelivery(
+    req.params.id,
+    req.user,
+    req.sellerTenantId || req.user._id
+  );
+  res.status(200).json(new ApiResponse(200, data, 'Eligible delivery boys fetched'));
+});
+
+// @desc    Seller proposes a compatible alternative delivery vehicle awaiting Customer approval
+// @route   POST /api/delivery/:id/propose-vehicle
+// @access  Private (Approved Order Seller / Admin)
+// Ye controller requested vehicle unavailable hone par customer approval ke liye compatible alternative vehicle propose karta hai.
+export const proposeAlternativeVehicle = asyncHandler(async (req, res) => {
+  const delivery = await deliveryService.sellerProposeAlternativeVehicle(
+    req.params.id,
+    req.sellerTenantId || req.user._id,
+    req.user,
+    req.body || {}
+  );
+  res.status(200).json(new ApiResponse(200, { delivery }, 'Alternative vehicle proposed; awaiting customer confirmation'));
+});
+
+// @desc    Customer approves or declines Seller's proposed alternative delivery vehicle
+// @route   POST /api/delivery/:id/approve-vehicle
+// @access  Private (Order Buyer)
+// Ye controller customer ko seller dwara propose ki gayi alternative vehicle ko approve ya reject karne deta hai.
+export const respondVehicleProposal = asyncHandler(async (req, res) => {
+  const delivery = await deliveryService.customerRespondVehicleProposal(
+    req.params.id,
+    req.user,
+    req.body || {}
+  );
+  res.status(200).json(new ApiResponse(200, { delivery }, 'Vehicle proposal response recorded'));
+});
+
+// @desc    Seller manually assigns (or Admin reassigns) an eligible verified Delivery Boy
+// @route   POST|PATCH /api/delivery/:id/assign
+// @access  Private (Approved Order Seller / Admin)
+// Ye controller Seller ko accepted delivery request ke liye verified Delivery Boy manually assign/reassign karne deta hai.
+export const adminAssignFallback = asyncHandler(async (req, res) => {
+  const isAdmin = req.user.hasAnyRole('ADMIN', 'SUPER_ADMIN');
+  const delivery = isAdmin
+    ? await deliveryService.adminManualAssignRider(req.params.id, req.user, req.body || {})
+    : await deliveryService.sellerAssignRider(
+        req.params.id,
+        req.sellerTenantId || req.user._id,
+        req.user,
+        req.body || {}
+      );
+  res
+    .status(200)
+    .json(
+      new ApiResponse(
+        200,
+        { delivery },
+        isAdmin ? 'Delivery boy assigned by Admin' : 'Delivery boy assigned by Seller'
+      )
+    );
 });
 
 // @desc    Report failed delivery attempt (customer unreachable / damaged / address issue)

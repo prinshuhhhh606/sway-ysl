@@ -3,13 +3,38 @@ import mongoose from 'mongoose';
 // @desc    Supported Delivery Vehicle Category Keys Enum
 // @layer   Model / Constants
 // @access  Internal (Delivery Catalog)
-// Ye constants Vehicle model ke 'vehicle type catalog' operation se related hai — TWO_WHEELER, THREE_WHEELER, MINI_PICKUP aur LARGE_TRANSPORT types define karta hai.
+// Ye constants Vehicle model ke 'vehicle type catalog' operation se related hai — customer-selectable vehicles (Bicycle, Bike, Scooter, E-Rickshaw, Mini Truck) aur compatible aliases define karta hai.
 export const VEHICLE_TYPES = Object.freeze({
+  BICYCLE: 'BICYCLE',
+  BIKE: 'BIKE',
+  SCOOTER: 'SCOOTER',
+  E_RICKSHAW: 'E_RICKSHAW',
+  MINI_TRUCK: 'MINI_TRUCK',
   TWO_WHEELER: 'TWO_WHEELER',
   THREE_WHEELER: 'THREE_WHEELER',
   MINI_PICKUP: 'MINI_PICKUP',
   LARGE_TRANSPORT: 'LARGE_TRANSPORT',
 });
+
+// @desc    Map requested vehicle type to eligible DeliveryBoy vehicle classes without downgrading capacity
+// @layer   Model Helper
+// @access  Internal
+// Ye helper customer ki chosen vehicle category ke mutabik eligible rider vehicles return karta hai.
+export const VEHICLE_COMPATIBILITY_MAP = Object.freeze({
+  BICYCLE: ['BICYCLE'],
+  BIKE: ['BIKE', 'TWO_WHEELER'],
+  SCOOTER: ['SCOOTER', 'TWO_WHEELER', 'BIKE'],
+  E_RICKSHAW: ['E_RICKSHAW', 'THREE_WHEELER'],
+  MINI_TRUCK: ['MINI_TRUCK', 'MINI_PICKUP', 'LARGE_TRANSPORT'],
+  TWO_WHEELER: ['TWO_WHEELER', 'BIKE', 'SCOOTER'],
+  THREE_WHEELER: ['THREE_WHEELER', 'E_RICKSHAW'],
+  MINI_PICKUP: ['MINI_PICKUP', 'MINI_TRUCK'],
+  LARGE_TRANSPORT: ['LARGE_TRANSPORT', 'MINI_TRUCK'],
+});
+
+export function getCompatibleRiderVehicleTypes(requestedType) {
+  return VEHICLE_COMPATIBILITY_MAP[requestedType] || [requestedType];
+}
 
 // @desc    Admin-Configurable Delivery Vehicle Capacity, Serviceability & Fare Schema
 // @layer   Model / Schema
@@ -28,6 +53,7 @@ const vehicleSchema = new mongoose.Schema(
     tagline: { type: String, trim: true, default: '', maxlength: 140 },
     description: { type: String, trim: true, default: '', maxlength: 400 },
     imageUrl: { type: String, trim: true, default: '' },
+    isPrimaryVehicle: { type: Boolean, default: true },
     maxWeightKg: { type: Number, required: true, min: 1 },
     maxDimensionsCm: {
       length: { type: Number, required: true, min: 1 },

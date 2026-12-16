@@ -9,7 +9,9 @@ import {
 } from '../models/Delivery.js';
 import { DeliveryBoy, RIDER_VERIFICATION_STATUSES } from '../models/DeliveryBoy.js';
 import { DeliveryPricing } from '../models/DeliveryPricing.js';
-import { Vehicle } from '../models/Vehicle.js';
+import { DeliveryRequest, DELIVERY_REQUEST_STATUSES } from '../models/DeliveryRequest.js';
+import { DeliveryAssignment, DELIVERY_ASSIGNMENT_STATUSES } from '../models/DeliveryAssignment.js';
+import { Vehicle, getCompatibleRiderVehicleTypes } from '../models/Vehicle.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
 import { Listing, INVENTORY_STATUSES, LISTING_STATUSES } from '../models/Listing.js';
 import { SELLER_APPROVAL_STATUSES, Seller } from '../models/Seller.js';
@@ -21,18 +23,17 @@ import { JOB_TYPES } from '../models/ScheduledJob.js';
 import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { createNotification } from './notification.service.js';
-import { cancelEntityJobs, enqueueScheduledJob } from './jobQueue.service.js';
+import { cancelEntityJobs } from './jobQueue.service.js';
 import { recordAuditLog } from './audit.service.js';
 import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
 import { disconnectUserSockets, emitAdminEvent, emitToDelivery, emitToUser } from '../socket/index.js';
 import {
   buildDeliveryQuotations,
   getDeliveryConfiguration,
+  haversineDistanceKm,
+  normalizeCityName,
+  resolveProductPhysicalSpecs,
 } from './deliveryPricing.service.js';
-import {
-  dispatchDeliveryToNextRider,
-  retryPendingDeliveriesForRider,
-} from './deliveryAssignment.service.js';
 
 // @desc    Generate cryptographically random 6-digit OTP code for pickup or doorstep delivery confirmation
 // @layer   Security Helper
@@ -112,6 +113,77 @@ async function verifyRazorpayPaymentViaApi(razorpayPaymentId) {
   return { checked: true, status: data.status };
 }
 
+// @desc    Keep linked DeliveryRequest and active DeliveryAssignment synced cleanly on every milestone transition
+// @layer   Internal Helper
+// @access  Internal
+// Ye helper har delivery status transition par linked DeliveryRequest aur DeliveryAssignment documents ko sync rakhta hai.
+async function syncLinkedRequestAndAssignment(
+  delivery,
+  {
+    requestStatus,
+    assignmentStatus,
+    actorId = null,
+    actorRole = 'SYSTEM',
+    note = '',
+    assignmentSet = {},
+    requestSet = {},
+  }
+) {
+  const now = new Date();
+  const tasks = [];
+
+  if (delivery?.deliveryRequestId) {
+    const reqUpdate = {
+      $set: {
+        ...(requestStatus ? { deliveryStatus: requestStatus } : {}),
+        deliveryBookingId: delivery._id,
+        ...requestSet,
+      },
+      ...(note || requestStatus
+        ? {
+            $push: {
+              statusHistory: {
+                status: requestStatus || delivery.status,
+                changedBy: actorId,
+                role: actorRole,
+                note: note || `Delivery status updated to ${requestStatus || delivery.status}`,
+                timestamp: now,
+              },
+            },
+          }
+        : {}),
+    };
+    tasks.push(DeliveryRequest.updateOne({ _id: delivery.deliveryRequestId }, reqUpdate));
+  }
+
+  if (delivery?.activeAssignmentId) {
+    const assignUpdate = {
+      $set: {
+        ...(assignmentStatus ? { assignmentStatus } : {}),
+        ...assignmentSet,
+      },
+      ...(note || assignmentStatus
+        ? {
+            $push: {
+              statusHistory: {
+                status: assignmentStatus || delivery.status,
+                changedBy: actorId,
+                role: actorRole,
+                note: note || `Assignment updated to ${assignmentStatus || delivery.status}`,
+                timestamp: now,
+              },
+            },
+          }
+        : {}),
+    };
+    tasks.push(DeliveryAssignment.updateOne({ _id: delivery.activeAssignmentId }, assignUpdate));
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks).catch(() => {});
+  }
+}
+
 // @desc    Project a Delivery document safely for a specific actor role without leaking OTPs or unauthorized contacts
 // @layer   Serializer
 // @access  Internal
@@ -160,7 +232,26 @@ function resolveDeliveryViewerRole(delivery, actorUser) {
 // @access  Private (Buyer)
 // Ye function delivery service ke 'quoteDeliveryOptions' operation se related hai — order/listing se server-side capacity, serviceability aur fare comparison return karta hai.
 export async function quoteDeliveryOptions(buyerUser, payload) {
-  const { orderId, listingId, pickup = {}, dropoff = {}, waitingMinutes = 0, deliverySpeed = 'STANDARD' } = payload;
+  const {
+    orderId,
+    listingId,
+    pickup = {},
+    dropoff = {},
+    waitingMinutes = 0,
+    deliverySpeed = 'STANDARD',
+    productWeightKg,
+    productDimensions,
+    productCategory,
+    preferredDeliveryTime = '',
+  } = payload;
+
+  const declaredSpecs = {
+    weightKg: productWeightKg,
+    lengthCm: productDimensions?.lengthCm,
+    widthCm: productDimensions?.widthCm,
+    heightCm: productDimensions?.heightCm,
+    category: productCategory,
+  };
 
   let order = null;
   let listing = null;
@@ -181,15 +272,25 @@ export async function quoteDeliveryOptions(buyerUser, payload) {
       throw new ApiError(400, 'Cannot book buyer delivery for your own listing');
     }
     productAmount = listing.price;
+  } else if (productCategory || productWeightKg || productDimensions) {
+    listing = {
+      title: '',
+      category: productCategory || 'General',
+      shippingWeightKg: Number(productWeightKg || 0),
+      dimensions: productDimensions || {},
+      location: pickup,
+    };
   } else {
-    throw new ApiError(400, 'Either orderId or listingId is required to quote delivery');
+    throw new ApiError(400, 'Either orderId, listingId, or product physical specs are required to quote delivery');
   }
 
   if (!listing) throw new ApiError(404, 'Associated listing not found');
 
-  const sellerProfile = await Seller.findOne({ userId: listing.sellerId }).select(
-    'displayName businessName businessAddress address city state pincode phone businessPhone'
-  );
+  const sellerProfile = listing.sellerId
+    ? await Seller.findOne({ userId: listing.sellerId }).select(
+        'displayName businessName businessAddress address city state pincode phone businessPhone'
+      )
+    : null;
 
   const effectivePickup = {
     contactName:
@@ -222,6 +323,8 @@ export async function quoteDeliveryOptions(buyerUser, payload) {
   const quotationSummary = await buildDeliveryQuotations({
     listing,
     productAmount,
+    quantity: order?.quantity || 1,
+    declaredSpecs,
     pickup: effectivePickup,
     dropoff: effectiveDropoff,
     waitingMinutes,
@@ -231,8 +334,9 @@ export async function quoteDeliveryOptions(buyerUser, payload) {
   return {
     orderId: order?._id || null,
     orderNumber: order?.orderNumber || null,
-    listingId: listing._id,
-    listingTitle: listing.title,
+    listingId: listing._id || null,
+    listingTitle: listing.title || productCategory || 'Custom Delivery Load',
+    preferredDeliveryTime: String(preferredDeliveryTime || '').trim(),
     ...quotationSummary,
   };
 }
@@ -240,10 +344,10 @@ export async function quoteDeliveryOptions(buyerUser, payload) {
 // @desc    Confirm customer-selected vehicle & addresses, enforce capacity/service zone checks & create Delivery booking
 // @layer   Service
 // @access  Private (Buyer)
-// Ye function delivery service ke 'createDeliveryBooking' operation se related hai — idempotent booking create karta hai aur payment confirmation tak rider auto-assign hone se rokta hai.
+// Ye function delivery service ke 'createDeliveryBooking' operation se related hai — order pe atomic lock le kar duplicate concurrent bookings ko 409 pe rokta hai.
 export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}) {
   const idempotencyKey = String(payload.idempotencyKey || requestMeta.idempotencyKey || '').trim();
-  const { orderId, vehicleType, pickup = {}, dropoff = {}, instructions = '', paymentMethod = 'RAZORPAY' } = payload;
+  const { orderId } = payload;
 
   const order = await Order.findById(orderId);
   if (!order) throw new ApiError(404, 'Order not found');
@@ -272,6 +376,38 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
       `Order is already configured for ${order.deliveryMethod.replace(/_/g, ' ')}`
     );
   }
+
+  if (idempotencyKey) {
+    const dup = await Delivery.findOne({
+      buyerId: buyerUser._id,
+      orderId: order._id,
+      idempotencyKey,
+      status: { $ne: DELIVERY_STATUSES.CANCELLED },
+    });
+    if (dup) {
+      return { delivery: serializeDeliveryForActor(dup, 'BUYER'), order, idempotent: true };
+    }
+  }
+
+  // Atomic per-order booking lock taaki simultaneous concurrent requests bina index delay ke 409 pe resolve hon
+  const lockAcquired = await Order.findOneAndUpdate(
+    { _id: order._id, bookingInFlight: { $ne: true } },
+    { $set: { bookingInFlight: true } },
+    { returnDocument: 'before' }
+  );
+  if (!lockAcquired) {
+    throw new ApiError(409, 'A delivery booking is already in progress for this order');
+  }
+
+  try {
+    return await executeCreateDeliveryBookingLocked(buyerUser, order, payload, idempotencyKey);
+  } finally {
+    await Order.updateOne({ _id: order._id }, { $set: { bookingInFlight: false } }).catch(() => {});
+  }
+}
+
+async function executeCreateDeliveryBookingLocked(buyerUser, order, payload, idempotencyKey) {
+  const { vehicleType, pickup = {}, dropoff = {}, instructions = '', paymentMethod = 'RAZORPAY' } = payload;
 
   if (idempotencyKey) {
     const dup = await Delivery.findOne({
@@ -360,9 +496,17 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
     listing,
     productAmount: order.itemPrice,
     quantity: order.quantity || 1,
+    declaredSpecs: {
+      weightKg: payload.productWeightKg,
+      lengthCm: payload.productDimensions?.lengthCm,
+      widthCm: payload.productDimensions?.widthCm,
+      heightCm: payload.productDimensions?.heightCm,
+      category: payload.productCategory,
+    },
     pickup: mergedPickup,
     dropoff: mergedDropoff,
     waitingMinutes: payload.waitingMinutes || 0,
+    deliverySpeed: payload.deliverySpeed || 'STANDARD',
   });
 
   if (!quoteResult.serviceable) {
@@ -378,78 +522,97 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
   }
 
   const bookingNumber = generateBookingNumber();
-  const initialStatus =
-    paymentMethod === 'COD_DELIVERY'
-      ? DELIVERY_STATUSES.PAYMENT_COMPLETED
-      : DELIVERY_STATUSES.PAYMENT_PENDING;
+  const isCodOrDirectRequest = paymentMethod === 'COD_DELIVERY';
+  const initialStatus = isCodOrDirectRequest
+    ? DELIVERY_STATUSES.DELIVERY_REQUESTED
+    : DELIVERY_STATUSES.PAYMENT_PENDING;
 
-  const delivery = await Delivery.create({
-    bookingNumber,
-    idempotencyKey,
-    orderId: order._id,
-    listingId: listing._id,
-    offerId: order.offerId || null,
-    buyerId: buyerUser._id,
-    sellerId: order.sellerId,
-    deliveryMethod: DELIVERY_METHODS.SWAYYSL_DELIVERY,
-    vehicleType: selectedQuote.vehicleType,
-    quotation: {
-      distanceKm: selectedQuote.distanceKm,
-      estimatedMinutes: selectedQuote.estimatedMinutes,
-      baseFare: selectedQuote.baseFare,
-      distanceCharge: selectedQuote.distanceCharge,
-      handlingCharge: selectedQuote.handlingCharge,
-      waitingCharge: selectedQuote.waitingCharge,
-      taxAmount: selectedQuote.taxAmount,
-      deliveryTotal: selectedQuote.deliveryTotal,
-      productAmount: order.itemPrice,
-      grandTotal:
-        order.paymentStatus === PAYMENT_STATUSES.PAID
-          ? selectedQuote.deliveryTotal
-          : order.itemPrice + selectedQuote.deliveryTotal,
-      quotedAt: new Date(),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    },
-    pickup: {
-      contactName: mergedPickup.contactName,
-      phone: mergedPickup.phone,
-      maskedPhone: maskPhone(mergedPickup.phone),
-      addressLine: mergedPickup.addressLine,
-      area: mergedPickup.area,
-      city: mergedPickup.city,
-      state: mergedPickup.state,
-      pincode: mergedPickup.pincode,
-      lat: quoteResult.pickup.lat,
-      lng: quoteResult.pickup.lng,
-    },
-    dropoff: {
-      fullName: mergedDropoff.fullName,
-      phone: mergedDropoff.phone,
-      maskedPhone: maskPhone(mergedDropoff.phone),
-      addressLine: mergedDropoff.addressLine,
-      city: mergedDropoff.city,
-      state: mergedDropoff.state,
-      pincode: mergedDropoff.pincode,
-      lat: quoteResult.dropoff.lat,
-      lng: quoteResult.dropoff.lng,
-    },
-    instructions: String(instructions || '').trim(),
-    paymentMethod,
-    paymentStatus: DELIVERY_PAYMENT_STATUSES.PENDING,
-    status: initialStatus,
-    statusHistory: [
-      {
-        status: initialStatus,
-        note:
-          paymentMethod === 'COD_DELIVERY'
-            ? `Customer confirmed ${selectedQuote.name} (COD delivery enabled)`
-            : `Customer selected ${selectedQuote.name} (₹${selectedQuote.deliveryTotal} delivery) — awaiting payment`,
-        actorId: buyerUser._id,
-        actorRole: 'BUYER',
-        createdAt: new Date(),
+  let delivery;
+  try {
+    delivery = await Delivery.create({
+      bookingNumber,
+      idempotencyKey,
+      orderId: order._id,
+      listingId: listing._id,
+      offerId: order.offerId || null,
+      buyerId: buyerUser._id,
+      sellerId: order.sellerId,
+      deliveryMethod: DELIVERY_METHODS.SWAYYSL_DELIVERY,
+      vehicleType: selectedQuote.vehicleType,
+      preferredVehicle: selectedQuote.vehicleType,
+      approvedVehicle: selectedQuote.vehicleType,
+      sellerReviewStatus: 'PENDING_REVIEW',
+      deliveryRequestId: order.deliveryRequestId || null,
+      packageSpecs: {
+        weightKg: quoteResult.physicalSpecs?.weightKg || 0,
+        lengthCm: quoteResult.physicalSpecs?.lengthCm || 0,
+        widthCm: quoteResult.physicalSpecs?.widthCm || 0,
+        heightCm: quoteResult.physicalSpecs?.heightCm || 0,
+        category: quoteResult.physicalSpecs?.category || listing.category || '',
       },
-    ],
-  });
+      preferredDeliveryTime: String(payload.preferredDeliveryTime || '').trim(),
+      quotation: {
+        distanceKm: selectedQuote.distanceKm,
+        estimatedMinutes: selectedQuote.estimatedMinutes,
+        baseFare: selectedQuote.baseFare,
+        distanceCharge: selectedQuote.distanceCharge,
+        handlingCharge: selectedQuote.handlingCharge,
+        waitingCharge: selectedQuote.waitingCharge,
+        taxAmount: selectedQuote.taxAmount,
+        deliveryTotal: selectedQuote.deliveryTotal,
+        productAmount: order.itemPrice,
+        grandTotal:
+          order.paymentStatus === PAYMENT_STATUSES.PAID
+            ? selectedQuote.deliveryTotal
+            : order.itemPrice + selectedQuote.deliveryTotal,
+        quotedAt: new Date(),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+      pickup: {
+        contactName: mergedPickup.contactName,
+        phone: mergedPickup.phone,
+        maskedPhone: maskPhone(mergedPickup.phone),
+        addressLine: mergedPickup.addressLine,
+        area: mergedPickup.area,
+        city: mergedPickup.city,
+        state: mergedPickup.state,
+        pincode: mergedPickup.pincode,
+        lat: quoteResult.pickup.lat,
+        lng: quoteResult.pickup.lng,
+      },
+      dropoff: {
+        fullName: mergedDropoff.fullName,
+        phone: mergedDropoff.phone,
+        maskedPhone: maskPhone(mergedDropoff.phone),
+        addressLine: mergedDropoff.addressLine,
+        city: mergedDropoff.city,
+        state: mergedDropoff.state,
+        pincode: mergedDropoff.pincode,
+        lat: quoteResult.dropoff.lat,
+        lng: quoteResult.dropoff.lng,
+      },
+      instructions: String(payload.specialHandlingInstructions || instructions || '').trim(),
+      paymentMethod,
+      paymentStatus: DELIVERY_PAYMENT_STATUSES.PENDING,
+      status: initialStatus,
+      statusHistory: [
+        {
+          status: initialStatus,
+          note: isCodOrDirectRequest
+            ? `Delivery request sent to Seller with ${selectedQuote.name}; Seller will review & assign a delivery boy`
+            : `Customer selected ${selectedQuote.name} (₹${selectedQuote.deliveryTotal} delivery) — awaiting payment before Seller review`,
+          actorId: buyerUser._id,
+          actorRole: 'BUYER',
+          createdAt: new Date(),
+        },
+      ],
+    });
+  } catch (err) {
+    if (err?.code === 11000) {
+      throw new ApiError(409, 'An active delivery booking already exists for this order');
+    }
+    throw err;
+  }
 
   const updatedOrder = await Order.findByIdAndUpdate(
     order._id,
@@ -509,13 +672,113 @@ export async function createDeliveryBooking(buyerUser, payload, requestMeta = {}
   delivery.transactionId = tx._id;
   await delivery.save();
 
-  let finalDelivery = delivery;
-  if (paymentMethod === 'COD_DELIVERY') {
-    finalDelivery = await dispatchDeliveryToNextRider(delivery._id);
+  // Do NOT auto-assign a delivery boy — create or link DeliveryRequest for explicit Seller review & manual assignment
+  let reqDocId = order.deliveryRequestId || delivery.deliveryRequestId || null;
+  if (!reqDocId) {
+    const newReq = await DeliveryRequest.create({
+      orderReference: order.orderNumber || delivery.bookingNumber,
+      orderId: order._id,
+      dealId: order.dealId || null,
+      listingId: listing._id,
+      buyerId: buyerUser._id,
+      sellerId: order.sellerId,
+      sellerProfileId: sellerProfile._id,
+      deliveryMethod: DELIVERY_METHODS.SWAYYSL_DELIVERY,
+      deliverySpeed: payload.deliverySpeed || 'STANDARD',
+      vehicleCategory: delivery.vehicleType,
+      preferredVehicle: delivery.preferredVehicle || delivery.vehicleType,
+      approvedVehicle: delivery.approvedVehicle || delivery.vehicleType,
+      deliveryInstructions: delivery.instructions,
+      preferredDeliveryTime: delivery.preferredDeliveryTime,
+      pickupAddress: {
+        fullName: mergedPickup.contactName,
+        phone: maskPhone(mergedPickup.phone),
+        addressLine: mergedPickup.addressLine,
+        city: mergedPickup.city,
+        state: mergedPickup.state,
+        postalCode: mergedPickup.pincode,
+      },
+      deliveryAddress: {
+        fullName: mergedDropoff.fullName,
+        phone: maskPhone(mergedDropoff.phone),
+        addressLine: mergedDropoff.addressLine,
+        city: mergedDropoff.city,
+        state: mergedDropoff.state,
+        postalCode: mergedDropoff.pincode,
+      },
+      pickupCoordinates: { lat: quoteResult.pickup.lat, lng: quoteResult.pickup.lng },
+      deliveryCoordinates: { lat: quoteResult.dropoff.lat, lng: quoteResult.dropoff.lng },
+      distanceKm: selectedQuote.distanceKm,
+      deliveryCharge: selectedQuote.deliveryTotal,
+      taxAmount: selectedQuote.taxAmount,
+      handlingFee: selectedQuote.handlingCharge || 0,
+      estimatedDeliveryAt: new Date(Date.now() + Number(selectedQuote.estimatedMinutes || 45) * 60000),
+      deliveryStatus: isCodOrDirectRequest
+        ? DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED
+        : DELIVERY_REQUEST_STATUSES.REQUESTED,
+      deliveryBookingId: delivery._id,
+      buyerConfirmation: {
+        confirmed: true,
+        confirmedBy: buyerUser._id,
+        confirmedAt: new Date(),
+        note: `Customer selected ${selectedQuote.name} and submitted delivery request`,
+      },
+      statusHistory: [
+        {
+          status: isCodOrDirectRequest
+            ? DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED
+            : DELIVERY_REQUEST_STATUSES.REQUESTED,
+          changedBy: buyerUser._id,
+          role: 'BUYER',
+          note: `Delivery request created for ${selectedQuote.name}`,
+        },
+      ],
+    });
+    reqDocId = newReq._id;
+    delivery.deliveryRequestId = reqDocId;
+    await delivery.save();
+    await Order.updateOne({ _id: order._id }, { $set: { deliveryRequestId: reqDocId } });
+  } else {
+    await DeliveryRequest.updateOne(
+      { _id: reqDocId },
+      {
+        $set: {
+          deliveryBookingId: delivery._id,
+          preferredVehicle: delivery.vehicleType,
+          approvedVehicle: delivery.vehicleType,
+          deliveryStatus: isCodOrDirectRequest
+            ? DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED
+            : DELIVERY_REQUEST_STATUSES.REQUESTED,
+        },
+      }
+    );
   }
 
+  if (isCodOrDirectRequest) {
+    await createNotification({
+      userId: order.sellerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `New Delivery Request (${delivery.bookingNumber})`,
+      body: `${buyerUser.name} requested ${selectedQuote.name} delivery (${selectedQuote.distanceKm} km). Accept request and assign a Delivery Boy.`,
+      link: '/seller/deliveries',
+      metadata: { deliveryId: delivery._id, deliveryRequestId: reqDocId },
+    });
+  }
+
+  const bookingEvent = {
+    deliveryId: delivery._id.toString(),
+    deliveryRequestId: reqDocId ? reqDocId.toString() : null,
+    bookingNumber: delivery.bookingNumber,
+    orderId: order._id.toString(),
+    vehicleType: delivery.vehicleType,
+    status: delivery.status,
+  };
+  emitToUser(buyerUser._id, 'delivery:booking-created', bookingEvent);
+  emitToUser(order.sellerId, 'delivery:booking-created', bookingEvent);
+
   return {
-    delivery: serializeDeliveryForActor(finalDelivery, 'BUYER'),
+    delivery: serializeDeliveryForActor(delivery, 'BUYER'),
     order: updatedOrder,
   };
 }
@@ -681,12 +944,15 @@ export async function verifyDeliveryPayment(deliveryId, buyerId, payload) {
         razorpayPaymentId,
         paidAmount,
         paidAt: new Date(),
-        status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
+        status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+        sellerReviewStatus: 'PENDING_REVIEW',
+        preferredVehicle: delivery.preferredVehicle || delivery.vehicleType,
+        approvedVehicle: delivery.approvedVehicle || delivery.vehicleType,
       },
       $push: {
         statusHistory: {
-          status: DELIVERY_STATUSES.PAYMENT_COMPLETED,
-          note: `Razorpay payment verified (${razorpayPaymentId})`,
+          status: DELIVERY_STATUSES.DELIVERY_REQUESTED,
+          note: `Razorpay payment verified (${razorpayPaymentId}); delivery request sent to Seller for Delivery Boy assignment`,
           actorId: buyerId,
           actorRole: 'BUYER',
           createdAt: new Date(),
@@ -737,20 +1003,48 @@ export async function verifyDeliveryPayment(deliveryId, buyerId, payload) {
     }
   );
 
-  await createNotification({
-    userId: delivery.buyerId,
-    type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
-    category: 'DELIVERY',
-    title: `Delivery confirmed: ${delivery.bookingNumber}`,
-    body: `Payment of ₹${paidAmount.toLocaleString('en-IN')} succeeded. Dispatching nearest verified rider.`,
-    link: `/buyer/delivery?booking=${delivery._id}`,
-    metadata: { deliveryId: delivery._id },
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED,
+    actorId: buyerId,
+    actorRole: 'BUYER',
+    note: `Payment verified (${razorpayPaymentId}); awaiting Seller review & Delivery Boy assignment`,
   });
 
-  const dispatched = await dispatchDeliveryToNextRider(delivery._id);
+  await Promise.all([
+    createNotification({
+      userId: delivery.buyerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `Delivery Request Submitted (${delivery.bookingNumber})`,
+      body: `Payment of ₹${paidAmount.toLocaleString('en-IN')} succeeded. Request sent to Seller for Delivery Boy assignment.`,
+      link: `/buyer/delivery?booking=${delivery._id}`,
+      metadata: { deliveryId: delivery._id },
+    }),
+    createNotification({
+      userId: delivery.sellerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `New Delivery Request: ${delivery.bookingNumber}`,
+      body: `Customer requested ${delivery.vehicleType}. Review request and assign an approved Delivery Boy.`,
+      link: '/seller/deliveries',
+      metadata: { deliveryId: delivery._id },
+    }),
+  ]);
+
+  emitToUser(delivery.buyerId, 'delivery:updated', {
+    deliveryId: delivery._id.toString(),
+    status: updated.status,
+  });
+  emitToUser(delivery.sellerId, 'delivery:booking-created', {
+    deliveryId: delivery._id.toString(),
+    bookingNumber: delivery.bookingNumber,
+    vehicleType: updated.vehicleType,
+    status: updated.status,
+  });
+
   return {
     verified: true,
-    delivery: serializeDeliveryForActor(dispatched, 'BUYER'),
+    delivery: serializeDeliveryForActor(updated, 'BUYER'),
   };
 }
 
@@ -901,6 +1195,16 @@ export async function cancelDeliveryBooking(deliveryId, actorUser, reason = '') 
     },
     { returnDocument: 'after' }
   );
+
+  if (updated) {
+    await syncLinkedRequestAndAssignment(updated, {
+      requestStatus: DELIVERY_REQUEST_STATUSES.CANCELLED,
+      assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.CANCELLED,
+      actorId: actorUser._id,
+      actorRole: isAdmin ? 'ADMIN' : 'BUYER',
+      note: cancelNote,
+    });
+  }
 
   if (isPaid) {
     await Transaction.create({
@@ -1309,19 +1613,40 @@ export async function getRiderDashboard(riderUserId) {
   const [incomingRequests, activeDelivery, history] = await Promise.all([
     Delivery.find({
       riderId: rider._id,
-      status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+      status: { $in: [DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED, DELIVERY_STATUSES.RIDER_ASSIGNED] },
     })
       .sort({ assignmentRequestedAt: -1 })
       .populate('listingId', 'title images price')
       .populate('orderId', 'orderNumber'),
     rider.activeDeliveryId
-      ? Delivery.findById(rider.activeDeliveryId)
+      ? Delivery.findOne({
+          _id: rider.activeDeliveryId,
+          status: {
+            $nin: [
+              DELIVERY_STATUSES.DELIVERED,
+              DELIVERY_STATUSES.DELIVERY_FAILED,
+              DELIVERY_STATUSES.FAILED,
+              DELIVERY_STATUSES.CANCELLED,
+              DELIVERY_STATUSES.REFUNDED,
+              DELIVERY_STATUSES.REFUND_PENDING,
+              DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+              DELIVERY_STATUSES.RIDER_ASSIGNED,
+            ],
+          },
+        })
           .populate('listingId', 'title images price')
           .populate('orderId', 'orderNumber')
       : Promise.resolve(null),
     Delivery.find({
       riderId: rider._id,
-      status: { $in: [DELIVERY_STATUSES.DELIVERED, DELIVERY_STATUSES.FAILED, DELIVERY_STATUSES.CANCELLED] },
+      status: {
+        $in: [
+          DELIVERY_STATUSES.DELIVERED,
+          DELIVERY_STATUSES.DELIVERY_FAILED,
+          DELIVERY_STATUSES.FAILED,
+          DELIVERY_STATUSES.CANCELLED,
+        ],
+      },
     })
       .sort({ updatedAt: -1 })
       .limit(30)
@@ -1367,9 +1692,6 @@ export async function updateRiderAvailability(riderUserId, { isOnline, lat, lng,
   }
 
   await rider.save();
-  if (rider.isOnline && rider.isAvailable && !rider.activeDeliveryId) {
-    await retryPendingDeliveriesForRider(rider).catch(() => {});
-  }
   return rider;
 }
 
@@ -1378,16 +1700,32 @@ export async function updateRiderAvailability(riderUserId, { isOnline, lat, lng,
 // @access  Private (Verified Rider)
 // Ye function delivery service ke 'acceptDeliveryRequest' operation se related hai — verified rider lock karta hai aur Seller handover verification ke liye secure Pickup OTP banata hai.
 export async function acceptDeliveryRequest(deliveryId, riderUser) {
+  const existingDelivery = await Delivery.findById(deliveryId).select('riderId riderUserId status deliveryRequestId activeAssignmentId');
+  if (!existingDelivery) {
+    throw new ApiError(404, 'Delivery request not found');
+  }
+  if (
+    ![DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED, DELIVERY_STATUSES.RIDER_ASSIGNED].includes(
+      existingDelivery.status
+    ) ||
+    (existingDelivery.riderUserId && existingDelivery.riderUserId.toString() !== riderUser._id.toString())
+  ) {
+    throw new ApiError(409, 'Delivery request is no longer assigned to you or expired');
+  }
+
+  const targetDeliveryObjId = new mongoose.Types.ObjectId(deliveryId);
   const rider = await DeliveryBoy.findOneAndUpdate(
     {
       userId: riderUser._id,
       verificationStatus: RIDER_VERIFICATION_STATUSES.APPROVED,
       isOnline: true,
-      isAvailable: true,
-      activeDeliveryId: null,
+      $or: [
+        { activeDeliveryId: targetDeliveryObjId },
+        { activeDeliveryId: null, isAvailable: true },
+      ],
     },
     {
-      $set: { isAvailable: false, activeDeliveryId: new mongoose.Types.ObjectId(deliveryId) },
+      $set: { isAvailable: false, activeDeliveryId: targetDeliveryObjId },
     },
     { returnDocument: 'after' }
   );
@@ -1405,11 +1743,18 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
     {
       _id: deliveryId,
       riderId: rider._id,
-      status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+      status: { $in: [DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED, DELIVERY_STATUSES.RIDER_ASSIGNED] },
     },
     {
       $set: {
-        status: DELIVERY_STATUSES.RIDER_ACCEPTED,
+        status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+        assignedAt: now,
+        assignedVehicle: {
+          vehicleType: rider.vehicleType,
+          vehicleModel: rider.vehicleModel || '',
+          registrationNumber: rider.registrationNumber,
+          maxWeightKg: rider.maxWeightKg,
+        },
         pickupOtpHash: hashOtp(pickupOtp),
         pickupOtpPreview: pickupOtp,
         pickupOtpAttempts: 0,
@@ -1419,8 +1764,8 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
       },
       $push: {
         statusHistory: {
-          status: DELIVERY_STATUSES.RIDER_ACCEPTED,
-          note: `Rider ${rider.fullName} (${rider.registrationNumber}) accepted the delivery`,
+          status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+          note: `Delivery Boy ${rider.fullName} (${rider.registrationNumber}) accepted the assignment`,
           actorId: riderUser._id,
           actorRole: 'RIDER',
           createdAt: now,
@@ -1432,21 +1777,29 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
 
   if (!updated) {
     await DeliveryBoy.updateOne(
-      { _id: rider._id },
+      { _id: rider._id, activeDeliveryId: targetDeliveryObjId },
       { $set: { activeDeliveryId: null, isAvailable: true } }
     );
     throw new ApiError(409, 'Delivery request is no longer assigned to you or expired');
   }
 
   await cancelEntityJobs(updated._id, [JOB_TYPES.EXPIRE_RIDER_ASSIGNMENT]);
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.ASSIGNMENT_ACCEPTED,
+    assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.ASSIGNMENT_ACCEPTED,
+    actorId: riderUser._id,
+    actorRole: 'RIDER',
+    note: `Delivery Boy ${rider.fullName} accepted assignment`,
+    assignmentSet: { acceptedAt: now },
+  });
 
   await Promise.all([
     createNotification({
       userId: updated.sellerId,
       type: NOTIFICATION_TYPES.RIDER_ACCEPTED,
       category: 'DELIVERY',
-      title: `Rider assigned for pickup (${updated.bookingNumber})`,
-      body: `${rider.fullName} (${rider.vehicleType}, ${rider.registrationNumber}) is on the way. Pickup OTP: ${pickupOtp}`,
+      title: `Delivery Boy Accepted (${updated.bookingNumber})`,
+      body: `${rider.fullName} (${rider.vehicleType}, ${rider.registrationNumber}) is heading for pickup. Pickup OTP: ${pickupOtp}`,
       link: '/seller/deliveries',
       metadata: { deliveryId: updated._id, pickupOtp },
     }),
@@ -1454,8 +1807,8 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
       userId: updated.buyerId,
       type: NOTIFICATION_TYPES.RIDER_ACCEPTED,
       category: 'DELIVERY',
-      title: `Rider confirmed: ${rider.fullName}`,
-      body: `${rider.fullName} (${rider.registrationNumber}) accepted your ${updated.vehicleType} delivery and is heading to seller pickup.`,
+      title: `Delivery Boy Accepted: ${rider.fullName}`,
+      body: `${rider.fullName} (${rider.registrationNumber}) accepted your delivery and is heading to seller pickup.`,
       link: `/buyer/delivery?booking=${updated._id}`,
       metadata: { deliveryId: updated._id },
     }),
@@ -1463,16 +1816,30 @@ export async function acceptDeliveryRequest(deliveryId, riderUser) {
 
   emitToDelivery(updated._id, 'delivery:updated', {
     deliveryId: updated._id.toString(),
-    status: DELIVERY_STATUSES.RIDER_ACCEPTED,
+    status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
   });
+  const riderConfirmedEvent = {
+    deliveryId: updated._id.toString(),
+    bookingNumber: updated.bookingNumber,
+    status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+    riderId: rider._id.toString(),
+    riderUserId: riderUser._id.toString(),
+    riderName: rider.fullName,
+    assignedVehicle: updated.assignedVehicle,
+    assignedAt: updated.assignedAt,
+  };
+  emitToDelivery(updated._id, 'delivery:rider-assigned', riderConfirmedEvent);
+  emitToUser(updated.sellerId, 'delivery:rider-assigned', { ...riderConfirmedEvent, pickupOtp });
+  emitToUser(updated.buyerId, 'delivery:rider-assigned', riderConfirmedEvent);
+  emitToUser(riderUser._id, 'delivery:rider-assigned', riderConfirmedEvent);
   emitToUser(updated.sellerId, 'delivery:updated', {
     deliveryId: updated._id.toString(),
-    status: DELIVERY_STATUSES.RIDER_ACCEPTED,
+    status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
     pickupOtp,
   });
   emitToUser(updated.buyerId, 'delivery:updated', {
     deliveryId: updated._id.toString(),
-    status: DELIVERY_STATUSES.RIDER_ACCEPTED,
+    status: DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
   });
 
   return serializeDeliveryForActor(updated, 'RIDER');
@@ -1486,15 +1853,39 @@ export async function rejectDeliveryRequest(deliveryId, riderUser, reason = '') 
   const rider = await DeliveryBoy.findOne({ userId: riderUser._id });
   if (!rider) throw new ApiError(404, 'Rider profile not found');
 
+  const rejectReason = String(reason || '').trim();
+  if (rejectReason.length < 3) {
+    throw new ApiError(400, 'Please enter a valid rejection reason (at least 3 characters)');
+  }
+
+  const existingDelivery = await Delivery.findById(deliveryId).select(
+    'riderId riderUserId status deliveryRequestId activeAssignmentId sellerId buyerId bookingNumber'
+  );
+  if (!existingDelivery) throw new ApiError(404, 'Delivery booking not found');
+  if (
+    existingDelivery.riderUserId &&
+    existingDelivery.riderUserId.toString() !== riderUser._id.toString()
+  ) {
+    throw new ApiError(403, 'You can only reject delivery requests assigned to your rider account');
+  }
+
+  const now = new Date();
   const updated = await Delivery.findOneAndUpdate(
     {
       _id: deliveryId,
       riderId: rider._id,
-      status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+      status: {
+        $in: [
+          DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+          DELIVERY_STATUSES.RIDER_ASSIGNED,
+          DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+          DELIVERY_STATUSES.RIDER_ACCEPTED,
+        ],
+      },
     },
     {
       $set: {
-        status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+        status: DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
         riderId: null,
         riderUserId: null,
         assignmentExpiresAt: null,
@@ -1502,11 +1893,11 @@ export async function rejectDeliveryRequest(deliveryId, riderUser, reason = '') 
       $addToSet: { rejectedRiderIds: rider._id },
       $push: {
         statusHistory: {
-          status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
-          note: reason ? `Rider declined: ${reason}` : 'Rider declined assignment; searching next rider',
+          status: DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
+          note: `Delivery Boy declined assignment: ${rejectReason}`,
           actorId: riderUser._id,
           actorRole: 'RIDER',
-          createdAt: new Date(),
+          createdAt: now,
         },
       },
     },
@@ -1517,13 +1908,64 @@ export async function rejectDeliveryRequest(deliveryId, riderUser, reason = '') 
     throw new ApiError(409, 'Delivery request cannot be rejected in its current state');
   }
 
-  await DeliveryBoy.updateOne({ _id: rider._id }, { $inc: { rejectedRequestsCount: 1 } });
-  const nextDispatch = await dispatchDeliveryToNextRider(updated._id, {
-    note: 'Re-dispatched after previous rider declined',
-    excludeRiderId: rider._id,
+  await DeliveryBoy.updateOne(
+    { _id: rider._id },
+    {
+      $set: {
+        isAvailable: true,
+        ...(rider.activeDeliveryId?.toString() === deliveryId.toString()
+          ? { activeDeliveryId: null }
+          : {}),
+      },
+      $inc: { rejectedRequestsCount: 1 },
+    }
+  );
+
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.ASSIGNMENT_REJECTED,
+    assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.ASSIGNMENT_REJECTED,
+    actorId: riderUser._id,
+    actorRole: 'RIDER',
+    note: `Delivery Boy declined: ${rejectReason}`,
+    assignmentSet: { rejectedAt: now, rejectionReason: rejectReason },
+    requestSet: { assignedDeliveryPartnerId: null, assignedDeliveryBoyUserId: null },
   });
 
-  return serializeDeliveryForActor(nextDispatch, 'RIDER');
+  await Promise.all([
+    createNotification({
+      userId: updated.sellerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `Delivery Boy Declined (${updated.bookingNumber})`,
+      body: `${rider.fullName} declined: ${rejectReason}. Assign another verified Delivery Boy from Seller Deliveries.`,
+      link: '/seller/deliveries',
+      metadata: { deliveryId: updated._id },
+    }),
+    createNotification({
+      userId: updated.buyerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `Reassignment Pending (${updated.bookingNumber})`,
+      body: 'Assigned delivery partner declined. Seller is assigning another Delivery Boy.',
+      link: `/buyer/delivery?booking=${updated._id}`,
+      metadata: { deliveryId: updated._id },
+    }),
+  ]);
+
+  const rejectEvent = {
+    deliveryId: updated._id.toString(),
+    bookingNumber: updated.bookingNumber,
+    rejectedByRiderId: rider._id.toString(),
+    status: DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
+    reason: rejectReason,
+  };
+  emitToDelivery(updated._id, 'delivery:rider-rejected', rejectEvent);
+  emitToUser(updated.buyerId, 'delivery:rider-rejected', rejectEvent);
+  emitToUser(updated.sellerId, 'delivery:rider-rejected', rejectEvent);
+  emitToUser(updated.sellerId, 'delivery:updated', rejectEvent);
+  emitToUser(updated.buyerId, 'delivery:updated', rejectEvent);
+
+  return serializeDeliveryForActor(updated, 'RIDER');
 }
 
 // @desc    Verify seller pickup OTP at handover, mark PICKED_UP, generate Buyer Delivery OTP & mark Order SHIPPED
@@ -1536,7 +1978,14 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
   if (delivery.riderUserId?.toString() !== riderUser._id.toString()) {
     throw new ApiError(403, 'Only the assigned rider can verify pickup');
   }
-  if (![DELIVERY_STATUSES.RIDER_ACCEPTED, DELIVERY_STATUSES.REACHED_PICKUP].includes(delivery.status)) {
+  if (
+    ![
+      DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+      DELIVERY_STATUSES.RIDER_ACCEPTED,
+      DELIVERY_STATUSES.PICKUP_PENDING,
+      DELIVERY_STATUSES.REACHED_PICKUP,
+    ].includes(delivery.status)
+  ) {
     throw new ApiError(400, `Cannot confirm pickup when delivery is in ${delivery.status} state`);
   }
 
@@ -1562,7 +2011,14 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
     {
       _id: delivery._id,
       riderUserId: riderUser._id,
-      status: { $in: [DELIVERY_STATUSES.RIDER_ACCEPTED, DELIVERY_STATUSES.REACHED_PICKUP] },
+      status: {
+        $in: [
+          DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+          DELIVERY_STATUSES.RIDER_ACCEPTED,
+          DELIVERY_STATUSES.PICKUP_PENDING,
+          DELIVERY_STATUSES.REACHED_PICKUP,
+        ],
+      },
     },
     {
       $set: {
@@ -1598,6 +2054,15 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
   if (!updated) {
     throw new ApiError(409, 'Delivery pickup status changed concurrently');
   }
+
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.PICKED_UP,
+    assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.PICKED_UP,
+    actorId: riderUser._id,
+    actorRole: 'RIDER',
+    note: 'Pickup verified with seller OTP; product handed over to delivery boy',
+    assignmentSet: { pickupAt: now },
+  });
 
   await Order.updateOne(
     { _id: delivery.orderId },
@@ -1645,6 +2110,16 @@ export async function confirmPickupWithOtp(deliveryId, riderUser, { otp, lat, ln
     status: DELIVERY_STATUSES.PICKED_UP,
     liveLocation: updated.liveLocation,
   });
+  const pickedEvent = {
+    deliveryId: delivery._id.toString(),
+    bookingNumber: delivery.bookingNumber,
+    status: DELIVERY_STATUSES.PICKED_UP,
+    pickedUpAt: updated.pickedUpAt,
+    liveLocation: updated.liveLocation,
+  };
+  emitToDelivery(delivery._id, 'delivery:picked-up', pickedEvent);
+  emitToUser(delivery.buyerId, 'delivery:picked-up', { ...pickedEvent, deliveryOtp });
+  emitToUser(delivery.sellerId, 'delivery:picked-up', pickedEvent);
   emitToUser(delivery.buyerId, 'delivery:updated', {
     deliveryId: delivery._id.toString(),
     status: DELIVERY_STATUSES.PICKED_UP,
@@ -1670,21 +2145,57 @@ export async function updateDeliveryProgressAndLocation(deliveryId, riderUser, p
   }
 
   const ALLOWED_RIDER_PROGRESS = {
-    [DELIVERY_STATUSES.RIDER_ACCEPTED]: [DELIVERY_STATUSES.REACHED_PICKUP],
-    [DELIVERY_STATUSES.PICKED_UP]: [DELIVERY_STATUSES.IN_TRANSIT, DELIVERY_STATUSES.REACHED_DESTINATION],
-    [DELIVERY_STATUSES.IN_TRANSIT]: [DELIVERY_STATUSES.REACHED_DESTINATION],
+    [DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED]: [
+      DELIVERY_STATUSES.PICKUP_PENDING,
+      DELIVERY_STATUSES.REACHED_PICKUP,
+    ],
+    [DELIVERY_STATUSES.RIDER_ACCEPTED]: [
+      DELIVERY_STATUSES.PICKUP_PENDING,
+      DELIVERY_STATUSES.REACHED_PICKUP,
+    ],
+    [DELIVERY_STATUSES.PICKED_UP]: [
+      DELIVERY_STATUSES.OUT_FOR_DELIVERY,
+      DELIVERY_STATUSES.IN_TRANSIT,
+      DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
+      DELIVERY_STATUSES.REACHED_DESTINATION,
+    ],
+    [DELIVERY_STATUSES.OUT_FOR_DELIVERY]: [
+      DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
+      DELIVERY_STATUSES.REACHED_DESTINATION,
+    ],
+    [DELIVERY_STATUSES.IN_TRANSIT]: [
+      DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
+      DELIVERY_STATUSES.REACHED_DESTINATION,
+    ],
   };
 
   const now = new Date();
+  const isTerminal = [
+    DELIVERY_STATUSES.DELIVERED,
+    DELIVERY_STATUSES.DELIVERY_FAILED,
+    DELIVERY_STATUSES.FAILED,
+    DELIVERY_STATUSES.CANCELLED,
+  ].includes(delivery.status);
+  if (isTerminal) {
+    throw new ApiError(400, `Cannot update tracking after delivery reached terminal ${delivery.status} state`);
+  }
+
+  let normalizedNextStatus = payload.status;
+  if (normalizedNextStatus === DELIVERY_STATUSES.IN_TRANSIT) {
+    normalizedNextStatus = DELIVERY_STATUSES.OUT_FOR_DELIVERY;
+  } else if (normalizedNextStatus === DELIVERY_STATUSES.REACHED_DESTINATION) {
+    normalizedNextStatus = DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION;
+  }
+
   if (payload.status && payload.status !== delivery.status) {
     const allowed = ALLOWED_RIDER_PROGRESS[delivery.status] || [];
-    if (!allowed.includes(payload.status)) {
+    if (!allowed.includes(payload.status) && !allowed.includes(normalizedNextStatus)) {
       throw new ApiError(400, `Cannot move delivery directly from ${delivery.status} to ${payload.status}`);
     }
-    delivery.status = payload.status;
+    delivery.status = normalizedNextStatus;
     delivery.statusHistory.push({
-      status: payload.status,
-      note: payload.note || `Rider updated delivery milestone to ${payload.status}`,
+      status: normalizedNextStatus,
+      note: payload.note || `Delivery Boy updated status to ${normalizedNextStatus}`,
       actorId: riderUser._id,
       actorRole: 'RIDER',
       lat: payload.lat !== undefined ? Number(payload.lat) : null,
@@ -1711,6 +2222,26 @@ export async function updateDeliveryProgressAndLocation(deliveryId, riderUser, p
 
   await delivery.save();
 
+  if (normalizedNextStatus && payload.status) {
+    const assignmentSet = {};
+    if ([DELIVERY_STATUSES.PICKUP_PENDING, DELIVERY_STATUSES.REACHED_PICKUP].includes(normalizedNextStatus)) {
+      assignmentSet.reachedPickupAt = now;
+    } else if (normalizedNextStatus === DELIVERY_STATUSES.OUT_FOR_DELIVERY) {
+      assignmentSet.outForDeliveryAt = now;
+    } else if (normalizedNextStatus === DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION) {
+      assignmentSet.reachedCustomerAt = now;
+    }
+
+    await syncLinkedRequestAndAssignment(delivery, {
+      requestStatus: normalizedNextStatus,
+      assignmentStatus: normalizedNextStatus,
+      actorId: riderUser._id,
+      actorRole: 'RIDER',
+      note: payload.note || `Delivery milestone: ${normalizedNextStatus}`,
+      assignmentSet,
+    });
+  }
+
   const trackingPayload = {
     deliveryId: delivery._id.toString(),
     status: delivery.status,
@@ -1719,10 +2250,41 @@ export async function updateDeliveryProgressAndLocation(deliveryId, riderUser, p
   };
   emitToDelivery(delivery._id, 'delivery:location', trackingPayload);
   emitToUser(delivery.buyerId, 'delivery:location', trackingPayload);
+  emitToDelivery(delivery._id, 'delivery:location-updated', trackingPayload);
+  emitToUser(delivery.buyerId, 'delivery:location-updated', trackingPayload);
   emitToUser(delivery.sellerId, 'delivery:updated', trackingPayload);
 
-  if (payload.status === DELIVERY_STATUSES.IN_TRANSIT) {
-    await Order.updateOne({ _id: delivery.orderId }, { $set: { status: ORDER_STATUSES.OUT_FOR_DELIVERY } });
+  if (
+    [DELIVERY_STATUSES.OUT_FOR_DELIVERY, DELIVERY_STATUSES.IN_TRANSIT].includes(
+      normalizedNextStatus
+    )
+  ) {
+    emitToDelivery(delivery._id, 'delivery:in-transit', trackingPayload);
+    emitToUser(delivery.buyerId, 'delivery:in-transit', trackingPayload);
+    emitToUser(delivery.sellerId, 'delivery:in-transit', trackingPayload);
+    await Order.updateOne(
+      { _id: delivery.orderId },
+      { $set: { status: ORDER_STATUSES.OUT_FOR_DELIVERY } }
+    );
+    await createNotification({
+      userId: delivery.buyerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `Out for Delivery (${delivery.bookingNumber})`,
+      body: 'Your order is out for delivery. Keep your 6-digit Delivery OTP ready.',
+      link: `/buyer/delivery?booking=${delivery._id}`,
+      metadata: { deliveryId: delivery._id },
+    }).catch(() => {});
+  } else if (normalizedNextStatus === DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION) {
+    await createNotification({
+      userId: delivery.buyerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `Rider Reached Your Location (${delivery.bookingNumber})`,
+      body: 'Delivery partner has arrived at drop-off. Verify item & share your Delivery OTP.',
+      link: `/buyer/delivery?booking=${delivery._id}`,
+      metadata: { deliveryId: delivery._id },
+    }).catch(() => {});
   }
 
   return serializeDeliveryForActor(delivery, 'RIDER');
@@ -1741,7 +2303,9 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
   if (
     ![
       DELIVERY_STATUSES.PICKED_UP,
+      DELIVERY_STATUSES.OUT_FOR_DELIVERY,
       DELIVERY_STATUSES.IN_TRANSIT,
+      DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
       DELIVERY_STATUSES.REACHED_DESTINATION,
     ].includes(delivery.status)
   ) {
@@ -1773,7 +2337,9 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
       status: {
         $in: [
           DELIVERY_STATUSES.PICKED_UP,
+          DELIVERY_STATUSES.OUT_FOR_DELIVERY,
           DELIVERY_STATUSES.IN_TRANSIT,
+          DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
           DELIVERY_STATUSES.REACHED_DESTINATION,
         ],
       },
@@ -1789,9 +2355,7 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
         deliveryOtpHash: null,
         deliveryOtpPreview: '',
         riderEarningAmount: riderEarning,
-        ...(lat !== undefined && lng !== undefined
-          ? { liveLocation: { lat: Number(lat), lng: Number(lng), updatedAt: now } }
-          : {}),
+        liveLocation: { lat: null, lng: null, heading: 0, speedKmH: 0, updatedAt: now },
       },
       $push: {
         statusHistory: {
@@ -1811,11 +2375,45 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
     throw new ApiError(409, 'Delivery was already completed or updated concurrently');
   }
 
-  const freedRider = await DeliveryBoy.findOneAndUpdate(
+  await syncLinkedRequestAndAssignment(completedDelivery, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.DELIVERED,
+    assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.DELIVERED,
+    actorId: riderUser._id,
+    actorRole: 'RIDER',
+    note: 'Delivered cleanly after verifying Customer OTP',
+    assignmentSet: {
+      deliveredAt: now,
+      proofOfDelivery: {
+        otpVerified: true,
+        verifiedAt: now,
+        note: String(proofNote || 'Verified via customer delivery OTP').trim(),
+        lat: lat !== undefined ? Number(lat) : null,
+        lng: lng !== undefined ? Number(lng) : null,
+      },
+    },
+  });
+
+  await DeliveryBoy.findOneAndUpdate(
     { _id: delivery.riderId },
     {
       $set: { activeDeliveryId: null, isAvailable: true },
       $inc: { totalDeliveries: 1, completedDeliveries: 1, totalEarnings: riderEarning },
+      $push: {
+        deliveryHistory: {
+          $each: [
+            {
+              deliveryId: delivery._id,
+              orderId: delivery.orderId,
+              bookingNumber: delivery.bookingNumber,
+              status: DELIVERY_STATUSES.DELIVERED,
+              vehicleType: delivery.vehicleType,
+              earningAmount: riderEarning,
+              completedAt: now,
+            },
+          ],
+          $slice: -100,
+        },
+      },
     },
     { returnDocument: 'after' }
   );
@@ -1968,11 +2566,17 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
     }),
   ]);
 
-  emitToDelivery(delivery._id, 'delivery:updated', {
+  const deliveredEvent = {
     deliveryId: delivery._id.toString(),
+    bookingNumber: delivery.bookingNumber,
     status: DELIVERY_STATUSES.DELIVERED,
     deliveredAt: now,
-  });
+  };
+  emitToDelivery(delivery._id, 'delivery:updated', deliveredEvent);
+  emitToDelivery(delivery._id, 'delivery:delivered', deliveredEvent);
+  emitToUser(delivery.buyerId, 'delivery:delivered', deliveredEvent);
+  emitToUser(delivery.sellerId, 'delivery:delivered', deliveredEvent);
+  emitToUser(riderUser._id, 'delivery:delivered', deliveredEvent);
   emitToUser(delivery.buyerId, 'delivery:updated', {
     deliveryId: delivery._id.toString(),
     status: DELIVERY_STATUSES.DELIVERED,
@@ -1989,10 +2593,6 @@ export async function verifyDeliveryOtpAndComplete(deliveryId, riderUser, { otp,
     orderId: delivery.orderId?.toString(),
     status: ORDER_STATUSES.DELIVERED,
   });
-
-  if (freedRider?.isOnline && freedRider?.isAvailable) {
-    await retryPendingDeliveriesForRider(freedRider).catch(() => {});
-  }
 
   return serializeDeliveryForActor(completedDelivery, 'RIDER');
 }
@@ -2024,30 +2624,45 @@ export async function markDeliveryFailed(deliveryId, actorUser, reason = '') {
 
   await cancelEntityJobs(delivery._id, [JOB_TYPES.EXPIRE_RIDER_ASSIGNMENT]);
 
-  const failureReason = String(reason || 'Recipient unavailable or delivery issue reported').trim();
+  const now = new Date();
+  const failureReason = String(reason || '').trim();
+  if (failureReason.length < 3) {
+    throw new ApiError(400, 'Provide a valid reason (at least 3 characters) when reporting delivery failure');
+  }
+
   const updated = await Delivery.findByIdAndUpdate(
     delivery._id,
     {
       $set: {
-        status: DELIVERY_STATUSES.FAILED,
+        status: DELIVERY_STATUSES.DELIVERY_FAILED,
         failureReason,
         pickupOtpHash: null,
         pickupOtpPreview: '',
         deliveryOtpHash: null,
         deliveryOtpPreview: '',
+        liveLocation: { lat: null, lng: null, heading: 0, speedKmH: 0, updatedAt: now },
       },
       $push: {
         statusHistory: {
-          status: DELIVERY_STATUSES.FAILED,
+          status: DELIVERY_STATUSES.DELIVERY_FAILED,
           note: failureReason,
           actorId: actorUser._id,
           actorRole: isAdmin ? 'ADMIN' : 'RIDER',
-          createdAt: new Date(),
+          createdAt: now,
         },
       },
     },
     { returnDocument: 'after' }
   );
+
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.DELIVERY_FAILED,
+    assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.DELIVERY_FAILED,
+    actorId: actorUser._id,
+    actorRole: isAdmin ? 'ADMIN' : 'RIDER',
+    note: failureReason,
+    assignmentSet: { failedAt: now, failureReason },
+  });
 
   if (delivery.riderId) {
     await DeliveryBoy.updateOne(
@@ -2085,55 +2700,743 @@ export async function markDeliveryFailed(deliveryId, actorUser, reason = '') {
   return serializeDeliveryForActor(updated, isAdmin ? 'ADMIN' : 'RIDER');
 }
 
-// @desc    Admin manual rider assignment or reassignment for queued/timed-out delivery bookings
-// @layer   Service (Admin)
-// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_ORDERS_REFUNDS)
-// Ye function delivery service ke 'adminManualAssignRider' operation se related hai — admin ko verified online rider manually assign karne deta hai audit log ke saath.
-export async function adminManualAssignRider(deliveryId, adminUser, { riderId, reason = '' }) {
-  const [delivery, rider] = await Promise.all([
-    Delivery.findById(deliveryId),
-    DeliveryBoy.findById(riderId),
-  ]);
+export async function markSellerReadyForPickup(deliveryId, sellerTenantId, actorUser, note = '') {
+  const delivery = await Delivery.findById(deliveryId).select('+pickupOtpPreview');
   if (!delivery) throw new ApiError(404, 'Delivery booking not found');
-  if (!rider) throw new ApiError(404, 'Delivery partner not found');
 
-  if (rider.verificationStatus !== RIDER_VERIFICATION_STATUSES.APPROVED) {
-    throw new ApiError(400, 'Only verified approved riders can be assigned to bookings');
-  }
-  if (rider.activeDeliveryId && rider.activeDeliveryId.toString() !== delivery._id.toString()) {
-    throw new ApiError(409, 'Selected rider is currently engaged on another active delivery');
+  const isAdmin = actorUser.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN);
+  if (!isAdmin && delivery.sellerId.toString() !== sellerTenantId.toString()) {
+    throw new ApiError(403, 'Not authorized to mark pickup readiness for this delivery');
   }
   if (
     ![
+      DELIVERY_STATUSES.DELIVERY_REQUESTED,
+      DELIVERY_STATUSES.SELLER_ACCEPTED,
+      DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+      DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+      DELIVERY_STATUSES.PICKUP_PENDING,
       DELIVERY_STATUSES.PAYMENT_COMPLETED,
+      DELIVERY_STATUSES.PAYMENT_VERIFIED,
       DELIVERY_STATUSES.PENDING_ASSIGNMENT,
       DELIVERY_STATUSES.RIDER_ASSIGNED,
+      DELIVERY_STATUSES.RIDER_ACCEPTED,
+      DELIVERY_STATUSES.PICKUP_IN_PROGRESS,
+      DELIVERY_STATUSES.REACHED_PICKUP,
     ].includes(delivery.status)
   ) {
-    throw new ApiError(400, `Cannot assign or reassign rider when delivery is ${delivery.status}`);
-  }
-  if (delivery.paymentStatus !== DELIVERY_PAYMENT_STATUSES.PAID && delivery.paymentMethod !== 'COD_DELIVERY') {
-    throw new ApiError(400, 'Cannot assign a rider before delivery payment is confirmed');
-  }
-
-  await cancelEntityJobs(delivery._id, [JOB_TYPES.EXPIRE_RIDER_ASSIGNMENT]);
-
-  if (delivery.riderId && delivery.riderId.toString() !== rider._id.toString()) {
-    await DeliveryBoy.updateOne(
-      { _id: delivery.riderId, activeDeliveryId: delivery._id },
-      { $set: { activeDeliveryId: null, isAvailable: true } }
+    throw new ApiError(
+      400,
+      `Product cannot be marked READY_FOR_PICKUP while delivery is in ${delivery.status} state`
     );
   }
 
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + 5 * 60 * 1000);
+  const readyNote = String(note || 'Seller packed item and marked product READY_FOR_PICKUP').trim();
+  const updated = await Delivery.findByIdAndUpdate(
+    delivery._id,
+    {
+      $set: {
+        sellerReadyAt: delivery.sellerReadyAt || now,
+        sellerReadyNote: readyNote,
+      },
+      $push: {
+        statusHistory: {
+          status: 'READY_FOR_PICKUP',
+          note: readyNote,
+          actorId: actorUser._id,
+          actorRole: isAdmin ? 'ADMIN' : 'SELLER',
+          createdAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  ).select('+pickupOtpPreview');
+
+  await Order.updateOne(
+    {
+      _id: delivery.orderId,
+      status: {
+        $in: [
+          ORDER_STATUSES.PENDING_PAYMENT,
+          ORDER_STATUSES.NEW,
+          ORDER_STATUSES.CONFIRMED,
+          ORDER_STATUSES.ACCEPTED,
+          ORDER_STATUSES.PROCESSING,
+        ],
+      },
+    },
+    {
+      $set: { status: ORDER_STATUSES.READY_FOR_PICKUP },
+      $push: {
+        statusHistory: {
+          status: ORDER_STATUSES.READY_FOR_PICKUP,
+          note: readyNote,
+          actorId: actorUser._id,
+          updatedAt: now,
+        },
+      },
+    }
+  );
+
+  const readyPayload = {
+    deliveryId: delivery._id.toString(),
+    bookingNumber: delivery.bookingNumber,
+    status: updated.status,
+    sellerReadyAt: updated.sellerReadyAt,
+    readyForPickup: true,
+  };
+  emitToDelivery(delivery._id, 'delivery:pickup-ready', readyPayload);
+  emitToUser(delivery.buyerId, 'delivery:pickup-ready', readyPayload);
+  if (delivery.riderUserId) {
+    emitToUser(delivery.riderUserId, 'delivery:pickup-ready', readyPayload);
+  }
+
+  await Promise.all([
+    createNotification({
+      userId: delivery.buyerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `Package ready for pickup (${delivery.bookingNumber})`,
+      body: 'Seller has prepared your product for rider pickup.',
+      link: `/buyer/delivery?booking=${delivery._id}`,
+      metadata: { deliveryId: delivery._id },
+    }),
+    delivery.riderUserId
+      ? createNotification({
+          userId: delivery.riderUserId,
+          type: NOTIFICATION_TYPES.RIDER_ASSIGNED,
+          category: 'DELIVERY',
+          title: `Pickup ready (${delivery.bookingNumber})`,
+          body: 'Seller has packed the item and is ready for OTP handover.',
+          link: '/rider',
+          metadata: { deliveryId: delivery._id },
+        })
+      : Promise.resolve(),
+  ]);
+
+  return serializeDeliveryForActor(updated, isAdmin ? 'ADMIN' : 'SELLER');
+}
+
+// @desc    Validate eligible verified DeliveryBoy accounts matching vehicle, capacity & zone for Seller assignment
+// @layer   Service Helper (Seller / Admin)
+// @access  Private (Order Seller / Admin)
+// Ye helper delivery ke approved vehicle, weight/dimensions, active status aur service zone ke hisaab se eligible delivery boys evaluate karta hai.
+async function evaluateEligibleRidersForDeliveryRecord(delivery) {
+  const targetVehicleType = delivery.approvedVehicle || delivery.vehicleType;
+  const compatibleTypes = getCompatibleRiderVehicleTypes(targetVehicleType);
+
+  const [listing, pricingCfg, vehicles] = await Promise.all([
+    Listing.findById(delivery.listingId).select('category title shippingWeightKg dimensions'),
+    DeliveryPricing.findOne({ key: 'GLOBAL' }),
+    Vehicle.find({ isActive: true }).sort({ sortOrder: 1 }),
+  ]);
+
+  const physicalSpecs = resolveProductPhysicalSpecs(listing || {}, 1, delivery.packageSpecs || {});
+  const maxRadiusKm = Number(pricingCfg?.riderSearchRadiusKm || 35);
+  const pickupLat = delivery.pickup?.lat;
+  const pickupLng = delivery.pickup?.lng;
+  const pickupCityNorm = normalizeCityName(delivery.pickup?.city || '');
+
+  const busyAssignedRiderIds = await Delivery.distinct('riderId', {
+    _id: { $ne: delivery._id },
+    status: {
+      $in: [
+        DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+        DELIVERY_STATUSES.RIDER_ASSIGNED,
+        DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+        DELIVERY_STATUSES.RIDER_ACCEPTED,
+        DELIVERY_STATUSES.PICKUP_PENDING,
+        DELIVERY_STATUSES.PICKUP_IN_PROGRESS,
+        DELIVERY_STATUSES.REACHED_PICKUP,
+        DELIVERY_STATUSES.PICKED_UP,
+        DELIVERY_STATUSES.OUT_FOR_DELIVERY,
+        DELIVERY_STATUSES.IN_TRANSIT,
+        DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
+        DELIVERY_STATUSES.REACHED_DESTINATION,
+      ],
+    },
+    riderId: { $ne: null },
+  });
+
+  const allApprovedRiders = await DeliveryBoy.find({
+    verificationStatus: RIDER_VERIFICATION_STATUSES.APPROVED,
+    userId: { $ne: null },
+    isOnline: true,
+    isAvailable: true,
+    activeDeliveryId: null,
+    _id: { $nin: busyAssignedRiderIds },
+  });
+
+  const userIds = allApprovedRiders.map((r) => r.userId).filter(Boolean);
+  const activeUserIds = userIds.length
+    ? await User.find({
+        _id: { $in: userIds },
+        isActive: true,
+        riderStatus: { $nin: [RIDER_STATUSES.PENDING, RIDER_STATUSES.REJECTED, RIDER_STATUSES.SUSPENDED] },
+        $or: [{ roles: USER_ROLES.RIDER }, { role: USER_ROLES.RIDER }],
+      }).distinct('_id')
+    : [];
+  const activeUserSet = new Set(activeUserIds.map((id) => id.toString()));
+
+  const passesSpecsAndZone = (rider) => {
+    if (!rider.userId || !activeUserSet.has(rider.userId.toString())) return null;
+    if (Number(rider.maxWeightKg || 0) < physicalSpecs.weightKg) return null;
+
+    if (rider.dimensionsCapacity) {
+      const sortedItem = [physicalSpecs.lengthCm, physicalSpecs.widthCm, physicalSpecs.heightCm].sort((a, b) => b - a);
+      const sortedRider = [
+        Number(rider.dimensionsCapacity.lengthCm || 0),
+        Number(rider.dimensionsCapacity.widthCm || 0),
+        Number(rider.dimensionsCapacity.heightCm || 0),
+      ].sort((a, b) => b - a);
+      if (
+        sortedRider[0] > 0 &&
+        (sortedItem[0] > sortedRider[0] || sortedItem[1] > sortedRider[1] || sortedItem[2] > sortedRider[2])
+      ) {
+        return null;
+      }
+    }
+
+    const rLat = rider.currentLocation?.lat;
+    const rLng = rider.currentLocation?.lng;
+    let distKm = 8;
+    if (Number.isFinite(rLat) && Number.isFinite(rLng) && Number.isFinite(pickupLat) && Number.isFinite(pickupLng)) {
+      distKm = haversineDistanceKm(rLat, rLng, pickupLat, pickupLng);
+      if (distKm > maxRadiusKm) return null;
+    } else if (pickupCityNorm) {
+      const riderCityNorm = normalizeCityName(rider.city);
+      const zoneMatches = (rider.serviceZones || []).some((z) => normalizeCityName(z) === pickupCityNorm);
+      if (riderCityNorm !== pickupCityNorm && !zoneMatches) return null;
+    }
+
+    return distKm;
+  };
+
+  const eligibleRiders = [];
+  const alternativeAvailableByType = new Map();
+
+  for (const rider of allApprovedRiders) {
+    const distKm = passesSpecsAndZone(rider);
+    if (distKm === null) continue;
+
+    if (compatibleTypes.includes(rider.vehicleType)) {
+      eligibleRiders.push({
+        _id: rider._id,
+        userId: rider.userId,
+        fullName: rider.fullName,
+        profileImage: rider.profileImage || '',
+        maskedPhone: maskPhone(rider.phone || ''),
+        vehicleType: rider.vehicleType,
+        vehicleModel: rider.vehicleModel || '',
+        registrationNumber: rider.registrationNumber,
+        maxWeightKg: rider.maxWeightKg,
+        isVerified: true,
+        verificationStatus: rider.verificationStatus,
+        isOnline: rider.isOnline,
+        isAvailable: rider.isAvailable,
+        completedDeliveries: rider.completedDeliveries || 0,
+        ratingAverage: rider.ratingAverage || 5,
+        city: rider.city,
+        distanceKm: Number(distKm.toFixed(2)),
+      });
+    } else {
+      const prev = alternativeAvailableByType.get(rider.vehicleType) || 0;
+      alternativeAvailableByType.set(rider.vehicleType, prev + 1);
+    }
+  }
+
+  eligibleRiders.sort((a, b) => a.distanceKm - b.distanceKm || b.ratingAverage - a.ratingAverage);
+
+  const compatibleAlternativeVehicles = [];
+  if (eligibleRiders.length === 0) {
+    for (const v of vehicles) {
+      if (compatibleTypes.includes(v.type)) continue;
+      if (v.maxWeightKg < physicalSpecs.weightKg) continue;
+      const count = alternativeAvailableByType.get(v.type) || 0;
+      if (count > 0) {
+        compatibleAlternativeVehicles.push({
+          vehicleType: v.type,
+          name: v.name,
+          tagline: v.tagline,
+          maxWeightKg: v.maxWeightKg,
+          availableRidersCount: count,
+        });
+      }
+    }
+  }
+
+  return {
+    targetVehicleType,
+    physicalSpecs,
+    eligibleRiders,
+    compatibleAlternativeVehicles,
+  };
+}
+
+// @desc    Allow Seller to review a customer's Delivery Request (Accept or Reject with mandatory reason)
+// @layer   Service (Seller)
+// @access  Private (Order Seller / Admin)
+// Ye function Seller ko incoming delivery request accept (rider assign karne ke liye) ya mandatory reason ke saath reject karne deta hai.
+export async function sellerReviewDeliveryRequest(
+  deliveryId,
+  sellerTenantId,
+  actorUser,
+  { decision, reason = '' }
+) {
+  const delivery = await Delivery.findById(deliveryId);
+  if (!delivery) throw new ApiError(404, 'Delivery request not found');
+
+  const isAdmin = actorUser.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN);
+  if (!isAdmin && delivery.sellerId.toString() !== sellerTenantId.toString()) {
+    throw new ApiError(403, 'Not authorized to review another seller’s delivery request');
+  }
+
+  if (
+    ![
+      DELIVERY_STATUSES.DELIVERY_REQUESTED,
+      DELIVERY_STATUSES.PAYMENT_COMPLETED,
+      DELIVERY_STATUSES.PAYMENT_VERIFIED,
+      DELIVERY_STATUSES.QUOTATION_CONFIRMED,
+      DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+    ].includes(delivery.status)
+  ) {
+    throw new ApiError(409, `Delivery request cannot be reviewed in ${delivery.status} status`);
+  }
+
+  const now = new Date();
+  const actorRole = isAdmin ? 'ADMIN' : 'SELLER';
+
+  if (decision === 'ACCEPT') {
+    const updated = await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        $set: {
+          status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+          sellerReviewStatus: 'ACCEPTED',
+          sellerAcceptedAt: now,
+          sellerRejectedReason: '',
+        },
+        $push: {
+          statusHistory: {
+            status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+            note: 'Seller accepted customer delivery request; ready for Delivery Boy assignment',
+            actorId: actorUser._id,
+            actorRole,
+            createdAt: now,
+          },
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    await syncLinkedRequestAndAssignment(updated, {
+      requestStatus: DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED,
+      actorId: actorUser._id,
+      actorRole,
+      note: 'Seller accepted customer delivery request',
+      requestSet: {
+        sellerConfirmation: {
+          confirmed: true,
+          confirmedBy: actorUser._id,
+          confirmedAt: now,
+          note: 'Accepted by Seller for Delivery Boy assignment',
+        },
+      },
+    });
+
+    await createNotification({
+      userId: delivery.buyerId,
+      type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+      category: 'DELIVERY',
+      title: `Seller Accepted Delivery Request (${delivery.bookingNumber})`,
+      body: 'Seller accepted your delivery request and is selecting a verified Delivery Boy.',
+      link: `/buyer/delivery?booking=${delivery._id}`,
+      metadata: { deliveryId: delivery._id },
+    });
+
+    emitToUser(delivery.buyerId, 'delivery:updated', {
+      deliveryId: delivery._id.toString(),
+      status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+    });
+    emitToUser(delivery.sellerId, 'delivery:updated', {
+      deliveryId: delivery._id.toString(),
+      status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+    });
+
+    return serializeDeliveryForActor(updated, actorRole);
+  }
+
+  const rejectReason = String(reason || '').trim();
+  if (rejectReason.length < 3) {
+    throw new ApiError(400, 'Please enter a rejection reason (at least 3 characters)');
+  }
+
+  const updated = await Delivery.findByIdAndUpdate(
+    delivery._id,
+    {
+      $set: {
+        status: DELIVERY_STATUSES.SELLER_REJECTED,
+        sellerReviewStatus: 'REJECTED',
+        sellerRejectedReason: rejectReason,
+      },
+      $push: {
+        statusHistory: {
+          status: DELIVERY_STATUSES.SELLER_REJECTED,
+          note: `Seller declined delivery request: ${rejectReason}`,
+          actorId: actorUser._id,
+          actorRole,
+          createdAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.SELLER_REJECTED,
+    actorId: actorUser._id,
+    actorRole,
+    note: `Seller declined delivery request: ${rejectReason}`,
+    requestSet: { rejectionReason: rejectReason },
+  });
+
+  await createNotification({
+    userId: delivery.buyerId,
+    type: NOTIFICATION_TYPES.DELIVERY_CANCELLED,
+    category: 'DELIVERY',
+    title: `Delivery Request Declined (${delivery.bookingNumber})`,
+    body: rejectReason,
+    link: `/buyer/delivery?booking=${delivery._id}`,
+    metadata: { deliveryId: delivery._id },
+  });
+
+  emitToUser(delivery.buyerId, 'delivery:updated', {
+    deliveryId: delivery._id.toString(),
+    status: DELIVERY_STATUSES.SELLER_REJECTED,
+    reason: rejectReason,
+  });
+
+  return serializeDeliveryForActor(updated, actorRole);
+}
+
+// @desc    Fetch verified, online, available Delivery Boys matching Seller's accepted Delivery Request
+// @layer   Service (Seller / Admin)
+// @access  Private (Order Seller / Admin)
+// Ye function Seller ko sirf approved aur compatible Delivery Boys ki list dikhata hai aur mismatch hone par alternative vehicles suggest karta hai.
+export async function getEligibleRidersForSellerDelivery(deliveryId, actorUser, sellerTenantId) {
+  const delivery = await Delivery.findById(deliveryId);
+  if (!delivery) throw new ApiError(404, 'Delivery request not found');
+
+  const isAdmin = actorUser.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN);
+  if (!isAdmin && delivery.sellerId.toString() !== sellerTenantId.toString()) {
+    throw new ApiError(403, 'Not authorized to inspect riders for another seller’s order');
+  }
+
+  return evaluateEligibleRidersForDeliveryRecord(delivery);
+}
+
+// @desc    Allow Seller to propose a compatible alternative vehicle when requested vehicle has no available riders
+// @layer   Service (Seller)
+// @access  Private (Order Seller / Admin)
+// Ye function bina customer ka vehicle silently badle AWAITING_CUSTOMER_APPROVAL proposal bhejta hai.
+export async function sellerProposeAlternativeVehicle(
+  deliveryId,
+  sellerTenantId,
+  actorUser,
+  { alternativeVehicleType, note = '' }
+) {
+  const delivery = await Delivery.findById(deliveryId);
+  if (!delivery) throw new ApiError(404, 'Delivery request not found');
+
+  const isAdmin = actorUser.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN);
+  if (!isAdmin && delivery.sellerId.toString() !== sellerTenantId.toString()) {
+    throw new ApiError(403, 'Not authorized to modify this delivery request');
+  }
+  if (
+    [
+      DELIVERY_STATUSES.PICKED_UP,
+      DELIVERY_STATUSES.OUT_FOR_DELIVERY,
+      DELIVERY_STATUSES.IN_TRANSIT,
+      DELIVERY_STATUSES.DELIVERED,
+      DELIVERY_STATUSES.CANCELLED,
+    ].includes(delivery.status)
+  ) {
+    throw new ApiError(400, 'Cannot propose an alternative vehicle at this delivery stage');
+  }
+
+  const listing = await Listing.findById(delivery.listingId);
+  const quoteRes = await buildDeliveryQuotations({
+    listing: listing || { category: delivery.packageSpecs?.category || '' },
+    productAmount: delivery.quotation?.productAmount || 0,
+    quantity: 1,
+    declaredSpecs: delivery.packageSpecs || {},
+    pickup: delivery.pickup,
+    dropoff: delivery.dropoff,
+  });
+  const altQuote = quoteRes.quotes.find((q) => q.vehicleType === alternativeVehicleType);
+  if (!altQuote || !altQuote.eligible) {
+    throw new ApiError(
+      400,
+      altQuote?.ineligibleReason || 'Proposed alternative vehicle is incompatible with this product'
+    );
+  }
+
+  const now = new Date();
+  const cleanNote = String(note || `Requested ${delivery.vehicleType} unavailable nearby; Seller proposes ${altQuote.name}`).trim();
+
+  const updated = await Delivery.findByIdAndUpdate(
+    delivery._id,
+    {
+      $set: {
+        proposedAlternativeVehicle: alternativeVehicleType,
+        vehicleProposalNote: cleanNote,
+        vehicleApprovalStatus: 'PENDING_CUSTOMER_APPROVAL',
+        status: DELIVERY_STATUSES.AWAITING_CUSTOMER_APPROVAL,
+        sellerReviewStatus: 'AWAITING_CUSTOMER_APPROVAL',
+      },
+      $push: {
+        statusHistory: {
+          status: DELIVERY_STATUSES.AWAITING_CUSTOMER_APPROVAL,
+          note: cleanNote,
+          actorId: actorUser._id,
+          actorRole: isAdmin ? 'ADMIN' : 'SELLER',
+          createdAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.AWAITING_CUSTOMER_APPROVAL,
+    actorId: actorUser._id,
+    actorRole: isAdmin ? 'ADMIN' : 'SELLER',
+    note: cleanNote,
+    requestSet: {
+      proposedAlternativeVehicle: alternativeVehicleType,
+      vehicleProposalNote: cleanNote,
+      vehicleApprovalStatus: 'PENDING_CUSTOMER_APPROVAL',
+    },
+  });
+
+  await createNotification({
+    userId: delivery.buyerId,
+    type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+    category: 'DELIVERY',
+    title: `Approve Alternative Delivery Vehicle (${delivery.bookingNumber})`,
+    body: `Seller proposed ${altQuote.name} because requested ${delivery.vehicleType} is unavailable. Confirm in Delivery Tracking.`,
+    link: `/buyer/delivery?booking=${delivery._id}`,
+    metadata: { deliveryId: delivery._id, alternativeVehicleType },
+  });
+
+  emitToUser(delivery.buyerId, 'delivery:updated', {
+    deliveryId: delivery._id.toString(),
+    status: DELIVERY_STATUSES.AWAITING_CUSTOMER_APPROVAL,
+    proposedAlternativeVehicle: alternativeVehicleType,
+  });
+
+  return serializeDeliveryForActor(updated, isAdmin ? 'ADMIN' : 'SELLER');
+}
+
+// @desc    Allow Buyer to explicitly Approve or Decline Seller's proposed alternative delivery vehicle
+// @layer   Service (Buyer)
+// @access  Private (Order Buyer)
+// Ye function customer ke explicit approval ke bina alternative vehicle change nahi hone deta.
+export async function customerRespondVehicleProposal(
+  deliveryId,
+  buyerUser,
+  { approved, reason = '' }
+) {
+  const delivery = await Delivery.findById(deliveryId);
+  if (!delivery) throw new ApiError(404, 'Delivery request not found');
+  if (delivery.buyerId.toString() !== buyerUser._id.toString()) {
+    throw new ApiError(403, 'Not authorized to respond to this vehicle proposal');
+  }
+  if (delivery.vehicleApprovalStatus !== 'PENDING_CUSTOMER_APPROVAL' || !delivery.proposedAlternativeVehicle) {
+    throw new ApiError(409, 'No pending alternative vehicle proposal exists for this delivery');
+  }
+
+  const now = new Date();
+  const isApproved = Boolean(approved);
+
+  const nextSet = isApproved
+    ? {
+        approvedVehicle: delivery.proposedAlternativeVehicle,
+        vehicleType: delivery.proposedAlternativeVehicle,
+        vehicleApprovalStatus: 'APPROVED',
+        status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+        sellerReviewStatus: 'ACCEPTED',
+      }
+    : {
+        proposedAlternativeVehicle: null,
+        vehicleApprovalStatus: 'REJECTED',
+        status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+        sellerReviewStatus: 'ACCEPTED',
+      };
+
+  const note = isApproved
+    ? `Customer approved alternative vehicle: ${delivery.proposedAlternativeVehicle}`
+    : `Customer declined alternative vehicle${reason ? `: ${reason}` : ''}`;
+
+  const updated = await Delivery.findByIdAndUpdate(
+    delivery._id,
+    {
+      $set: nextSet,
+      $push: {
+        statusHistory: {
+          status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+          note,
+          actorId: buyerUser._id,
+          actorRole: 'BUYER',
+          createdAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED,
+    actorId: buyerUser._id,
+    actorRole: 'BUYER',
+    note,
+    requestSet: {
+      approvedVehicle: nextSet.approvedVehicle || delivery.approvedVehicle,
+      vehicleApprovalStatus: nextSet.vehicleApprovalStatus,
+    },
+  });
+
+  await createNotification({
+    userId: delivery.sellerId,
+    type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+    category: 'DELIVERY',
+    title: isApproved
+      ? `Customer Approved ${nextSet.approvedVehicle} (${delivery.bookingNumber})`
+      : `Customer Declined Alternative Vehicle (${delivery.bookingNumber})`,
+    body: note,
+    link: '/seller/deliveries',
+    metadata: { deliveryId: delivery._id },
+  });
+
+  emitToUser(delivery.sellerId, 'delivery:updated', {
+    deliveryId: delivery._id.toString(),
+    status: updated.status,
+    approvedVehicle: updated.approvedVehicle,
+  });
+
+  return serializeDeliveryForActor(updated, 'BUYER');
+}
+
+// @desc    Core validated atomic rider assignment helper shared between Seller manual assignment and Admin override
+// @layer   Assignment Core Helper
+// @access  Internal
+// Ye shared atomic helper rider verification, capacity, city zone, atomic DeliveryBoy lock aur DeliveryAssignment record banata hai.
+async function assignVerifiedRiderInternal({ delivery, rider, actorUser, actorRole, reason = '' }) {
+  if (rider.verificationStatus !== RIDER_VERIFICATION_STATUSES.APPROVED) {
+    throw new ApiError(400, 'Only Admin-verified approved delivery boys can be assigned');
+  }
+
+  const linkedRiderUser = rider.userId
+    ? await User.findById(rider.userId).select('isActive riderStatus roles role')
+    : null;
+  if (
+    !linkedRiderUser ||
+    !linkedRiderUser.isActive ||
+    [RIDER_STATUSES.PENDING, RIDER_STATUSES.REJECTED, RIDER_STATUSES.SUSPENDED].includes(
+      linkedRiderUser.riderStatus
+    ) ||
+    !linkedRiderUser.hasRole(USER_ROLES.RIDER)
+  ) {
+    throw new ApiError(400, 'Delivery boy account must hold active APPROVED RIDER role');
+  }
+
+  if (!rider.isOnline || !rider.isAvailable) {
+    throw new ApiError(409, 'Selected delivery boy is currently offline or unavailable');
+  }
+
+  const targetVehicleType = delivery.approvedVehicle || delivery.vehicleType;
+  const compatibleTypes = getCompatibleRiderVehicleTypes(targetVehicleType);
+  if (!compatibleTypes.includes(rider.vehicleType)) {
+    throw new ApiError(
+      400,
+      `Vehicle mismatch: customer delivery requires ${targetVehicleType} but rider operates ${rider.vehicleType}`
+    );
+  }
+
+  const listing = await Listing.findById(delivery.listingId).select('category title shippingWeightKg dimensions');
+  const physicalSpecs = resolveProductPhysicalSpecs(listing || {}, 1, delivery.packageSpecs || {});
+  if (rider.maxWeightKg < physicalSpecs.weightKg) {
+    throw new ApiError(
+      400,
+      `Delivery boy vehicle capacity (${rider.maxWeightKg} kg) cannot carry product weight (${physicalSpecs.weightKg} kg)`
+    );
+  }
+  if (rider.dimensionsCapacity) {
+    const itemDims = [physicalSpecs.lengthCm, physicalSpecs.widthCm, physicalSpecs.heightCm].sort((a, b) => b - a);
+    const riderDims = [
+      Number(rider.dimensionsCapacity.lengthCm || 0),
+      Number(rider.dimensionsCapacity.widthCm || 0),
+      Number(rider.dimensionsCapacity.heightCm || 0),
+    ].sort((a, b) => b - a);
+    if (riderDims[0] > 0 && (itemDims[0] > riderDims[0] || itemDims[1] > riderDims[1] || itemDims[2] > riderDims[2])) {
+      throw new ApiError(400, 'Delivery boy vehicle cargo dimensions cannot safely fit this product');
+    }
+  }
+
+  const pricingCfg = await DeliveryPricing.findOne({ key: 'GLOBAL' });
+  const maxRadiusKm = Number(pricingCfg?.riderSearchRadiusKm || 35);
+  const pickupLat = delivery.pickup?.lat;
+  const pickupLng = delivery.pickup?.lng;
+  if (
+    Number.isFinite(rider.currentLocation?.lat) &&
+    Number.isFinite(rider.currentLocation?.lng) &&
+    Number.isFinite(pickupLat) &&
+    Number.isFinite(pickupLng)
+  ) {
+    const dist = haversineDistanceKm(rider.currentLocation.lat, rider.currentLocation.lng, pickupLat, pickupLng);
+    if (dist > maxRadiusKm) {
+      throw new ApiError(400, `Selected delivery boy is outside the ${maxRadiusKm} km pickup service area`);
+    }
+  } else if (delivery.pickup?.city) {
+    const pCity = normalizeCityName(delivery.pickup.city);
+    const rCity = normalizeCityName(rider.city);
+    const matchesZone = (rider.serviceZones || []).some((z) => normalizeCityName(z) === pCity);
+    if (pCity && rCity !== pCity && !matchesZone) {
+      throw new ApiError(400, `Delivery boy operates in ${rider.city}, outside pickup city ${delivery.pickup.city}`);
+    }
+  }
+
+  // Atomically lock chosen DeliveryBoy BEFORE cancelling any previous rider so failed swaps never orphan state
+  const lockedRider = await DeliveryBoy.findOneAndUpdate(
+    {
+      _id: rider._id,
+      verificationStatus: RIDER_VERIFICATION_STATUSES.APPROVED,
+      isOnline: true,
+      isAvailable: true,
+      $or: [{ activeDeliveryId: null }, { activeDeliveryId: delivery._id }],
+    },
+    { $set: { activeDeliveryId: delivery._id, isAvailable: false } },
+    { returnDocument: 'after' }
+  );
+  if (!lockedRider) {
+    throw new ApiError(409, 'Selected delivery boy is already engaged on another active delivery');
+  }
+
+  const now = new Date();
+  const previousRiderId = delivery.riderId;
+  const previousAssignmentId = delivery.activeAssignmentId;
+
   const updated = await Delivery.findOneAndUpdate(
     {
       _id: delivery._id,
       status: {
         $in: [
+          DELIVERY_STATUSES.DELIVERY_REQUESTED,
+          DELIVERY_STATUSES.SELLER_ACCEPTED,
           DELIVERY_STATUSES.PAYMENT_COMPLETED,
           DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+          DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
+          DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
           DELIVERY_STATUSES.RIDER_ASSIGNED,
         ],
       },
@@ -2142,35 +3445,213 @@ export async function adminManualAssignRider(deliveryId, adminUser, { riderId, r
       $set: {
         riderId: rider._id,
         riderUserId: rider.userId,
-        status: DELIVERY_STATUSES.RIDER_ASSIGNED,
-        assignedByAdminId: adminUser._id,
-        manualAssignmentReason: String(reason || 'Manually assigned by marketplace admin').trim(),
+        status: DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+        sellerReviewStatus: 'ACCEPTED',
+        sellerAcceptedAt: delivery.sellerAcceptedAt || now,
+        assignedAt: now,
+        assignedBySellerId: actorRole === 'SELLER' ? actorUser._id : delivery.assignedBySellerId,
+        assignedByAdminId: actorRole === 'ADMIN' ? actorUser._id : delivery.assignedByAdminId,
+        manualAssignmentReason: String(reason || `Assigned by ${actorRole}`).trim(),
+        assignedVehicle: {
+          vehicleType: rider.vehicleType,
+          vehicleModel: rider.vehicleModel || '',
+          registrationNumber: rider.registrationNumber,
+          maxWeightKg: rider.maxWeightKg,
+        },
         assignmentRequestedAt: now,
-        assignmentExpiresAt: expiresAt,
+        assignmentExpiresAt: null,
       },
       $inc: { assignmentAttempts: 1 },
       $push: {
         statusHistory: {
-          status: DELIVERY_STATUSES.RIDER_ASSIGNED,
-          note: `Admin manually assigned rider ${rider.fullName}${reason ? ` (${reason})` : ''}`,
-          actorId: adminUser._id,
-          actorRole: 'ADMIN',
+          status: DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+          note: `${actorRole === 'ADMIN' ? 'Admin' : 'Seller'} assigned Delivery Boy ${rider.fullName} (${rider.vehicleType}, ${rider.registrationNumber})${reason ? ` — ${reason}` : ''}`,
+          actorId: actorUser._id,
+          actorRole,
           createdAt: now,
         },
       },
     },
     { returnDocument: 'after' }
   );
+
   if (!updated) {
+    await DeliveryBoy.updateOne(
+      { _id: rider._id, activeDeliveryId: delivery._id },
+      { $set: { activeDeliveryId: null, isAvailable: true } }
+    );
     throw new ApiError(409, 'Delivery state changed concurrently; reload and retry');
   }
 
-  await enqueueScheduledJob({
-    jobType: JOB_TYPES.EXPIRE_RIDER_ASSIGNMENT,
-    entityType: 'Delivery',
-    entityId: delivery._id,
-    runAt: expiresAt,
-    payload: { riderId: rider._id.toString(), attempt: updated.assignmentAttempts },
+  // If reassigning away from an earlier unaccepted rider, cleanly free old rider & close previous DeliveryAssignment
+  if (previousRiderId && previousRiderId.toString() !== rider._id.toString()) {
+    await DeliveryBoy.updateOne(
+      { _id: previousRiderId, activeDeliveryId: delivery._id },
+      { $set: { activeDeliveryId: null, isAvailable: true } }
+    );
+  }
+  if (previousAssignmentId) {
+    await DeliveryAssignment.updateOne(
+      { _id: previousAssignmentId },
+      { $set: { assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.CANCELLED } }
+    );
+  }
+
+  const assignmentDoc = await DeliveryAssignment.create({
+    deliveryRequestId: updated.deliveryRequestId || null,
+    deliveryId: updated._id,
+    orderId: updated.orderId,
+    deliveryBoyId: rider._id,
+    deliveryBoyUserId: rider.userId,
+    sellerId: updated.sellerId,
+    buyerId: updated.buyerId,
+    assignedById: actorUser._id,
+    assignedVehicle: {
+      vehicleType: rider.vehicleType,
+      vehicleModel: rider.vehicleModel || '',
+      registrationNumber: rider.registrationNumber,
+      maxWeightKg: rider.maxWeightKg,
+    },
+    assignedAt: now,
+    assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.DELIVERY_BOY_ASSIGNED,
+    statusHistory: [
+      {
+        status: DELIVERY_ASSIGNMENT_STATUSES.DELIVERY_BOY_ASSIGNED,
+        changedBy: actorUser._id,
+        role: actorRole,
+        note: `Assigned by ${actorRole} to ${rider.fullName}`,
+        timestamp: now,
+      },
+    ],
+  });
+
+  await Delivery.updateOne({ _id: updated._id }, { $set: { activeAssignmentId: assignmentDoc._id } });
+  updated.activeAssignmentId = assignmentDoc._id;
+
+  await syncLinkedRequestAndAssignment(updated, {
+    requestStatus: DELIVERY_REQUEST_STATUSES.DELIVERY_BOY_ASSIGNED,
+    actorId: actorUser._id,
+    actorRole,
+    note: `Assigned Delivery Boy ${rider.fullName}`,
+    requestSet: {
+      assignedDeliveryPartnerId: rider._id,
+      assignedDeliveryBoyUserId: rider.userId,
+      activeAssignmentId: assignmentDoc._id,
+    },
+  });
+
+  await Promise.all([
+    createNotification({
+      userId: rider.userId,
+      type: NOTIFICATION_TYPES.RIDER_ASSIGNED,
+      category: 'DELIVERY',
+      title: `New Delivery Assignment (${delivery.bookingNumber})`,
+      body: `Pickup in ${delivery.pickup?.city} -> ${delivery.dropoff?.city}. Review and accept in Delivery Boy Panel.`,
+      link: '/rider',
+      metadata: { deliveryId: delivery._id, assignmentId: assignmentDoc._id },
+    }),
+    createNotification({
+      userId: delivery.buyerId,
+      type: NOTIFICATION_TYPES.RIDER_ASSIGNED,
+      category: 'DELIVERY',
+      title: `Delivery Boy Assigned (${delivery.bookingNumber})`,
+      body: `${rider.fullName} (${rider.vehicleType} • ${rider.registrationNumber}) has been assigned by the seller.`,
+      link: `/buyer/delivery?booking=${delivery._id}`,
+      metadata: { deliveryId: delivery._id },
+    }),
+  ]);
+
+  const eventPayload = {
+    deliveryId: updated._id.toString(),
+    bookingNumber: updated.bookingNumber,
+    status: DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+    riderId: rider._id.toString(),
+    riderUserId: rider.userId.toString(),
+    riderName: rider.fullName,
+    assignedVehicle: updated.assignedVehicle,
+    assignedAt: now,
+  };
+  emitToUser(rider.userId, 'delivery:request', eventPayload);
+  emitToUser(rider.userId, 'delivery:rider-assigned', eventPayload);
+  emitToUser(updated.buyerId, 'delivery:rider-assigned', eventPayload);
+  emitToUser(updated.sellerId, 'delivery:rider-assigned', eventPayload);
+  emitToDelivery(updated._id, 'delivery:rider-assigned', eventPayload);
+
+  return serializeDeliveryForActor(updated, actorRole);
+}
+
+// @desc    Allow owning Seller to manually assign or reassign an eligible verified Delivery Boy
+// @layer   Service (Seller)
+// @access  Private (Approved Order Seller)
+// Ye function Seller ko accepted delivery request ke liye apni pasand ka verified online Delivery Boy assign/reassign karne deta hai.
+export async function sellerAssignRider(deliveryId, sellerTenantId, actorUser, { riderId, reason = '' }) {
+  const [delivery, rider] = await Promise.all([
+    Delivery.findById(deliveryId),
+    DeliveryBoy.findById(riderId),
+  ]);
+  if (!delivery) throw new ApiError(404, 'Delivery request not found');
+  if (!rider) throw new ApiError(404, 'Selected delivery boy not found');
+
+  if (delivery.sellerId.toString() !== sellerTenantId.toString()) {
+    throw new ApiError(403, 'Not authorized to assign delivery boys for another seller’s order');
+  }
+  if (delivery.vehicleApprovalStatus === 'PENDING_CUSTOMER_APPROVAL') {
+    throw new ApiError(409, 'Customer must approve the proposed alternative vehicle before rider assignment');
+  }
+  if (
+    delivery.status === DELIVERY_STATUSES.DELIVERY_REQUESTED &&
+    delivery.sellerReviewStatus !== 'ACCEPTED'
+  ) {
+    throw new ApiError(409, 'Accept the delivery request before assigning a delivery boy');
+  }
+  if (
+    ![
+      DELIVERY_STATUSES.SELLER_ACCEPTED,
+      DELIVERY_STATUSES.PAYMENT_COMPLETED,
+      DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+      DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
+      DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+      DELIVERY_STATUSES.RIDER_ASSIGNED,
+    ].includes(delivery.status)
+  ) {
+    throw new ApiError(409, `Cannot assign delivery boy while delivery is in ${delivery.status} status`);
+  }
+
+  return assignVerifiedRiderInternal({ delivery, rider, actorUser, actorRole: 'SELLER', reason });
+}
+
+// @desc    Admin manual rider assignment or reassignment override with audit logging
+// @layer   Service (Admin)
+// @access  Private (Admin: MANAGE_DELIVERIES / MANAGE_ORDERS_REFUNDS)
+// Ye function Admin ko audit log ke saath eligible verified Delivery Boy assign/reassign karne deta hai.
+export async function adminManualAssignRider(deliveryId, adminUser, { riderId, reason = '' }) {
+  const [delivery, rider] = await Promise.all([
+    Delivery.findById(deliveryId),
+    DeliveryBoy.findById(riderId),
+  ]);
+  if (!delivery) throw new ApiError(404, 'Delivery booking not found');
+  if (!rider) throw new ApiError(404, 'Delivery partner not found');
+
+  if (
+    ![
+      DELIVERY_STATUSES.DELIVERY_REQUESTED,
+      DELIVERY_STATUSES.SELLER_ACCEPTED,
+      DELIVERY_STATUSES.PAYMENT_COMPLETED,
+      DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+      DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
+      DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+      DELIVERY_STATUSES.RIDER_ASSIGNED,
+    ].includes(delivery.status)
+  ) {
+    throw new ApiError(400, `Cannot assign or reassign rider when delivery is ${delivery.status}`);
+  }
+
+  const result = await assignVerifiedRiderInternal({
+    delivery,
+    rider,
+    actorUser: adminUser,
+    actorRole: 'ADMIN',
+    reason: reason || 'Manually assigned by marketplace admin',
   });
 
   await recordAuditLog({
@@ -2182,23 +3663,7 @@ export async function adminManualAssignRider(deliveryId, adminUser, { riderId, r
     metadata: { riderId: rider._id, reason },
   });
 
-  await createNotification({
-    userId: rider.userId,
-    type: NOTIFICATION_TYPES.RIDER_ASSIGNED,
-    category: 'DELIVERY',
-    title: `Admin assigned delivery (${delivery.bookingNumber})`,
-    body: `Pickup in ${delivery.pickup?.city} -> ${delivery.dropoff?.city}. Open Rider Panel to accept.`,
-    link: '/rider',
-    metadata: { deliveryId: delivery._id },
-  });
-
-  emitToUser(rider.userId, 'delivery:request', {
-    deliveryId: delivery._id.toString(),
-    bookingNumber: delivery.bookingNumber,
-    manual: true,
-  });
-
-  return serializeDeliveryForActor(updated, 'ADMIN');
+  return result;
 }
 
 // @desc    Admin approve, reject, or suspend a DeliveryBoy application cleanly
@@ -2284,14 +3749,18 @@ export async function adminVerifyRider(riderId, adminUser, { decision, reason = 
       disconnectUserSockets(rider.userId, `RIDER_${upper}`);
       const staleRequests = await Delivery.find({
         riderId: rider._id,
-        status: DELIVERY_STATUSES.RIDER_ASSIGNED,
-      }).select('_id');
+        status: { $in: [DELIVERY_STATUSES.RIDER_ASSIGNED, DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED] },
+      }).select('_id sellerId bookingNumber');
       for (const d of staleRequests) {
         await Delivery.updateOne(
-          { _id: d._id, status: DELIVERY_STATUSES.RIDER_ASSIGNED, riderId: rider._id },
+          {
+            _id: d._id,
+            status: { $in: [DELIVERY_STATUSES.RIDER_ASSIGNED, DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED] },
+            riderId: rider._id,
+          },
           {
             $set: {
-              status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+              status: DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
               riderId: null,
               riderUserId: null,
               assignmentExpiresAt: null,
@@ -2299,9 +3768,14 @@ export async function adminVerifyRider(riderId, adminUser, { decision, reason = 
             $addToSet: { rejectedRiderIds: rider._id },
           }
         );
-        await dispatchDeliveryToNextRider(d._id, {
-          note: `Re-dispatched because assigned rider became ${upper}`,
-          excludeRiderId: rider._id,
+        await createNotification({
+          userId: d.sellerId,
+          type: NOTIFICATION_TYPES.DELIVERY_BOOKED,
+          category: 'DELIVERY',
+          title: `Reassign Delivery Boy (${d.bookingNumber})`,
+          body: `Previous delivery boy became ${upper}. Select and assign another verified Delivery Boy.`,
+          link: '/seller/deliveries',
+          metadata: { deliveryId: d._id },
         }).catch(() => {});
       }
     }

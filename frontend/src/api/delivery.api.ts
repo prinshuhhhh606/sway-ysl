@@ -1,6 +1,7 @@
 import { apiClient } from './axiosInstance';
 import type { ApiEnvelope } from '../types/auth.types';
 import type {
+  AlternativeVehicleSuggestion,
   DeliveryBookingItem,
   DeliveryBoyItem,
   DeliveryMethodType,
@@ -9,6 +10,7 @@ import type {
   DeliveryRequestItem,
   DeliveryVehicleConfig,
   DeliveryVehicleType,
+  EligibleRiderSummary,
   OrderItem,
   OrderTrackingResponse,
 } from '../types/seller.types';
@@ -33,11 +35,28 @@ export const deliveryApi = {
       ApiEnvelope<{ vehicles: DeliveryVehicleConfig[]; pricingConfig: DeliveryPricingConfig }>
     >('/delivery/vehicles'),
 
+  getEligibleVehicles: (payload: {
+    orderId?: string;
+    listingId?: string;
+    pickup?: Partial<AddressLocationPayload>;
+    dropoff?: Partial<AddressLocationPayload>;
+    productWeightKg?: number;
+    productDimensions?: { lengthCm?: number; widthCm?: number; heightCm?: number };
+    productCategory?: string;
+    preferredDeliveryTime?: string;
+    waitingMinutes?: number;
+    deliverySpeed?: 'STANDARD' | 'EXPRESS';
+  }) => apiClient.post<ApiEnvelope<DeliveryQuotationResponse>>('/delivery/eligible-vehicles', payload),
+
   quoteDelivery: (payload: {
     orderId?: string;
     listingId?: string;
     pickup?: Partial<AddressLocationPayload>;
     dropoff?: Partial<AddressLocationPayload>;
+    productWeightKg?: number;
+    productDimensions?: { lengthCm?: number; widthCm?: number; heightCm?: number };
+    productCategory?: string;
+    preferredDeliveryTime?: string;
     waitingMinutes?: number;
     deliverySpeed?: 'STANDARD' | 'EXPRESS';
   }) => apiClient.post<ApiEnvelope<DeliveryQuotationResponse>>('/delivery/quote', payload),
@@ -128,9 +147,15 @@ export const deliveryApi = {
     vehicleType: DeliveryVehicleType;
     pickup?: Partial<AddressLocationPayload>;
     dropoff: AddressLocationPayload & { addressLine: string };
+    productWeightKg?: number;
+    productDimensions?: { lengthCm?: number; widthCm?: number; heightCm?: number };
+    productCategory?: string;
+    preferredDeliveryTime?: string;
+    deliverySpeed?: 'STANDARD' | 'EXPRESS';
     waitingMinutes?: number;
     paymentMethod?: 'RAZORPAY' | 'COD_DELIVERY';
     instructions?: string;
+    specialHandlingInstructions?: string;
     idempotencyKey?: string;
   }) =>
     apiClient.post<
@@ -188,9 +213,60 @@ export const deliveryApi = {
   getDeliveryById: (deliveryId: string) =>
     apiClient.get<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(`/delivery/${deliveryId}`),
 
-  // Seller Delivery Queue
+  // Seller Delivery Queue & Manual Assignment
   getSellerDeliveries: () =>
     apiClient.get<ApiEnvelope<{ deliveries: DeliveryBookingItem[] }>>('/delivery/seller/orders'),
+
+  sellerAcceptDelivery: (deliveryId: string, note?: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/seller-accept`,
+      { note }
+    ),
+
+  sellerRejectDelivery: (deliveryId: string, reason: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/seller-reject`,
+      { reason }
+    ),
+
+  getEligibleRidersForDelivery: (deliveryId: string) =>
+    apiClient.get<
+      ApiEnvelope<{
+        targetVehicleType: DeliveryVehicleType;
+        eligibleRiders: EligibleRiderSummary[];
+        compatibleAlternativeVehicles: AlternativeVehicleSuggestion[];
+      }>
+    >(`/delivery/${deliveryId}/eligible-riders`),
+
+  proposeAlternativeVehicle: (
+    deliveryId: string,
+    payload: { alternativeVehicleType: DeliveryVehicleType; note?: string }
+  ) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/propose-vehicle`,
+      payload
+    ),
+
+  respondVehicleProposal: (
+    deliveryId: string,
+    payload: { approved: boolean; reason?: string }
+  ) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/approve-vehicle`,
+      payload
+    ),
+
+  sellerAssignRider: (deliveryId: string, payload: { riderId: string; reason?: string }) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/assign`,
+      payload
+    ),
+
+  markSellerReadyForPickup: (deliveryId: string, note?: string) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
+      `/delivery/${deliveryId}/ready-for-pickup`,
+      { note }
+    ),
 
   // Rider / Delivery Boy Panel
   applyRiderPublic: (formOrPayload: FormData | Record<string, unknown>) =>
@@ -286,7 +362,12 @@ export const deliveryApi = {
 
   markInTransit: (
     deliveryId: string,
-    payload?: { status?: 'IN_TRANSIT' | 'REACHED_DESTINATION'; lat?: number; lng?: number; note?: string }
+    payload?: {
+      status?: 'OUT_FOR_DELIVERY' | 'IN_TRANSIT' | 'REACHED_CUSTOMER_LOCATION' | 'REACHED_DESTINATION';
+      lat?: number;
+      lng?: number;
+      note?: string;
+    }
   ) =>
     apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem }>>(
       `/delivery/${deliveryId}/transit`,

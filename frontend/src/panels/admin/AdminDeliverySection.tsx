@@ -270,10 +270,17 @@ export function AdminDeliverySection({
             <p className="text-[var(--color-text-muted)]">Total Bookings</p>
             <p className="mt-1 text-lg font-extrabold">{summary.total}</p>
           </div>
-          <div className="rounded-xl bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300">
-            <p>Needs Assignment</p>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('PENDING_ASSIGNMENT');
+              setSubTab('BOOKINGS');
+            }}
+            className="rounded-xl bg-amber-500/10 p-3 text-left text-amber-800 transition hover:ring-1 hover:ring-amber-400 dark:text-amber-300"
+          >
+            <p>Needs Assignment (Queue)</p>
             <p className="mt-1 text-lg font-extrabold">{summary.pendingAssignmentCount}</p>
-          </div>
+          </button>
           <div className="rounded-xl bg-orange-500/10 p-3 text-orange-800 dark:text-orange-300">
             <p>Active Transit</p>
             <p className="mt-1 text-lg font-extrabold">{summary.inTransitCount}</p>
@@ -371,32 +378,41 @@ export function AdminDeliverySection({
                       </div>
 
                       {canWrite &&
-                        ['PAYMENT_COMPLETED', 'PENDING_ASSIGNMENT', 'RIDER_ASSIGNED'].includes(d.status) && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              value={assignRiderByDelivery[d._id] || ''}
-                              onChange={(e) =>
-                                setAssignRiderByDelivery((p) => ({ ...p, [d._id]: e.target.value }))
-                              }
-                              className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs"
-                            >
-                              <option value="">Pick Approved Rider...</option>
-                              {approvedRiders.map((r) => (
-                                <option key={r._id} value={r._id}>
-                                  {r.fullName} ({r.vehicleType} · {r.city}
-                                  {r.isOnline ? ' · Online' : ''})
+                        ['PAYMENT_COMPLETED', 'PAYMENT_VERIFIED', 'PENDING_ASSIGNMENT', 'RIDER_ASSIGNED'].includes(d.status) && (() => {
+                          const compatibleRiders = approvedRiders.filter(
+                            (r) =>
+                              r.vehicleType === d.vehicleType &&
+                              (!d.packageSpecs?.weightKg || r.maxWeightKg >= d.packageSpecs.weightKg)
+                          );
+                          return (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                value={assignRiderByDelivery[d._id] || ''}
+                                onChange={(e) =>
+                                  setAssignRiderByDelivery((p) => ({ ...p, [d._id]: e.target.value }))
+                                }
+                                className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs"
+                              >
+                                <option value="">
+                                  Pick Eligible {d.vehicleType.replace(/_/g, ' ')} ({compatibleRiders.length})...
                                 </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => handleManualAssign(d._id)}
-                              className="btn-primary rounded-full px-3.5 py-1.5 text-xs font-bold"
-                            >
-                              Assign Rider
-                            </button>
-                          </div>
-                        )}
+                                {compatibleRiders.map((r) => (
+                                  <option key={r._id} value={r._id}>
+                                    {r.fullName} ({r.maxWeightKg}kg · {r.city}
+                                    {r.isOnline ? ' · Online' : ' · Offline'})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => handleManualAssign(d._id)}
+                                className="btn-primary rounded-full px-3.5 py-1.5 text-xs font-bold"
+                              >
+                                Assign Rider
+                              </button>
+                            </div>
+                          );
+                        })()}
                     </div>
                   </div>
                 );

@@ -380,6 +380,7 @@ export async function updateCustomerByAdmin(actor, userId, payload) {
     user.suspensionReason = user.isActive ? '' : payload.suspensionReason || 'Suspended by Admin';
     if (!user.isActive) {
       user.refreshTokenHash = null;
+      user.tokenVersion = Number(user.tokenVersion ?? 0) + 1;
       disconnectUserSockets(user._id, 'ACCOUNT_SUSPENDED');
     }
   }

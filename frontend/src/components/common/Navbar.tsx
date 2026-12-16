@@ -106,18 +106,18 @@ const SELL_MENU_ITEMS = [
 ] as const;
 
 const ALL_MEGA_CATEGORIES = [
-  { label: 'Mobiles & Tablets', to: '/?category=Mobiles+%26+Tablets' },
-  { label: 'Electronics', to: '/?category=Electronics' },
-  { label: 'Computers & Laptops', to: '/?category=Computers+%26+Laptops' },
-  { label: 'Vehicles', to: '/?category=Vehicles' },
-  { label: 'Furniture', to: '/?category=Furniture' },
-  { label: 'Fashion', to: '/?category=Fashion' },
-  { label: 'Home Appliances', to: '/?category=Home+Appliances' },
-  { label: 'Properties', to: '/?category=Properties' },
-  { label: 'Books & Hobbies', to: '/?category=Books+%26+Hobbies' },
-  { label: 'Sports Equipment', to: '/?category=Sports+Equipment' },
-  { label: 'Jobs', to: '/?category=Jobs' },
-  { label: 'Services', to: '/?category=Services' },
+  { label: 'Mobiles & Tablets', to: '/?category=Mobiles+%26+Tablets#listings-results' },
+  { label: 'Electronics', to: '/?category=Electronics#listings-results' },
+  { label: 'Computers & Laptops', to: '/?category=Computers+%26+Laptops#listings-results' },
+  { label: 'Vehicles', to: '/?category=Vehicles#listings-results' },
+  { label: 'Furniture', to: '/?category=Furniture#listings-results' },
+  { label: 'Fashion', to: '/?category=Fashion#listings-results' },
+  { label: 'Home Appliances', to: '/?category=Home+Appliances#listings-results' },
+  { label: 'Properties', to: '/?category=Properties#listings-results' },
+  { label: 'Books & Hobbies', to: '/?category=Books+%26+Hobbies#listings-results' },
+  { label: 'Sports Equipment', to: '/?category=Sports+Equipment#listings-results' },
+  { label: 'Jobs', to: '/?category=Jobs#listings-results' },
+  { label: 'Services', to: '/?category=Services#listings-results' },
 ];
 
 export function BrandBagMark({ accent = 'pink' }: { accent?: 'pink' | 'emerald' }) {
@@ -311,7 +311,10 @@ export function Navbar() {
       params.set('radiusKm', String(nextRadius));
     }
     setLocationModalOpen(false);
-    navigate(`/?${params.toString()}`);
+    navigate(`/?${params.toString()}#listings-results`);
+    window.setTimeout(() => {
+      document.getElementById('listings-results')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   };
 
   const handleDetectGps = () => {
@@ -347,8 +350,11 @@ export function Navbar() {
       params.set('lng', String(geoCoords.lng));
       params.set('radiusKm', String(radiusKm));
     }
-    navigate(`/?${params.toString()}`);
+    navigate(`/?${params.toString()}#listings-results`);
     setMobileOpen(false);
+    window.setTimeout(() => {
+      document.getElementById('listings-results')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   };
 
   const toggleSellDropdown = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -987,10 +993,17 @@ export function Navbar() {
 
         {/* Sub-Navigation Pill Row (Blush-Pink UI Matching Image 2) */}
         <div className="border-t border-[var(--color-border)]/70 bg-[color-mix(in_srgb,var(--color-surface-soft)_70%,transparent)]">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-1.5 text-xs sm:px-6">
-            <div className="flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-1.5 text-xs sm:px-6">
+            <div className="flex flex-1 items-center gap-1.5 min-w-0">
               <Link
                 to="/"
+                onMouseEnter={() => prefetchRoute('/')}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  if (location.pathname === '/' && !searchParams.toString()) {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 font-bold transition ${
                   isHomeActive
                     ? 'bg-gradient-to-r from-[#ff4d8d] to-[#e91e63] text-white shadow-sm'
@@ -1001,19 +1014,25 @@ export function Navbar() {
                 <span>Home</span>
               </Link>
 
+              {/* Keep All Categories outside overflow-x-auto so dropdown popover is never clipped */}
               <div className="relative shrink-0" ref={moreRef}>
                 <button
                   type="button"
                   onClick={() => setMoreMenuOpen((p) => !p)}
                   aria-expanded={moreMenuOpen}
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold text-[var(--color-text)] transition hover:bg-[var(--color-surface)]/85"
+                  aria-haspopup="menu"
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold transition ${
+                    moreMenuOpen
+                      ? 'bg-[var(--color-surface)] text-[var(--color-primary)] ring-1 ring-[var(--color-primary)]/40'
+                      : 'text-[var(--color-text)] hover:bg-[var(--color-surface)]/85'
+                  }`}
                 >
                   <LayoutGrid className="h-3.5 w-3.5 text-[var(--color-primary)]" />
                   <span>All Categories</span>
-                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                  <ChevronDown className={`h-3.5 w-3.5 opacity-60 transition-transform ${moreMenuOpen ? 'rotate-180' : ''}`} />
                 </button>
                 {moreMenuOpen && (
-                  <div className="fixed left-4 right-4 z-50 mt-2 max-w-xl rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-[var(--color-text)] shadow-2xl sm:absolute sm:left-0 sm:right-auto sm:w-[480px]">
+                  <div className="fixed left-4 right-4 z-[60] mt-2 max-w-xl rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-[var(--color-text)] shadow-2xl sm:absolute sm:left-0 sm:right-auto sm:w-[500px]">
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div>
                         <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-[var(--color-text-subtle)]">
@@ -1024,7 +1043,13 @@ export function Navbar() {
                             <Link
                               key={c.label}
                               to={c.to}
-                              onClick={() => setMoreMenuOpen(false)}
+                              onMouseEnter={() => prefetchRoute('/')}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                window.setTimeout(() => {
+                                  document.getElementById('listings-results')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }, 60);
+                              }}
                               className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-soft)]"
                             >
                               <span>{c.label}</span>
@@ -1040,6 +1065,7 @@ export function Navbar() {
                         <div className="space-y-1">
                           <Link
                             to="/voice-assistant"
+                            onMouseEnter={() => prefetchRoute('/voice-assistant')}
                             onClick={() => setMoreMenuOpen(false)}
                             className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-soft)]"
                           >
@@ -1047,6 +1073,7 @@ export function Navbar() {
                           </Link>
                           <Link
                             to="/compare"
+                            onMouseEnter={() => prefetchRoute('/compare')}
                             onClick={() => setMoreMenuOpen(false)}
                             className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-soft)]"
                           >
@@ -1054,6 +1081,7 @@ export function Navbar() {
                           </Link>
                           <Link
                             to="/saved-searches"
+                            onMouseEnter={() => prefetchRoute('/saved-searches')}
                             onClick={() => setMoreMenuOpen(false)}
                             className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-soft)]"
                           >
@@ -1061,6 +1089,7 @@ export function Navbar() {
                           </Link>
                           <Link
                             to="/safety"
+                            onMouseEnter={() => prefetchRoute('/safety')}
                             onClick={() => setMoreMenuOpen(false)}
                             className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-soft)]"
                           >
@@ -1068,6 +1097,7 @@ export function Navbar() {
                           </Link>
                           <Link
                             to="/help"
+                            onMouseEnter={() => prefetchRoute('/help')}
                             onClick={() => setMoreMenuOpen(false)}
                             className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-soft)]"
                           >
@@ -1080,44 +1110,82 @@ export function Navbar() {
                 )}
               </div>
 
-              <Link
-                to="/?sort=featured"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold text-[var(--color-text)] transition hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)]"
-              >
-                <Compass className="h-3.5 w-3.5 text-[var(--color-text-muted)]" />
-                <span>Explore</span>
-              </Link>
-
-              <button
-                type="button"
-                onClick={() => setLocationModalOpen(true)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold text-[var(--color-text)] transition hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)]"
-              >
-                <MapPin className="h-3.5 w-3.5 text-[var(--color-primary)]" />
-                <span>Nearby Deals</span>
-              </button>
-
-              <Link
-                to="/saved-searches"
-                className="hidden shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold text-[var(--color-text-muted)] transition hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)] sm:inline-flex"
-              >
-                <Bell className="h-3.5 w-3.5" />
-                <span>Saved Alerts</span>
-              </Link>
-
-              {PRIMARY_NAV_CATEGORIES.map((cat) => (
+              <div className="flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
                 <Link
-                  key={cat.label}
-                  to={`/?category=${encodeURIComponent(cat.q)}`}
-                  className="hidden shrink-0 rounded-full px-3 py-1.5 font-medium text-[var(--color-text-muted)] transition hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)] xl:inline-flex"
+                  to="/?sort=featured#listings-results"
+                  onMouseEnter={() => prefetchRoute('/')}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    window.setTimeout(() => {
+                      document.getElementById('listings-results')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 60);
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold transition ${
+                    location.pathname === '/' && searchParams.get('sort') === 'featured'
+                      ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-xs'
+                      : 'text-[var(--color-text)] hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)]'
+                  }`}
                 >
-                  {cat.label}
+                  <Compass className="h-3.5 w-3.5 text-[var(--color-text-muted)]" />
+                  <span>Explore</span>
                 </Link>
-              ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setLocationModalOpen(true);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold text-[var(--color-text)] transition hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)]"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-[var(--color-primary)]" />
+                  <span>Nearby Deals</span>
+                </button>
+
+                <Link
+                  to="/saved-searches"
+                  onMouseEnter={() => prefetchRoute('/saved-searches')}
+                  onFocus={() => prefetchRoute('/saved-searches')}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold transition ${
+                    location.pathname === '/saved-searches'
+                      ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-xs'
+                      : 'text-[var(--color-text-muted)] hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)]'
+                  }`}
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                  <span>Saved Alerts</span>
+                </Link>
+
+                {PRIMARY_NAV_CATEGORIES.map((cat) => (
+                  <Link
+                    key={cat.label}
+                    to={`/?category=${encodeURIComponent(cat.q)}#listings-results`}
+                    onMouseEnter={() => prefetchRoute('/')}
+                    onClick={() => {
+                      window.setTimeout(() => {
+                        document.getElementById('listings-results')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }, 60);
+                    }}
+                    className={`hidden shrink-0 rounded-full px-3 py-1.5 font-medium transition xl:inline-flex ${
+                      searchParams.get('category') === cat.q
+                        ? 'bg-[var(--color-surface)] font-bold text-[var(--color-primary)]'
+                        : 'text-[var(--color-text-muted)] hover:bg-[var(--color-surface)]/85 hover:text-[var(--color-primary)]'
+                    }`}
+                  >
+                    {cat.label}
+                  </Link>
+                ))}
+              </div>
             </div>
 
             <Link
-              to="/?maxPrice=20000&sort=popular"
+              to="/?maxPrice=20000&sort=popular#listings-results"
+              onMouseEnter={() => prefetchRoute('/')}
+              onClick={() => {
+                window.setTimeout(() => {
+                  document.getElementById('listings-results')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 60);
+              }}
               className="hidden shrink-0 items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)]/90 px-3.5 py-1 text-[11px] font-bold text-[var(--color-text)] shadow-xs transition hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] lg:inline-flex"
             >
               <Gift className="h-3.5 w-3.5 text-[var(--color-primary)]" />
@@ -1153,6 +1221,18 @@ export function Navbar() {
               </div>
             </form>
             <div className="grid grid-cols-2 gap-2 text-xs">
+              <Link
+                to="/?sort=featured#listings-results"
+                onClick={() => {
+                  setMobileOpen(false);
+                  window.setTimeout(() => {
+                    document.getElementById('listings-results')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 60);
+                }}
+                className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/50 p-2.5 font-semibold"
+              >
+                Explore Featured
+              </Link>
               <Link to="/voice-assistant" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/50 p-2.5 font-semibold">
                 AI Voice Assistant
               </Link>
@@ -1160,7 +1240,7 @@ export function Navbar() {
                 Compare ({compareIds.length})
               </Link>
               <Link to="/saved-searches" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold">
-                Saved Searches
+                Saved Alerts
               </Link>
               <Link to="/safety" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold">
                 Trust &amp; Safety
@@ -1168,7 +1248,7 @@ export function Navbar() {
               <Link to="/help" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold">
                 Help &amp; Guides
               </Link>
-              <Link to="/?maxPrice=20000&sort=popular" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold text-[var(--color-primary)]">
+              <Link to="/?maxPrice=20000&sort=popular#listings-results" onClick={() => setMobileOpen(false)} className="rounded-xl border border-[var(--color-border)] p-2.5 font-semibold text-[var(--color-primary)]">
                 Best Deals
               </Link>
               <button

@@ -171,8 +171,12 @@ export function BecomeSellerPage() {
   };
 
   const statusMeta = getSellerStatusMeta(serverStatus);
+  const needsMoreInfo =
+    serverStatus === 'PENDING_VERIFICATION' &&
+    sellerDoc?.verificationStatus === 'DOCUMENTS_REQUIRED';
   const showApplicationForm =
-    serverStatus === 'NOT_APPLIED' || (serverStatus === 'REJECTED' && resubmitMode);
+    serverStatus === 'NOT_APPLIED' ||
+    ((serverStatus === 'REJECTED' || needsMoreInfo) && resubmitMode);
   const canOpenSellerDashboard =
     isApprovedSellerUser(user) || serverStatus === 'APPROVED';
 
@@ -528,17 +532,32 @@ export function BecomeSellerPage() {
                   </Link>
                 )}
 
-                {serverStatus === 'REJECTED' && sellerDoc?.resubmissionAllowed !== false && (
-                  <button
-                    type="button"
-                    onClick={() => setResubmitMode(true)}
-                    className="seller-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold"
-                  >
-                    Edit &amp; Resubmit Application
-                  </button>
-                )}
+                {(serverStatus === 'REJECTED' || needsMoreInfo) &&
+                  sellerDoc?.resubmissionAllowed !== false && (
+                    <button
+                      type="button"
+                      onClick={() => setResubmitMode(true)}
+                      className="seller-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold"
+                    >
+                      {needsMoreInfo ? 'Provide Requested Info & Update' : 'Edit & Resubmit Application'}
+                    </button>
+                  )}
               </div>
             </div>
+
+            {needsMoreInfo && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <p className="font-bold">Additional Information Requested by Admin</p>
+                  <p className="mt-0.5">
+                    {application?.rejectionReason ||
+                      sellerDoc?.rejectionReason ||
+                      'Please provide updated identity or business verification details to continue.'}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {(sellerDoc?.rejectionReason || application?.rejectionReason) && serverStatus === 'REJECTED' && (
               <div className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">

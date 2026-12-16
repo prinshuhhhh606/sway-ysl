@@ -13,8 +13,8 @@ export async function connectDB(uri = env.mongoUri) {
       family: 4,
       maxPoolSize: 20,
       minPoolSize: 2,
-      serverSelectionTimeoutMS: 5000,
-      connectTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000,
       socketTimeoutMS: 30000,
       maxIdleTimeMS: 60000,
     });

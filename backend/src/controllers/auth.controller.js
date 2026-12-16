@@ -2,17 +2,54 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
 import * as authService from '../services/auth.service.js';
+import { verifyRefreshToken } from '../services/token.service.js';
 import { clearRefreshCookie, setRefreshCookie } from '../utils/cookies.js';
 
 // @desc    Register Unified Marketplace Customer (BUYER) Account
 // @route   POST /api/auth/register
 // @access  Public
 // Ye function auth controller ke 'register' operation se related hai — naya unified user account (default BUYER role) banata hai, refresh cookie set karta hai aur JWT access token bhejta hai.
+
 export const register = asyncHandler(async (req, res) => {
-  const result = await authService.registerUser(req.body);
+  const {
+    name,
+    email,
+    phone,
+    password,
+    confirmPassword,
+  } = req.body;
+
+  // Required field validation
+  if (!name || !email || !password) {
+    return res.status(400).json({
+      success: false,
+      statusCode: 400,
+      message: 'Name, email and password are required',
+    });
+  }
+
+  // Password confirmation
+  if (confirmPassword && password !== confirmPassword) {
+    return res.status(400).json({
+      success: false,
+      statusCode: 400,
+      message: 'Password and confirm password do not match',
+    });
+  }
+
+  // Register user through service
+  const result = await authService.registerUser({
+    name: name.trim(),
+    email: email.trim().toLowerCase(),
+    phone: phone?.trim(),
+    password,
+  });
+
+  // Set secure refresh token cookie
   setRefreshCookie(res, result.refreshToken);
 
-  res.status(201).json(
+  // Send successful response
+  return res.status(201).json(
     new ApiResponse(
       201,
       {
@@ -23,6 +60,7 @@ export const register = asyncHandler(async (req, res) => {
     )
   );
 });
+
 
 // @desc    Authenticate Existing User (Buyer / Seller / Admin / Super Admin)
 // @route   POST /api/auth/login
@@ -64,7 +102,7 @@ export const refresh = asyncHandler(async (req, res) => {
     }
     throw error;
   }
-  setRefreshCookie(res, result.refreshToken);
+  setRefreshCookie(res, result.refreshToken, { rememberMe: Boolean(result.rememberMe) });
 
   res.status(200).json(
     new ApiResponse(
@@ -80,10 +118,21 @@ export const refresh = asyncHandler(async (req, res) => {
 
 // @desc    Logout Authenticated User & Revoke Refresh Session
 // @route   POST /api/auth/logout
-// @access  Private (Authenticated User)
-// Ye function auth controller ke 'logout' operation se related hai — DB mein refresh token hash clear karta hai aur browser cookie hata deta hai.
+// @access  Public / Private (Always clears refresh cookie & revokes DB session)
+// Ye function auth controller ke 'logout' operation se related hai — expired access token ke case mein bhi cookie refresh token se session revoke aur clear karta hai.
 export const logout = asyncHandler(async (req, res) => {
-  await authService.logoutUser(req.user?._id);
+  let targetUserId = req.user?._id;
+  if (!targetUserId && req.cookies?.refreshToken) {
+    try {
+      const decoded = verifyRefreshToken(req.cookies.refreshToken);
+      if (decoded?.type === 'refresh' && decoded?.sub) {
+        targetUserId = decoded.sub;
+      }
+    } catch {
+      // Invalid or expired refresh token still gets cookie cleared cleanly
+    }
+  }
+  await authService.logoutUser(targetUserId);
   clearRefreshCookie(res);
   res.status(200).json(new ApiResponse(200, null, 'Logged out successfully'));
 });

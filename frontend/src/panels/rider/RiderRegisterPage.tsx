@@ -15,8 +15,43 @@ const DEFAULT_FLEET_CARDS: Array<{
   desc: string;
 }> = [
   {
+    type: 'BICYCLE',
+    name: 'Bicycle',
+    maxWeightKg: 5,
+    img: '/images/vehicles/two-wheeler.svg',
+    desc: 'Nearby lightweight parcels',
+  },
+  {
+    type: 'BIKE',
+    name: 'Bike',
+    maxWeightKg: 15,
+    img: '/images/vehicles/two-wheeler.svg',
+    desc: 'Small parcels & fast delivery',
+  },
+  {
+    type: 'SCOOTER',
+    name: 'Scooter',
+    maxWeightKg: 28,
+    img: '/images/vehicles/two-wheeler.svg',
+    desc: 'Small and medium items',
+  },
+  {
+    type: 'E_RICKSHAW',
+    name: 'E-Rickshaw',
+    maxWeightKg: 140,
+    img: '/images/vehicles/three-wheeler.svg',
+    desc: 'Medium-sized appliances & parcels',
+  },
+  {
+    type: 'MINI_TRUCK',
+    name: 'Mini Truck',
+    maxWeightKg: 900,
+    img: '/images/vehicles/mini-pickup.svg',
+    desc: 'Furniture and heavy products',
+  },
+  {
     type: 'TWO_WHEELER',
-    name: 'Two-Wheeler',
+    name: 'Two-Wheeler (Legacy)',
     maxWeightKg: 15,
     img: '/images/vehicles/two-wheeler.svg',
     desc: 'Mobiles, parcels & small items',

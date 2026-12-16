@@ -34,6 +34,7 @@ import { SellerSocketProvider, useSellerSocket } from '../context/SellerSocketCo
 import { sellerApi } from '../api/seller.api';
 import { SwayyslLogo } from '../components/common/SwayyslLogo';
 import { RoleSwitcher } from '../components/common/RoleSwitcher';
+import { ThemeToggleButton } from '../components/common/ThemeToggle';
 import { resolveMediaUrl } from '../utils/mediaUrl';
 import { prefetchRoute } from '../utils/routeLoaders';
 import type { SellerProfile } from '../types/seller.types';
@@ -123,8 +124,8 @@ function SellerShell() {
             className={({ isActive }) =>
               `group flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
                 isActive
-                  ? 'bg-orange-50 text-orange-600 font-semibold shadow-2xs ring-1 ring-orange-200/80'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-gray-900'
+                  ? 'border border-[var(--color-border)] bg-[var(--color-surface-soft)] font-semibold text-[var(--color-primary)] shadow-2xs'
+                  : 'text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]/60 hover:text-[var(--color-text)]'
               }`
             }
           >
@@ -164,10 +165,25 @@ function SellerShell() {
   );
 
   return (
-    <div className="seller-theme flex min-h-screen">
+    <div className="seller-theme relative flex min-h-screen overflow-x-clip">
+      {/* Site-Wide Ambient Pink Silk Backdrop matching Website UI */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[var(--color-bg)] bg-cover bg-center will-change-transform [transform:translateZ(0)] [contain:strict]"
+        style={{ backgroundImage: "url('/images/hero-bg-poster.jpg')" }}
+      >
+        <div
+          className="absolute inset-0 opacity-85 dark:opacity-96"
+          style={{
+            background:
+              'linear-gradient(125deg, color-mix(in srgb, var(--color-hero-from) 76%, transparent) 0%, color-mix(in srgb, var(--color-hero-via) 60%, transparent) 52%, color-mix(in srgb, var(--color-hero-to) 74%, transparent) 100%)',
+          }}
+        />
+      </div>
+
       {/* Desktop Collapsible Sidebar */}
       <aside
-        className={`hidden flex-col border-r border-slate-200 bg-white transition-all duration-200 md:flex ${
+        className={`relative z-20 hidden flex-col border-r border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-sidebar)_94%,transparent)] backdrop-blur-md transition-all duration-200 md:flex ${
           collapsed ? 'w-20' : 'w-64'
         }`}
       >
@@ -217,14 +233,14 @@ function SellerShell() {
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-4">
+          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col border-r border-[var(--color-border)] bg-[var(--color-sidebar)] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-4">
               <SwayyslLogo variant="seller" />
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(false)}
                 aria-label="Close navigation menu"
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -235,8 +251,8 @@ function SellerShell() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/98 px-4 py-3.5 will-change-transform [transform:translateZ(0)] sm:px-6">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_92%,transparent)] px-4 py-3.5 backdrop-blur-md will-change-transform [transform:translateZ(0)] sm:px-6">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -262,10 +278,12 @@ function SellerShell() {
           <div className="flex items-center gap-2.5">
             <RoleSwitcher currentPanel="seller" variant="header" />
 
+            <ThemeToggleButton />
+
             <Link
               to="/seller/notifications"
               aria-label="Notifications"
-              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:border-orange-400 hover:text-orange-600"
+              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-orange-400 hover:text-orange-600"
             >
               <Bell className="h-4 w-4" />
               {unreadNotifications > 0 && (

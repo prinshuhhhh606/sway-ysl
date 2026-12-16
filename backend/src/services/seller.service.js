@@ -100,6 +100,7 @@ export async function registerSeller(payload, meta = {}) {
   const sessionId = crypto.randomUUID();
   user.activePanel = ACTIVE_PANELS.CUSTOMER;
   user.activeRole = USER_ROLES.BUYER;
+
   const accessToken = signAccessToken(user);
   const refreshToken = signRefreshToken(user);
 
@@ -265,7 +266,7 @@ export async function onboardExistingUserAsSeller(existingUser, payload, meta = 
 
   user.activePanel = ACTIVE_PANELS.CUSTOMER;
   const accessToken = signAccessToken(user);
-  const refreshToken = signRefreshToken(user);
+  const refreshToken = signRefreshToken(user, { rememberMe: false });
   user.refreshTokenHash = hashToken(refreshToken);
   await user.save({ validateBeforeSave: false });
 
@@ -357,8 +358,22 @@ export async function loginSeller({ identifier, password, rememberMe = false, to
     }
   }
 
+  const sellerApprovedAndActive =
+    seller.approvalStatus === SELLER_APPROVAL_STATUSES.APPROVED &&
+    seller.isActive === true &&
+    seller.suspensionStatus !== 'SUSPENDED';
+
+  if (sellerApprovedAndActive) {
+    user.sellerStatus = SELLER_STATUSES.APPROVED;
+    user.activeRole = USER_ROLES.SELLER;
+    user.activePanel = ACTIVE_PANELS.SELLER;
+  } else {
+    user.activeRole = USER_ROLES.BUYER;
+    user.activePanel = ACTIVE_PANELS.CUSTOMER;
+  }
+
   const accessToken = signAccessToken(user);
-  const refreshToken = signRefreshToken(user);
+  const refreshToken = signRefreshToken(user, { rememberMe: Boolean(rememberMe) });
   user.refreshTokenHash = hashToken(refreshToken);
   user.lastLoginAt = new Date();
   await user.save({ validateBeforeSave: false });
@@ -908,13 +923,17 @@ export async function submitSellerApplication(userId, payload, file = null, meta
     throw new ApiError(409, 'Your account is already an approved seller');
   }
 
+  const isAwaitingRequestedDocs =
+    existingSeller?.verificationStatus === SELLER_VERIFICATION_STATUSES.DOCUMENTS_REQUIRED;
+
   if (
-    user.sellerStatus === SELLER_STATUSES.PENDING_VERIFICATION ||
-    existingApp?.verificationStatus === SELLER_STATUSES.PENDING_VERIFICATION ||
-    (existingSeller &&
-      [SELLER_APPROVAL_STATUSES.PENDING, SELLER_APPROVAL_STATUSES.UNDER_REVIEW].includes(
-        existingSeller.approvalStatus
-      ))
+    !isAwaitingRequestedDocs &&
+    (user.sellerStatus === SELLER_STATUSES.PENDING_VERIFICATION ||
+      existingApp?.verificationStatus === SELLER_STATUSES.PENDING_VERIFICATION ||
+      (existingSeller &&
+        [SELLER_APPROVAL_STATUSES.PENDING, SELLER_APPROVAL_STATUSES.UNDER_REVIEW].includes(
+          existingSeller.approvalStatus
+        )))
   ) {
     throw new ApiError(409, 'A seller application is already under review for this account');
   }
@@ -1186,6 +1205,7 @@ export async function changeSellerPassword(userId, { currentPassword, newPasswor
 
   user.password = newPassword;
   user.refreshTokenHash = null;
+  user.tokenVersion = Number(user.tokenVersion ?? 0) + 1;
   await user.save();
   disconnectUserSockets(user._id, 'PASSWORD_CHANGED');
   return { changed: true };
@@ -1233,6 +1253,7 @@ export async function deleteSellerAccount(userId, password) {
 
   user.isActive = false;
   user.refreshTokenHash = null;
+  user.tokenVersion = Number(user.tokenVersion ?? 0) + 1;
   await user.save({ validateBeforeSave: false });
   disconnectUserSockets(user._id, 'ACCOUNT_DELETED');
   await Listing.updateMany(

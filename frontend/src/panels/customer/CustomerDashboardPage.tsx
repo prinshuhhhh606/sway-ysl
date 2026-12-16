@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -19,9 +19,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { authApi } from '../../api/auth.api';
-import { marketplaceApi } from '../../api/marketplace.api';
-import { sellerApi } from '../../api/seller.api';
 import { useAuth } from '../../context/AuthContext';
+import { useWishlist } from '../../context/WishlistContext';
 import { isApprovedSellerUser } from '../../types/auth.types';
 import { useSellerSocket } from '../../context/SellerSocketContext';
 import { usePageMeta } from '../../utils/usePageMeta';
@@ -84,6 +83,40 @@ const LEGACY_TAB_MAP: Record<string, string> = {
   wishlist: '/buyer/wishlist',
 };
 
+const BUYER_DASH_SNAP_PREFIX = 'swayysl_buyer_dash_snap_v1_';
+
+interface BuyerDashboardSnapshot {
+  summary: Record<string, number>;
+  conversations: ConversationItem[];
+  offers: OfferItem[];
+  orders: OrderItem[];
+  notifications: NotificationItem[];
+  wishlist: ListingItem[];
+  recentlyViewed: Array<{ listingId: ListingItem; viewedAt: string }>;
+  recommendations: ListingItem[];
+}
+
+function readBuyerDashboardSnapshot(userId?: string): BuyerDashboardSnapshot | null {
+  if (typeof window === 'undefined' || !userId) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${BUYER_DASH_SNAP_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BuyerDashboardSnapshot;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBuyerDashboardSnapshot(userId: string | undefined, data: BuyerDashboardSnapshot) {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.sessionStorage.setItem(`${BUYER_DASH_SNAP_PREFIX}${userId}`, JSON.stringify(data));
+  } catch {
+    // Ignore sessionStorage quota issues
+  }
+}
+
 export function CustomerDashboardPage() {
   usePageMeta({
     title: 'Customer Hub · SWAYYSL',
@@ -91,7 +124,9 @@ export function CustomerDashboardPage() {
   });
 
   const { user } = useAuth();
-  const { onIncomingMessage, onIncomingNotification, onOfferUpdated } = useSellerSocket();
+  const { wishlistCount } = useWishlist();
+  const { unreadMessages, unreadNotifications, onIncomingMessage, onIncomingNotification, onOfferUpdated } =
+    useSellerSocket();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -102,72 +137,102 @@ export function CustomerDashboardPage() {
     }
   }, [searchParams, navigate]);
 
-  const [loading, setLoading] = useState(true);
+  const initialSnapshot = useMemo(() => readBuyerDashboardSnapshot(user?.id), [user?.id]);
+
+  const [loading, setLoading] = useState(() => !initialSnapshot);
   const [error, setError] = useState('');
-  const [summary, setSummary] = useState<Record<string, number>>({});
-  const [conversations, setConversations] = useState<ConversationItem[]>([]);
-  const [offers, setOffers] = useState<OfferItem[]>([]);
-  const [orders, setOrders] = useState<OrderItem[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [wishlist, setWishlist] = useState<ListingItem[]>([]);
-  const [recentlyViewed, setRecentlyViewed] = useState<Array<{ listingId: ListingItem; viewedAt: string }>>([]);
-  const [recommendations, setRecommendations] = useState<ListingItem[]>([]);
+  const [summary, setSummary] = useState<Record<string, number>>(() => initialSnapshot?.summary || {});
+  const [conversations, setConversations] = useState<ConversationItem[]>(
+    () => initialSnapshot?.conversations || []
+  );
+  const [offers, setOffers] = useState<OfferItem[]>(() => initialSnapshot?.offers || []);
+  const [orders, setOrders] = useState<OrderItem[]>(() => initialSnapshot?.orders || []);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(
+    () => initialSnapshot?.notifications || []
+  );
+  const [wishlist, setWishlist] = useState<ListingItem[]>(() => initialSnapshot?.wishlist || []);
+  const [recentlyViewed, setRecentlyViewed] = useState<Array<{ listingId: ListingItem; viewedAt: string }>>(
+    () => initialSnapshot?.recentlyViewed || []
+  );
+  const [recommendations, setRecommendations] = useState<ListingItem[]>(
+    () => initialSnapshot?.recommendations || []
+  );
 
-  const loadDashboard = useCallback(async () => {
-    setError('');
-    try {
-      const city = user?.preferredLocation?.city || user?.location?.city || undefined;
-      const results = await Promise.allSettled([
-        authApi.getBuyerDashboard(),
-        sellerApi.getConversations({ role: 'buyer' }),
-        sellerApi.getBuyerOffers(),
-        sellerApi.getBuyerOrders(),
-        sellerApi.getNotifications('ALL'),
-        marketplaceApi.getWishlist(),
-        marketplaceApi.getActivity(),
-        marketplaceApi.discover(city ? { city } : undefined),
-      ]);
+  const socketRefreshTimerRef = useRef<number | null>(null);
 
-      const [dashRes, convRes, offerRes, orderRes, notifRes, wishRes, actRes, discRes] = results;
+  const loadDashboard = useCallback(
+    async (options?: { skipCache?: boolean }) => {
+      setError('');
+      try {
+        const city = user?.preferredLocation?.city || user?.location?.city || undefined;
+        const res = await authApi.getBuyerDashboard({
+          full: true,
+          city,
+          skipCache: options?.skipCache,
+        });
 
-      if (dashRes.status === 'fulfilled') setSummary(dashRes.value.data.data.summary || {});
-      if (convRes.status === 'fulfilled') setConversations(convRes.value.data.data.conversations || []);
-      if (offerRes.status === 'fulfilled') setOffers(offerRes.value.data.data.offers || []);
-      if (orderRes.status === 'fulfilled') setOrders(orderRes.value.data.data.orders || []);
-      if (notifRes.status === 'fulfilled') setNotifications(notifRes.value.data.data.items || []);
-      if (wishRes.status === 'fulfilled') setWishlist(wishRes.value.data.data.items || []);
-      if (actRes.status === 'fulfilled') {
-        setRecentlyViewed((actRes.value.data.data.history?.recentlyViewed || []).filter((r) => r.listingId));
+        const payload = res.data.data;
+        const nextSummary = payload.summary || {};
+        const ov = payload.overview;
+
+        const nextConversations = ov?.conversations || [];
+        const nextOffers = ov?.offers || [];
+        const nextOrders = ov?.orders || [];
+        const nextNotifications = ov?.notifications || [];
+        const nextWishlist = ov?.wishlist || [];
+        const nextRecentlyViewed = (ov?.recentlyViewed || []).filter((r) => Boolean(r?.listingId));
+        const nextRecommendations = (ov?.recommendations || []).slice(0, 6);
+
+        setSummary(nextSummary);
+        if (ov) {
+          setConversations(nextConversations);
+          setOffers(nextOffers);
+          setOrders(nextOrders);
+          setNotifications(nextNotifications);
+          setWishlist(nextWishlist);
+          setRecentlyViewed(nextRecentlyViewed);
+          setRecommendations(nextRecommendations);
+          writeBuyerDashboardSnapshot(user?.id, {
+            summary: nextSummary,
+            conversations: nextConversations,
+            offers: nextOffers,
+            orders: nextOrders,
+            notifications: nextNotifications,
+            wishlist: nextWishlist,
+            recentlyViewed: nextRecentlyViewed,
+            recommendations: nextRecommendations,
+          });
+        }
+      } catch (err) {
+        setError(extractApiError(err, 'Unable to load your dashboard metrics right now.'));
+      } finally {
+        setLoading(false);
       }
-      if (discRes.status === 'fulfilled') {
-        const d = discRes.value.data.data;
-        const recs = d.recommendedForYou?.length
-          ? d.recommendedForYou
-          : d.trending?.length
-            ? d.trending
-            : d.newlyAdded || [];
-        setRecommendations(recs.slice(0, 6));
-      }
-
-      if (results.every((r) => r.status === 'rejected')) {
-        setError('Unable to load your dashboard metrics right now.');
-      }
-    } catch (err) {
-      setError(extractApiError(err, 'Unable to load your dashboard metrics right now.'));
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.preferredLocation?.city, user?.location?.city]);
+    },
+    [user?.id, user?.preferredLocation?.city, user?.location?.city]
+  );
 
   useEffect(() => {
-    loadDashboard();
+    void loadDashboard();
   }, [loadDashboard]);
 
   useEffect(() => {
-    const unsubMsg = onIncomingMessage(() => loadDashboard());
-    const unsubNotif = onIncomingNotification(() => loadDashboard());
-    const unsubOffer = onOfferUpdated(() => loadDashboard());
+    const scheduleBackgroundRefresh = () => {
+      if (socketRefreshTimerRef.current) {
+        window.clearTimeout(socketRefreshTimerRef.current);
+      }
+      socketRefreshTimerRef.current = window.setTimeout(() => {
+        void loadDashboard({ skipCache: true });
+      }, 350);
+    };
+
+    const unsubMsg = onIncomingMessage(scheduleBackgroundRefresh);
+    const unsubNotif = onIncomingNotification(scheduleBackgroundRefresh);
+    const unsubOffer = onOfferUpdated(scheduleBackgroundRefresh);
     return () => {
+      if (socketRefreshTimerRef.current) {
+        window.clearTimeout(socketRefreshTimerRef.current);
+      }
       unsubMsg();
       unsubNotif();
       unsubOffer();
@@ -243,14 +308,14 @@ export function CustomerDashboardPage() {
   const statsCards = [
     {
       label: 'Wishlist',
-      value: summary.favouritesCount ?? wishlist.length,
+      value: summary.favouritesCount ?? (wishlist.length || wishlistCount),
       to: '/buyer/wishlist',
       icon: Heart,
       iconBg: 'bg-[var(--color-surface-soft)] text-[var(--color-primary)]',
     },
     {
       label: 'My Chats',
-      value: summary.activeChatsCount ?? conversations.length,
+      value: summary.activeChatsCount ?? (conversations.length || unreadMessages),
       to: '/buyer/messages',
       icon: MessageCircle,
       iconBg: 'bg-pink-500/10 text-[var(--color-primary)]',
@@ -264,7 +329,9 @@ export function CustomerDashboardPage() {
     },
     {
       label: 'Notifications',
-      value: summary.unreadNotificationsCount ?? notifications.filter((n) => !n.isRead).length,
+      value:
+        summary.unreadNotificationsCount ??
+        (notifications.length ? notifications.filter((n) => !n.isRead).length : unreadNotifications),
       to: '/buyer/notifications',
       icon: Bell,
       iconBg: 'bg-fuchsia-500/12 text-fuchsia-600 dark:text-fuchsia-300',
@@ -313,40 +380,15 @@ export function CustomerDashboardPage() {
     ? recentlyViewed.map((r) => r.listingId).slice(0, 6)
     : recommendations.slice(0, 6);
 
-  if (loading) {
-    return (
-      <div className="space-y-5" role="status" aria-label="Loading customer dashboard">
-        <SkeletonBlock theme="customer" className="h-32 w-full rounded-2xl" />
-        <div className="grid gap-5 xl:grid-cols-12">
-          <div className="space-y-5 xl:col-span-9">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="customer-card p-5">
-                  <SkeletonBlock theme="customer" className="h-16 w-full" />
-                </div>
-              ))}
-            </div>
-            <SkeletonBlock theme="customer" className="h-36 w-full rounded-2xl" />
-            <div className="grid gap-4 md:grid-cols-3">
-              {Array.from({ length: 3 }).map((_, i) => (
-                <div key={i} className="customer-card p-4">
-                  <SkeletonBlock theme="customer" className="h-44 w-full" />
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-5 xl:col-span-3">
-            <SkeletonBlock theme="customer" className="h-72 w-full rounded-2xl" />
-            <SkeletonBlock theme="customer" className="h-44 w-full rounded-2xl" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-5">
-      {error && <ErrorRetryBanner message={error} onRetry={loadDashboard} />}
+      {error && <ErrorRetryBanner message={error} onRetry={() => void loadDashboard({ skipCache: true })} />}
+      {loading && !initialSnapshot && (
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2 text-xs text-[var(--color-text-muted)]">
+          <SkeletonBlock theme="customer" className="h-3.5 w-3.5 rounded-full" />
+          <span>Syncing your latest chats, offers, and recommendations…</span>
+        </div>
+      )}
 
       {/* Hero Welcome Banner matching SWAYYSL Website Silk Aesthetics */}
       <section className="relative overflow-hidden rounded-2xl border border-[var(--color-border)] bg-gradient-to-br from-[var(--color-hero-from)] via-[var(--color-surface)] to-[var(--color-hero-via)] px-5 py-6 shadow-[var(--shadow-card)] sm:px-7">

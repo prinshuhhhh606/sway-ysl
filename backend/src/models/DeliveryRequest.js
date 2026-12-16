@@ -4,6 +4,19 @@ import { VEHICLE_TYPES } from './Vehicle.js';
 
 // Ye DeliveryRequest model customer ke 4 delivery methods (SWAYYSL, Seller, Self Pickup, Mutual) aur unke confirmation workflow ko track karta hai
 export const DELIVERY_REQUEST_STATUSES = Object.freeze({
+  DELIVERY_REQUESTED: 'DELIVERY_REQUESTED',
+  SELLER_ACCEPTED: 'SELLER_ACCEPTED',
+  SELLER_REJECTED: 'SELLER_REJECTED',
+  AWAITING_CUSTOMER_APPROVAL: 'AWAITING_CUSTOMER_APPROVAL',
+  DELIVERY_BOY_ASSIGNED: 'DELIVERY_BOY_ASSIGNED',
+  ASSIGNMENT_ACCEPTED: 'ASSIGNMENT_ACCEPTED',
+  ASSIGNMENT_REJECTED: 'ASSIGNMENT_REJECTED',
+  PICKUP_PENDING: 'PICKUP_PENDING',
+  PICKED_UP: 'PICKED_UP',
+  OUT_FOR_DELIVERY: 'OUT_FOR_DELIVERY',
+  REACHED_CUSTOMER_LOCATION: 'REACHED_CUSTOMER_LOCATION',
+  DELIVERED: 'DELIVERED',
+  DELIVERY_FAILED: 'DELIVERY_FAILED',
   REQUESTED: 'REQUESTED',
   PENDING_SELLER_CONFIRMATION: 'PENDING_SELLER_CONFIRMATION',
   PENDING_ASSIGNMENT: 'PENDING_ASSIGNMENT',
@@ -122,6 +135,29 @@ const deliveryRequestSchema = new mongoose.Schema(
       enum: [...Object.values(VEHICLE_TYPES), null],
       default: null,
     },
+    preferredVehicle: {
+      type: String,
+      enum: [...Object.values(VEHICLE_TYPES), null],
+      default: null,
+    },
+    approvedVehicle: {
+      type: String,
+      enum: [...Object.values(VEHICLE_TYPES), null],
+      default: null,
+    },
+    proposedAlternativeVehicle: {
+      type: String,
+      enum: [...Object.values(VEHICLE_TYPES), null],
+      default: null,
+    },
+    vehicleProposalNote: { type: String, trim: true, default: '' },
+    vehicleApprovalStatus: {
+      type: String,
+      enum: ['NOT_REQUIRED', 'PENDING_CUSTOMER_APPROVAL', 'APPROVED', 'REJECTED'],
+      default: 'NOT_REQUIRED',
+    },
+    deliveryInstructions: { type: String, trim: true, default: '' },
+    preferredDeliveryTime: { type: String, trim: true, default: '' },
     pickupAddress: {
       type: addressDetailSchema,
       default: () => ({}),
@@ -162,6 +198,16 @@ const deliveryRequestSchema = new mongoose.Schema(
       ref: 'DeliveryBoy',
       default: null,
       index: true,
+    },
+    assignedDeliveryBoyUserId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    activeAssignmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'DeliveryAssignment',
+      default: null,
     },
     deliveryBookingId: {
       type: mongoose.Schema.Types.ObjectId,

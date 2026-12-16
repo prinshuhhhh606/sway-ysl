@@ -105,6 +105,23 @@ const deliveryBoySchema = new mongoose.Schema(
     totalEarnings: { type: Number, default: 0, min: 0 },
     ratingAverage: { type: Number, default: 5, min: 0, max: 5 },
     ratingCount: { type: Number, default: 0, min: 0 },
+    deliveryHistory: {
+      type: [
+        new mongoose.Schema(
+          {
+            deliveryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Delivery' },
+            orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
+            bookingNumber: { type: String, default: '' },
+            status: { type: String, default: '' },
+            vehicleType: { type: String, default: '' },
+            earningAmount: { type: Number, default: 0 },
+            completedAt: { type: Date, default: Date.now },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
   },
   { timestamps: true }
 );

@@ -10,8 +10,11 @@ import { Offer } from '../models/Offer.js';
 import { Notification } from '../models/Notification.js';
 import { SavedSearch } from '../models/SavedSearch.js';
 import { PriceAlert } from '../models/PriceAlert.js';
+import { BrowsingHistory } from '../models/BrowsingHistory.js';
 import { User, USER_ROLES } from '../models/User.js';
 import { SupportTicket } from '../models/SupportTicket.js';
+import { listConversations } from '../services/message.service.js';
+import { getExcludedPublicSellerIds } from '../services/discovery.service.js';
 
 // @desc    Get Authenticated User Profile Details
 // @route   GET /api/users/profile
@@ -55,18 +58,13 @@ export const switchRole = asyncHandler(async (req, res) => {
 // @access  Private (Buyer)
 // Ye function user controller ke 'get buyer dashboard' operation se related hai — wishlist, unread chats, orders, offers, disputes, saved searches aur price alerts counts laata hai.
 export const getBuyerDashboard = asyncHandler(async (req, res) => {
-  const [
-    favouritesCount,
-    buyerConversations,
-    ordersCount,
-    unreadNotificationsCount,
-    offersCount,
-    openDisputesCount,
-    savedSearchesCount,
-    priceAlertsCount,
-  ] = await Promise.all([
+  const isFull = req.query.full === '1' || req.query.full === 'true';
+  const city = typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
+  const now = new Date();
+
+  const summaryPromise = Promise.all([
     Listing.countDocuments({ favouritedBy: req.user._id }),
-    Conversation.find({ buyerId: req.user._id }).select('unreadByBuyer'),
+    Conversation.find({ buyerId: req.user._id }).select('unreadByBuyer').lean(),
     Order.countDocuments({ buyerId: req.user._id }),
     Notification.countDocuments({ userId: req.user._id, isRead: false }),
     Offer.countDocuments({ buyerId: req.user._id }),
@@ -78,11 +76,114 @@ export const getBuyerDashboard = asyncHandler(async (req, res) => {
     PriceAlert.countDocuments({ userId: req.user._id, enabled: true }),
   ]);
 
+  const overviewPromise = isFull
+    ? Promise.all([
+        listConversations(req.user._id, { role: 'buyer' }).catch(() => []),
+        Offer.find({ buyerId: req.user._id })
+          .sort({ createdAt: -1 })
+          .limit(6)
+          .populate('listingId', 'title price images status inventoryStatus location.city')
+          .populate('sellerId', 'name profileImage')
+          .lean(),
+        Order.find({ buyerId: req.user._id })
+          .sort({ createdAt: -1 })
+          .limit(6)
+          .populate('listingId', 'title price images category')
+          .populate('sellerId', 'name location.city')
+          .lean(),
+        Notification.find({ userId: req.user._id }).sort({ createdAt: -1 }).limit(6).lean(),
+        Listing.find({ favouritedBy: req.user._id })
+          .select(
+            'title price previousPrice originalPrice images status location.city condition category sellerId sellerProfileId isFeatured negotiable createdAt updatedAt'
+          )
+          .sort({ updatedAt: -1 })
+          .limit(8)
+          .populate('sellerId', 'name profileImage location.city')
+          .lean(),
+        BrowsingHistory.findOne({ userId: req.user._id })
+          .select('recentlyViewed')
+          .populate({
+            path: 'recentlyViewed.listingId',
+            select:
+              'title price previousPrice originalPrice images status location.city condition category sellerId',
+          })
+          .lean(),
+        getExcludedPublicSellerIds().catch(() => []),
+        Listing.find({
+          status: LISTING_STATUSES.ACTIVE,
+          sellerId: { $ne: req.user._id },
+          $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+        })
+          .select(
+            'title price previousPrice originalPrice images status location.city condition category sellerId negotiable viewsCount createdAt'
+          )
+          .sort({ viewsCount: -1, createdAt: -1 })
+          .limit(18)
+          .populate('sellerId', 'name profileImage location.city')
+          .lean(),
+      ])
+    : Promise.resolve(null);
+
+  const [
+    [
+      favouritesCount,
+      buyerConversations,
+      ordersCount,
+      unreadNotificationsCount,
+      offersCount,
+      openDisputesCount,
+      savedSearchesCount,
+      priceAlertsCount,
+    ],
+    overviewResults,
+  ] = await Promise.all([summaryPromise, overviewPromise]);
+
   const activeChatsCount = buyerConversations.length;
   const unreadMessagesCount = buyerConversations.reduce(
     (sum, c) => sum + (c.unreadByBuyer || 0),
     0
   );
+
+  let overview;
+  if (overviewResults) {
+    const [
+      recentConversations,
+      recentOffers,
+      recentOrders,
+      recentNotifications,
+      recentWishlist,
+      historyDoc,
+      excludedSellerIds,
+      candidateRecommendations,
+    ] = overviewResults;
+
+    const excludedSet = new Set((excludedSellerIds || []).map((id) => id.toString()));
+    const eligibleRecs = (candidateRecommendations || []).filter((item) => {
+      const sid =
+        item?.sellerId && typeof item.sellerId === 'object'
+          ? item.sellerId._id?.toString()
+          : item?.sellerId?.toString();
+      return !sid || !excludedSet.has(sid);
+    });
+
+    if (city) {
+      eligibleRecs.sort((a, b) => {
+        const aMatch = (a?.location?.city || '').toLowerCase() === city ? 1 : 0;
+        const bMatch = (b?.location?.city || '').toLowerCase() === city ? 1 : 0;
+        return bMatch - aMatch;
+      });
+    }
+
+    overview = {
+      conversations: (recentConversations || []).slice(0, 8),
+      offers: recentOffers || [],
+      orders: recentOrders || [],
+      notifications: recentNotifications || [],
+      wishlist: recentWishlist || [],
+      recentlyViewed: (historyDoc?.recentlyViewed || []).filter((r) => r?.listingId).slice(0, 6),
+      recommendations: eligibleRecs.slice(0, 6),
+    };
+  }
 
   res.status(200).json(
     new ApiResponse(
@@ -103,6 +204,7 @@ export const getBuyerDashboard = asyncHandler(async (req, res) => {
           priceAlertsCount,
           voiceSessionsCount: 0,
         },
+        ...(overview ? { overview } : {}),
       },
       'Buyer dashboard summary'
     )

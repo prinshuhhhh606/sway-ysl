@@ -16,7 +16,7 @@ const router = Router();
 // @layer   Router Middleware
 // @access  Private (Authenticated User)
 // Ye middleware staff invitation accept karne aur team endpoints se pehle active JWT session check karta hai.
-router.use(authenticate, requireActiveAccount, requireSellerPanel);
+router.use(authenticate, requireActiveAccount);
 
 // @desc    Validation schema for inviting a staff team member to a seller store
 // @layer   Validator Schema
@@ -42,7 +42,7 @@ router.post('/accept-invite', staffController.acceptInvite);
 // @layer   Router Middleware
 // @access  Private (Approved Seller / Authorized Staff)
 // Ye middleware team management aur inventory routes par tenant resolution aur approved seller check lagata hai.
-router.use(resolveSellerTenant, requireApprovedSeller);
+router.use(requireSellerPanel, resolveSellerTenant, requireApprovedSeller);
 
 // @desc    List staff members and roles assigned to the seller tenant
 // @route   GET /api/seller/staff

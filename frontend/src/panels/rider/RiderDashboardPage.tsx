@@ -73,7 +73,7 @@ export function RiderDashboardPage() {
 
   useEffect(() => {
     const unsub = onLogisticsDeliveryUpdated((ev) => {
-      if (ev.eventType === 'delivery:request' || ev.eventType === 'delivery:updated') {
+      if (ev.eventType !== 'delivery:location' && ev.eventType !== 'delivery:location-updated') {
         loadDashboard();
       }
     });
@@ -374,6 +374,18 @@ export function RiderDashboardPage() {
                   <p>
                     <strong>Drop-off:</strong> {reqItem.dropoff.addressLine}, {reqItem.dropoff.city}
                   </p>
+                  {reqItem.packageSpecs?.weightKg ? (
+                    <p className="text-[11px] text-slate-600">
+                      Load: <strong>{reqItem.packageSpecs.weightKg} kg</strong> ({reqItem.packageSpecs.lengthCm}×
+                      {reqItem.packageSpecs.widthCm}×{reqItem.packageSpecs.heightCm} cm)
+                      {reqItem.preferredDeliveryTime ? ` · Slot: ${reqItem.preferredDeliveryTime}` : ''}
+                    </p>
+                  ) : null}
+                  {reqItem.sellerReadyAt && (
+                    <p className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                      Seller Ready for Pickup
+                    </p>
+                  )}
                   <p className="font-bold text-emerald-700">
                     Your Est. Payout: ₹
                     {Math.round(reqItem.quotation.deliveryTotal * 0.85).toLocaleString('en-IN')}
@@ -402,19 +414,19 @@ export function RiderDashboardPage() {
                     onChange={(e) =>
                       setRejectReasons((p) => ({ ...p, [reqItem._id]: e.target.value }))
                     }
-                    placeholder="Decline reason (optional)"
+                    placeholder="Decline reason (required, min 3 chars)"
                     className="flex-1 min-w-[120px] rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs"
                   />
                   <button
                     type="button"
-                    disabled={busyId === reqItem._id}
+                    disabled={busyId === reqItem._id || (rejectReasons[reqItem._id] || '').trim().length < 3}
                     onClick={() =>
                       runAction(
                         reqItem._id,
                         async () => {
-                          await deliveryApi.rejectRequest(reqItem._id, rejectReasons[reqItem._id] || 'Unavailable');
+                          await deliveryApi.rejectRequest(reqItem._id, rejectReasons[reqItem._id].trim());
                         },
-                        `Declined ${reqItem.bookingNumber}; system dispatched next eligible rider.`
+                        `Declined ${reqItem.bookingNumber}; seller notified to assign another Delivery Boy.`
                       )
                     }
                     className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-white px-3.5 py-2 text-xs font-bold text-red-600 hover:bg-red-50 disabled:opacity-60"
@@ -463,6 +475,11 @@ export function RiderDashboardPage() {
                       <span className="rounded-full bg-orange-100 px-3 py-0.5 text-[11px] font-bold text-orange-800">
                         {d.status.replace(/_/g, ' ')}
                       </span>
+                      {d.sellerReadyAt && (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                          Seller Packed &amp; Ready
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 text-xs font-semibold text-slate-700">
                       {typeof d.listingId === 'object' ? d.listingId?.title : 'Order Item'} · {d.quotation.distanceKm} km
@@ -522,7 +539,7 @@ export function RiderDashboardPage() {
 
                 {/* Stage-specific Controls */}
                 <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-3">
-                  {d.status === 'RIDER_ACCEPTED' && (
+                  {['ASSIGNMENT_ACCEPTED', 'RIDER_ACCEPTED'].includes(d.status) && (
                     <button
                       type="button"
                       disabled={busyId === d._id}
@@ -544,7 +561,7 @@ export function RiderDashboardPage() {
                     </button>
                   )}
 
-                  {['RIDER_ACCEPTED', 'REACHED_PICKUP'].includes(d.status) && (
+                  {['ASSIGNMENT_ACCEPTED', 'RIDER_ACCEPTED', 'PICKUP_PENDING', 'REACHED_PICKUP'].includes(d.status) && (
                     <div className="flex flex-wrap items-center gap-2">
                       <KeyRound className="h-4 w-4 text-orange-600" />
                       <input
@@ -587,21 +604,21 @@ export function RiderDashboardPage() {
                           d._id,
                           async () => {
                             await deliveryApi.markInTransit(d._id, {
-                              status: 'IN_TRANSIT',
+                              status: 'OUT_FOR_DELIVERY',
                               lat: Number(gpsLat) || undefined,
                               lng: Number(gpsLng) || undefined,
                             });
                           },
-                          'Status updated to IN_TRANSIT.'
+                          'Status updated to OUT_FOR_DELIVERY.'
                         )
                       }
                       className="rounded-full bg-zinc-900 px-4 py-2 text-xs font-bold text-white hover:bg-zinc-800 disabled:opacity-60"
                     >
-                      Start Transit
+                      Out for Delivery
                     </button>
                   )}
 
-                  {['PICKED_UP', 'IN_TRANSIT'].includes(d.status) && (
+                  {['PICKED_UP', 'OUT_FOR_DELIVERY', 'IN_TRANSIT'].includes(d.status) && (
                     <button
                       type="button"
                       disabled={busyId === d._id}
@@ -610,21 +627,21 @@ export function RiderDashboardPage() {
                           d._id,
                           async () => {
                             await deliveryApi.markInTransit(d._id, {
-                              status: 'REACHED_DESTINATION',
+                              status: 'REACHED_CUSTOMER_LOCATION',
                               lat: Number(gpsLat) || undefined,
                               lng: Number(gpsLng) || undefined,
                             });
                           },
-                          'Marked arrived at Customer destination.'
+                          'Marked arrived at Customer location.'
                         )
                       }
                       className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-60"
                     >
-                      Reached Drop-off
+                      Reached Customer Location
                     </button>
                   )}
 
-                  {['PICKED_UP', 'IN_TRANSIT', 'REACHED_DESTINATION'].includes(d.status) && (
+                  {['PICKED_UP', 'OUT_FOR_DELIVERY', 'IN_TRANSIT', 'REACHED_CUSTOMER_LOCATION', 'REACHED_DESTINATION'].includes(d.status) && (
                     <div className="flex flex-wrap items-center gap-2">
                       <KeyRound className="h-4 w-4 text-emerald-600" />
                       <input

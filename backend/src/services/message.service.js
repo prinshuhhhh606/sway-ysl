@@ -49,8 +49,8 @@ async function isBlockedBetween(userAId, userBId, conversation = null) {
     if (blocked) return true;
   }
   const [sellers, users] = await Promise.all([
-    Seller.find({ userId: { $in: [userAId, userBId] } }).select('userId blockedUsers'),
-    User.find({ _id: { $in: [userAId, userBId] } }).select('_id blockedUsers'),
+    Seller.find({ userId: { $in: [userAId, userBId] } }).select('userId blockedUsers').lean(),
+    User.find({ _id: { $in: [userAId, userBId] } }).select('_id blockedUsers').lean(),
   ]);
   for (const s of sellers) {
     if (
@@ -78,7 +78,7 @@ async function isBlockedBetween(userAId, userBId, conversation = null) {
 // @access  Private (Buyer)
 // Ye function message service ke 'startOrSendEnquiry' operation se related hai — duplicate conversation banaye bina buyer enquiry, CRM lead aur auto-FAQ reply bhejta hai.
 export async function startOrSendEnquiry(buyerUser, listingId, text) {
-  const listing = await Listing.findById(listingId);
+  const listing = await Listing.findById(listingId).select('title status expiresAt sellerId');
   if (!listing) throw new ApiError(404, 'Listing not found');
   if (listing.status !== LISTING_STATUSES.ACTIVE || (listing.expiresAt && listing.expiresAt <= new Date())) {
     throw new ApiError(400, 'Enquiries are only accepted on active listings');
@@ -87,17 +87,20 @@ export async function startOrSendEnquiry(buyerUser, listingId, text) {
     throw new ApiError(400, 'You cannot send an enquiry on your own listing');
   }
 
-  const blocked = await isBlockedBetween(buyerUser._id, listing.sellerId);
+  const [blocked, existingConversation, sellerProfile] = await Promise.all([
+    isBlockedBetween(buyerUser._id, listing.sellerId),
+    Conversation.findOne({
+      listingId: listing._id,
+      buyerId: buyerUser._id,
+      sellerId: listing.sellerId,
+    }),
+    Seller.findOne({ userId: listing.sellerId }).select('autoFaqEnabled autoFaqMessage').lean(),
+  ]);
   if (blocked) {
     throw new ApiError(403, 'Messaging is unavailable between these accounts');
   }
 
-  let conversation = await Conversation.findOne({
-    listingId: listing._id,
-    buyerId: buyerUser._id,
-    sellerId: listing.sellerId,
-  });
-
+  let conversation = existingConversation;
   const cleanText =
     text?.trim() || `Hi! Is "${listing.title}" still available? I would like to know more.`;
   const safety = detectSuspiciousContent(cleanText);
@@ -131,63 +134,75 @@ export async function startOrSendEnquiry(buyerUser, listingId, text) {
     deliveredAt: receiverOnline ? new Date() : null,
   });
 
-  if (!isNewEnquiry) {
-    conversation.lastMessageText = cleanText;
-    conversation.lastMessageAt = new Date();
-    conversation.lastSenderId = buyerUser._id;
-    conversation.unreadBySeller += 1;
-    conversation.archivedBySeller = false;
-    if (safety.spamFlag) {
-      conversation.spamScore = (conversation.spamScore || 0) + 1;
-      conversation.suspiciousFlagged = true;
-    }
-    await conversation.save();
-  }
+  // Update conversation, enquiry counter, CRM lead, notification, and optional FAQ reply in parallel
+  const hasAutoFaq = Boolean(isNewEnquiry && sellerProfile?.autoFaqEnabled && sellerProfile?.autoFaqMessage);
+  const sideEffects = [
+    !isNewEnquiry
+      ? Conversation.updateOne(
+          { _id: conversation._id },
+          {
+            $set: {
+              lastMessageText: cleanText,
+              lastMessageAt: new Date(),
+              lastSenderId: buyerUser._id,
+              archivedBySeller: false,
+              ...(safety.spamFlag ? { suspiciousFlagged: true } : {}),
+            },
+            $inc: {
+              unreadBySeller: 1,
+              ...(safety.spamFlag ? { spamScore: 1 } : {}),
+            },
+          }
+        )
+      : Promise.resolve(),
+    incrementListingEnquiryStat(listing._id),
+    upsertBuyerLead({
+      sellerId: listing.sellerId,
+      buyerId: buyerUser._id,
+      listingId: listing._id,
+      conversationId: conversation._id,
+      source: 'ENQUIRY',
+    }),
+    createNotification({
+      userId: listing.sellerId,
+      type: NOTIFICATION_TYPES.NEW_ENQUIRY,
+      title: 'New buyer enquiry',
+      body: `${buyerUser.name} enquired about "${listing.title}"`,
+      link: '/seller/messages',
+      metadata: { conversationId: conversation._id, listingId: listing._id },
+    }),
+    hasAutoFaq
+      ? Message.create({
+          conversationId: conversation._id,
+          senderId: listing.sellerId,
+          receiverId: buyerUser._id,
+          type: 'system',
+          text: sellerProfile.autoFaqMessage,
+          deliveryStatus: 'DELIVERED',
+          deliveredAt: new Date(),
+        })
+      : Promise.resolve(null),
+  ];
 
-  await incrementListingEnquiryStat(listing._id);
-  await upsertBuyerLead({
-    sellerId: listing.sellerId,
-    buyerId: buyerUser._id,
-    listingId: listing._id,
-    conversationId: conversation._id,
-    source: 'ENQUIRY',
-  });
-
-  await createNotification({
-    userId: listing.sellerId,
-    type: NOTIFICATION_TYPES.NEW_ENQUIRY,
-    title: 'New buyer enquiry',
-    body: `${buyerUser.name} enquired about "${listing.title}"`,
-    link: '/seller/messages',
-    metadata: { conversationId: conversation._id, listingId: listing._id },
-  });
+  const [, , , , autoReply] = await Promise.all(sideEffects);
 
   emitToConversation(conversation._id, 'message:new', message);
   emitToUser(listing.sellerId, 'message:new', message);
   emitToUser(listing.sellerId, 'conversation:updated', { conversationId: conversation._id });
 
-  // Automatic FAQ response if enabled by the seller on a fresh enquiry
-  if (isNewEnquiry) {
-    const sellerProfile = await Seller.findOne({ userId: listing.sellerId }).select(
-      'autoFaqEnabled autoFaqMessage'
+  if (autoReply) {
+    await Conversation.updateOne(
+      { _id: conversation._id },
+      {
+        $set: {
+          lastMessageText: sellerProfile.autoFaqMessage,
+          lastMessageAt: new Date(),
+        },
+        $inc: { unreadByBuyer: 1 },
+      }
     );
-    if (sellerProfile?.autoFaqEnabled && sellerProfile.autoFaqMessage) {
-      const autoReply = await Message.create({
-        conversationId: conversation._id,
-        senderId: listing.sellerId,
-        receiverId: buyerUser._id,
-        type: 'system',
-        text: sellerProfile.autoFaqMessage,
-        deliveryStatus: 'DELIVERED',
-        deliveredAt: new Date(),
-      });
-      conversation.lastMessageText = sellerProfile.autoFaqMessage;
-      conversation.lastMessageAt = new Date();
-      conversation.unreadByBuyer += 1;
-      await conversation.save();
-      emitToConversation(conversation._id, 'message:new', autoReply);
-      emitToUser(buyerUser._id, 'message:new', autoReply);
-    }
+    emitToConversation(conversation._id, 'message:new', autoReply);
+    emitToUser(buyerUser._id, 'message:new', autoReply);
   }
 
   return { conversation, message };
@@ -211,16 +226,20 @@ export async function listConversations(userId, query = {}) {
 
   const conversations = await Conversation.find({ $or: orFilters })
     .sort({ lastMessageAt: -1 })
+    .limit(60)
     .populate('listingId', 'title price images status location.city')
     .populate('buyerId', 'name profileImage location.city')
-    .populate('sellerId', 'name profileImage location.city');
+    .populate('sellerId', 'name profileImage location.city')
+    .lean();
 
   const counterpartIds = conversations.map((c) =>
     c.sellerId._id.toString() === userId.toString() ? c.buyerId._id : c.sellerId._id
   );
-  const sellerSettings = await Seller.find({ userId: { $in: counterpartIds } }).select(
-    'userId privacySettings lastSeenAt'
-  );
+  const sellerSettings = counterpartIds.length
+    ? await Seller.find({ userId: { $in: counterpartIds } })
+        .select('userId privacySettings lastSeenAt')
+        .lean()
+    : [];
   const metaMap = new Map(sellerSettings.map((s) => [s.userId.toString(), s]));
 
   let results = conversations.map((conv) => {
@@ -297,18 +316,54 @@ export async function getConversationMessages(conversationId, userId, query = {}
   const { conv, isSeller } = await assertParticipant(conversationId, userId);
 
   const now = new Date();
-  const markRes = await Message.updateMany(
-    { conversationId: conv._id, receiverId: userId, isRead: false },
-    { $set: { isRead: true, readAt: now, deliveryStatus: 'READ' } }
-  );
-
-  if (isSeller && conv.unreadBySeller > 0) {
-    conv.unreadBySeller = 0;
-    await conv.save();
-  } else if (!isSeller && conv.unreadByBuyer > 0) {
-    conv.unreadByBuyer = 0;
-    await conv.save();
+  const pageNum = Math.max(1, Number(query.page) || 1);
+  const limitNum = Math.min(100, Math.max(10, Number(query.limit) || 50));
+  const msgFilter = { conversationId: conv._id };
+  if (query.search && query.search.trim()) {
+    msgFilter.text = new RegExp(
+      query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      'i'
+    );
   }
+  let beforeDate = null;
+  if (query.before) {
+    const parsedBefore = new Date(query.before);
+    if (!Number.isNaN(parsedBefore.getTime())) {
+      beforeDate = parsedBefore;
+    }
+  }
+  const pagedFilter = beforeDate
+    ? { ...msgFilter, createdAt: { $lt: beforeDate } }
+    : msgFilter;
+  const otherUser = isSeller ? conv.buyerId : conv.sellerId;
+
+  const [markRes, , totalMessages, rawMessages, offers, otherSeller] = await Promise.all([
+    Message.updateMany(
+      { conversationId: conv._id, receiverId: userId, isRead: false },
+      { $set: { isRead: true, readAt: now, deliveryStatus: 'READ' } }
+    ),
+    isSeller && conv.unreadBySeller > 0
+      ? Conversation.updateOne({ _id: conv._id }, { $set: { unreadBySeller: 0 } })
+      : !isSeller && conv.unreadByBuyer > 0
+        ? Conversation.updateOne({ _id: conv._id }, { $set: { unreadByBuyer: 0 } })
+        : Promise.resolve(),
+    Message.countDocuments(msgFilter),
+    Message.find(pagedFilter)
+      .sort({ createdAt: -1 })
+      .skip(beforeDate ? 0 : (pageNum - 1) * limitNum)
+      .limit(limitNum + 1)
+      .populate('offerId')
+      .lean(),
+    Offer.find({
+      listingId: conv.listingId?._id,
+      buyerId: conv.buyerId._id,
+      sellerId: conv.sellerId._id,
+    })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .lean(),
+    Seller.findOne({ userId: otherUser._id }).select('privacySettings lastSeenAt').lean(),
+  ]);
 
   if (markRes.modifiedCount > 0) {
     const otherId = isSeller ? conv.buyerId._id : conv.sellerId._id;
@@ -324,37 +379,9 @@ export async function getConversationMessages(conversationId, userId, query = {}
     });
   }
 
-  const pageNum = Math.max(1, Number(query.page) || 1);
-  const limitNum = Math.min(100, Math.max(10, Number(query.limit) || 50));
-  const msgFilter = { conversationId: conv._id };
-  if (query.search && query.search.trim()) {
-    msgFilter.text = new RegExp(
-      query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-      'i'
-    );
-  }
-
-  const [totalMessages, rawMessages, offers] = await Promise.all([
-    Message.countDocuments(msgFilter),
-    Message.find(msgFilter)
-      .sort({ createdAt: -1 })
-      .skip((pageNum - 1) * limitNum)
-      .limit(limitNum)
-      .populate('offerId'),
-    Offer.find({
-      listingId: conv.listingId?._id,
-      buyerId: conv.buyerId._id,
-      sellerId: conv.sellerId._id,
-    })
-      .sort({ createdAt: -1 })
-      .limit(10),
-  ]);
-
-  const messages = rawMessages.reverse();
-  const otherUser = isSeller ? conv.buyerId : conv.sellerId;
-  const otherSeller = await Seller.findOne({ userId: otherUser._id }).select(
-    'privacySettings lastSeenAt'
-  );
+  const hasMore = rawMessages.length > limitNum;
+  const slicedMessages = hasMore ? rawMessages.slice(0, limitNum) : rawMessages;
+  const messages = slicedMessages.reverse();
   const showOnline = otherSeller?.privacySettings?.showOnlineStatus !== false;
 
   return {
@@ -382,6 +409,8 @@ export async function getConversationMessages(conversationId, userId, query = {}
       limit: limitNum,
       total: totalMessages,
       pages: Math.ceil(totalMessages / limitNum) || 1,
+      hasMore,
+      oldestCursor: messages[0]?.createdAt || null,
     },
   };
 }
@@ -446,38 +475,6 @@ export async function sendMessage(
     deliveredAt: receiverOnline ? new Date() : null,
   });
 
-  // Track seller response latency when seller replies to a buyer message
-  if (isSeller) {
-    const lastBuyerMsg = await Message.findOne({
-      conversationId: conv._id,
-      senderId: conv.buyerId._id,
-      createdAt: { $lt: message.createdAt },
-    }).sort({ createdAt: -1 });
-    if (lastBuyerMsg) {
-      const responseMs = Math.max(
-        1000,
-        Math.min(7 * 24 * 3600 * 1000, message.createdAt.getTime() - lastBuyerMsg.createdAt.getTime())
-      );
-      await recordAnalyticsEvent({
-        sellerId: conv.sellerId._id,
-        increments: { responseTimeTotalMs: responseMs, responseCount: 1 },
-      });
-    }
-    await recordLeadSellerResponse({
-      sellerId: conv.sellerId._id,
-      buyerId: conv.buyerId._id,
-      listingId: conv.listingId?._id || null,
-    });
-  } else {
-    await upsertBuyerLead({
-      sellerId: conv.sellerId._id,
-      buyerId: conv.buyerId._id,
-      listingId: conv.listingId?._id || null,
-      conversationId: conv._id,
-      source: 'ENQUIRY',
-    });
-  }
-
   const previewLabel =
     text.trim() ||
     (voiceUrl ? 'Voice note' : documentUrl ? `Document: ${attachmentName || 'Attachment'}` : 'Sent an image');
@@ -496,20 +493,66 @@ export async function sendMessage(
     conv.unreadBySeller += 1;
     conv.archivedBySeller = false;
   }
-  await conv.save();
 
-  await createNotification({
-    userId: receiverId,
-    type: NOTIFICATION_TYPES.NEW_MESSAGE,
-    title: `New message from ${senderUser.name}`,
-    body: previewLabel,
-    link: isSeller ? '/buyer' : '/seller/messages',
-    metadata: { conversationId: conv._id },
-  });
-
+  // Emit real-time WebSocket message immediately while persisting analytics, CRM lead & notification in parallel
   emitToConversation(conv._id, 'message:new', message);
   emitToUser(receiverId, 'message:new', message);
   emitToUser(receiverId, 'conversation:updated', { conversationId: conv._id });
+
+  const postSendTasks = [
+    conv.save(),
+    createNotification({
+      userId: receiverId,
+      type: NOTIFICATION_TYPES.NEW_MESSAGE,
+      title: `New message from ${senderUser.name}`,
+      body: previewLabel,
+      link: isSeller ? '/buyer/messages' : '/seller/messages',
+      metadata: { conversationId: conv._id },
+    }),
+  ];
+
+  if (isSeller) {
+    postSendTasks.push(
+      Message.findOne({
+        conversationId: conv._id,
+        senderId: conv.buyerId._id,
+        createdAt: { $lt: message.createdAt },
+      })
+        .sort({ createdAt: -1 })
+        .select('createdAt')
+        .lean()
+        .then((lastBuyerMsg) => {
+          if (!lastBuyerMsg) return null;
+          const responseMs = Math.max(
+            1000,
+            Math.min(7 * 24 * 3600 * 1000, message.createdAt.getTime() - lastBuyerMsg.createdAt.getTime())
+          );
+          return recordAnalyticsEvent({
+            sellerId: conv.sellerId._id,
+            increments: { responseTimeTotalMs: responseMs, responseCount: 1 },
+          });
+        })
+    );
+    postSendTasks.push(
+      recordLeadSellerResponse({
+        sellerId: conv.sellerId._id,
+        buyerId: conv.buyerId._id,
+        listingId: conv.listingId?._id || null,
+      })
+    );
+  } else {
+    postSendTasks.push(
+      upsertBuyerLead({
+        sellerId: conv.sellerId._id,
+        buyerId: conv.buyerId._id,
+        listingId: conv.listingId?._id || null,
+        conversationId: conv._id,
+        source: 'ENQUIRY',
+      })
+    );
+  }
+
+  await Promise.all(postSendTasks);
 
   return { conversation: conv, message };
 }

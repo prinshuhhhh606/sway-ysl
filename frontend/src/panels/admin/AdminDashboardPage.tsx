@@ -131,6 +131,9 @@ export function AdminDashboardPage() {
   // Sellers
   const [sellers, setSellers] = useState<AdminSellerRecord[]>([]);
   const [sellerStatusFilter, setSellerStatusFilter] = useState('ALL');
+  const [sellerSearchQuery, setSellerSearchQuery] = useState('');
+  const [sellerFromDate, setSellerFromDate] = useState('');
+  const [sellerToDate, setSellerToDate] = useState('');
   const [kycReasons, setKycReasons] = useState<Record<string, string>>({});
   const [suspendReasons, setSuspendReasons] = useState<Record<string, string>>({});
   const [kycPreview, setKycPreview] = useState<{ url: string; mime: string; label: string } | null>(null);
@@ -258,7 +261,16 @@ export function AdminDashboardPage() {
             : Promise.resolve(null),
           sellerApi.getAdminPromotionPlans().catch(() => null),
           sellerApi.getAdminSupportTickets().catch(() => null),
-          canSellers ? sellerApi.getAdminSellers().catch(() => null) : Promise.resolve(null),
+          canSellers
+            ? sellerApi
+                .getAdminSellers({
+                  status: sellerStatusFilter !== 'ALL' ? sellerStatusFilter : undefined,
+                  q: sellerSearchQuery.trim() || undefined,
+                  fromDate: sellerFromDate || undefined,
+                  toDate: sellerToDate || undefined,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
           sellerApi.getAdminCategories().catch(() => null),
           sellerApi.getAdminPlatformConfig().catch(() => null),
           canFinance ? sellerApi.getAdminFinance().catch(() => null) : Promise.resolve(null),
@@ -342,7 +354,18 @@ export function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, range, customFrom, customTo, permissionsLoaded, permissionsKey]);
+  }, [
+    statusFilter,
+    sellerStatusFilter,
+    sellerSearchQuery,
+    sellerFromDate,
+    sellerToDate,
+    range,
+    customFrom,
+    customTo,
+    permissionsLoaded,
+    permissionsKey,
+  ]);
 
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
@@ -362,7 +385,7 @@ export function AdminDashboardPage() {
     const connectTimer = window.setTimeout(() => {
       if (disposed) return;
       sock = io(getSocketBaseUrl(), {
-        auth: { token },
+        auth: (cb) => cb({ token: getAccessToken() }),
         transports: ['polling', 'websocket'],
         withCredentials: true,
       });
@@ -438,10 +461,8 @@ export function AdminDashboardPage() {
       await runAdminAction(
         () =>
           sellerApi
-            .verifyAdminSeller(sellerId, {
-              kycDecision: 'DOCUMENTS_REQUIRED',
-              isVerifiedSeller: false,
-              reason: reason || 'Additional business/KYC documents required',
+            .requestSellerInfoAdmin(sellerId, {
+              reason: reason.length >= 3 ? reason : 'Additional business/KYC documents required',
             })
             .then(() => undefined),
         'Requested additional KYC documents from seller.',
@@ -580,7 +601,7 @@ export function AdminDashboardPage() {
               Seller Applications, Verification &amp; Approval ({sellers.length})
             </h2>
             <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
-              {['ALL', 'PENDING', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUSPENDED', 'BLOCKED'].map((st) => (
+              {['ALL', 'PENDING', 'UNDER_REVIEW', 'DOCUMENTS_REQUIRED', 'APPROVED', 'REJECTED', 'SUSPENDED', 'BLOCKED'].map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -597,11 +618,56 @@ export function AdminDashboardPage() {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/40 p-3 text-xs">
+            <input
+              type="text"
+              value={sellerSearchQuery}
+              onChange={(e) => setSellerSearchQuery(e.target.value)}
+              placeholder="Search applicant, store, phone, city..."
+              className="market-input min-w-[200px] flex-1 rounded-lg px-3 py-1.5"
+            />
+            <label className="flex items-center gap-1.5 text-[var(--color-text-muted)]">
+              <span>From</span>
+              <input
+                type="date"
+                value={sellerFromDate}
+                onChange={(e) => setSellerFromDate(e.target.value)}
+                className="market-input rounded-lg px-2.5 py-1"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[var(--color-text-muted)]">
+              <span>To</span>
+              <input
+                type="date"
+                value={sellerToDate}
+                onChange={(e) => setSellerToDate(e.target.value)}
+                className="market-input rounded-lg px-2.5 py-1"
+              />
+            </label>
+            {(sellerSearchQuery || sellerFromDate || sellerToDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSellerSearchQuery('');
+                  setSellerFromDate('');
+                  setSellerToDate('');
+                }}
+                className="btn-soft rounded-full px-3 py-1 font-semibold"
+              >
+                Reset Dates
+              </button>
+            )}
+          </div>
+
           {sellers
-            .filter(
-              (s) =>
-                sellerStatusFilter === 'ALL' ||
-                (s.approvalStatus || 'PENDING') === sellerStatusFilter
+            .filter((s) =>
+              sellerStatusFilter === 'ALL'
+                ? true
+                : sellerStatusFilter === 'DOCUMENTS_REQUIRED'
+                  ? s.verificationStatus === 'DOCUMENTS_REQUIRED'
+                  : sellerStatusFilter === 'BLOCKED'
+                    ? typeof s.userId !== 'string' && s.userId?.sellerStatus === 'BLOCKED'
+                    : (s.approvalStatus || 'PENDING') === sellerStatusFilter
             )
             .map((s) => {
               const uid = typeof s.userId === 'string' ? s.userId : s.userId?._id || '';
@@ -832,6 +898,27 @@ export function AdminDashboardPage() {
                       >
                         {isSuspended ? 'Reactivate' : 'Suspend'}
                       </button>
+                      {!isSuspended && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            runAdminAction(
+                              () =>
+                                sellerApi
+                                  .suspendAdminSeller(s._id, {
+                                    suspended: true,
+                                    blocked: true,
+                                    reason: suspendReasons[s._id] || 'Account-wide policy block by Admin',
+                                  })
+                                  .then(() => undefined),
+                              'Account and seller access blocked across platform.'
+                            )
+                          }
+                          className="rounded-full bg-rose-900 px-3 py-1.5 font-semibold text-white"
+                        >
+                          Block Account
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

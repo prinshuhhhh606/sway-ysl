@@ -154,6 +154,20 @@ describe('Upload Persistence & 404 Prevention', () => {
         },
       }
     );
+    await Seller.db.model('User').updateOne(
+      { _id: sellerUserId },
+      {
+        $set: {
+          sellerStatus: 'APPROVED',
+          activeRole: 'SELLER',
+          activePanel: 'SELLER',
+        },
+      }
+    );
+    await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ activeRole: 'SELLER' });
 
     const uploadRes = await request(app)
       .post('/api/listings/upload-media')

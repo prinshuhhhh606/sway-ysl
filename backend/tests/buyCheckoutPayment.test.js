@@ -24,7 +24,7 @@ const { Order, ORDER_STATUSES, PAYMENT_STATUSES } = await import('../src/models/
 const { DeliveryRequest, DELIVERY_REQUEST_STATUSES } = await import('../src/models/DeliveryRequest.js');
 const { Payment, PAYMENT_RECORD_STATUSES } = await import('../src/models/Payment.js');
 const { DeliveryBoy, RIDER_VERIFICATION_STATUSES } = await import('../src/models/DeliveryBoy.js');
-const { Delivery } = await import('../src/models/Delivery.js');
+const { Delivery, DELIVERY_STATUSES } = await import('../src/models/Delivery.js');
 const { resetSeedCache } = await import('../src/config/seedDefaults.js');
 
 const SYSTEM_MONGOD = 'C:\\Program Files\\MongoDB\\Server\\8.0\\bin\\mongod.exe';
@@ -310,8 +310,9 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
       .send({ listingId: listing._id });
     assert.equal(competingBuy.status, 409);
 
-    // Cancelled / expired deal cannot checkout cleanly (409)
+    // Cancelled / expired deal cannot checkout cleanly (400/409)
     const expiredDeal = await Deal.create({
+      dealNumber: 'DL-TEST-EXPIRED-001',
       listingId: listing._id,
       buyerId: buyer2.user.id,
       sellerId: listing.sellerId,
@@ -780,13 +781,14 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
       assert.equal(lateFail.status, 200);
       assert.equal(lateFail.body.data.preservedSuccess, true);
 
-      // Verify SWAYYSL_DELIVERY booking & rider dispatch succeeded!
+      // Verify SWAYYSL_DELIVERY request created without auto-dispatch (Seller assigns Delivery Boy manually)
       const linkedOrder = await Order.findById(orderId);
       assert.equal(linkedOrder.status, ORDER_STATUSES.CONFIRMED);
       assert.equal(linkedOrder.paymentStatus, PAYMENT_STATUSES.PAID);
       assert.ok(linkedOrder.deliveryId);
       const deliv = await Delivery.findById(linkedOrder.deliveryId);
-      assert.ok(deliv.riderId);
+      assert.equal(deliv.status, DELIVERY_STATUSES.DELIVERY_REQUESTED);
+      assert.equal(deliv.riderId, null);
 
       // Duplicate verify returns idempotent 200
       const dupVerify = await request(app)

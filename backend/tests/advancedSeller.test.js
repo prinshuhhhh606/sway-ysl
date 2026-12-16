@@ -246,7 +246,25 @@ describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verificatio
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ kycDecision: 'APPROVED', isVerifiedSeller: true });
 
-    return { seller1Token, seller1Id, seller2Token, buyerToken, buyerId, staffToken, adminToken };
+    // Switch approved sellers into Seller Panel to satisfy requireSellerPanel enforcement
+    const s1Switch = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${seller1Token}`)
+      .send({ activeRole: 'SELLER' });
+    const s2Switch = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${seller2Token}`)
+      .send({ activeRole: 'SELLER' });
+
+    return {
+      seller1Token: s1Switch.body?.data?.accessToken || seller1Token,
+      seller1Id,
+      seller2Token: s2Switch.body?.data?.accessToken || seller2Token,
+      buyerToken,
+      buyerId,
+      staffToken,
+      adminToken,
+    };
   }
 
   // Yeh test case 'supports templates, auto-drafts, versioning/restore, bulk CSV import/update/export, s' functionality test karne se related hai
@@ -459,12 +477,25 @@ describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verificatio
     assert.equal(buyerAcceptRes.body.data.offer.status, 'ACCEPTED');
     assert.ok(buyerAcceptRes.body.data.reservation);
 
-    // Rival user (seller2 acting as second buyer) attempts conflicting offer on reserved single-unit listing -> 409!
+    // Rival user (seller2 switching to Buyer panel as second buyer) attempts conflicting offer -> 409!
+    const s2AsBuyer = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${seller2Token}`)
+      .send({ activeRole: 'BUYER' });
+    assert.equal(s2AsBuyer.status, 200);
+
     const conflictOffer = await request(app)
       .post('/api/offers')
-      .set('Authorization', `Bearer ${seller2Token}`)
+      .set('Authorization', `Bearer ${s2AsBuyer.body?.data?.accessToken || seller2Token}`)
       .send({ listingId, offeredPrice: 41000 });
     assert.equal(conflictOffer.status, 409);
+
+    // Switch seller2 back to Seller panel for tenant-isolation checks below
+    const s2BackSeller = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${seller2Token}`)
+      .send({ activeRole: 'SELLER' });
+    assert.equal(s2BackSeller.status, 200);
 
     // Release reservation cleanly
     const relRes = await request(app)
@@ -732,13 +763,19 @@ describe('SWAYYSL Advanced Seller Features — End-to-End & Security Verificatio
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ decision: 'APPROVE' });
 
+    const s2BuyerSwitch = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${seller2Token}`)
+      .send({ activeRole: 'BUYER' });
+    assert.equal(s2BuyerSwitch.status, 200);
+
     const firstOffer = await request(app)
       .post('/api/offers')
       .set('Authorization', `Bearer ${buyerToken}`)
       .send({ listingId, offeredPrice: 22000 });
     const secondOffer = await request(app)
       .post('/api/offers')
-      .set('Authorization', `Bearer ${seller2Token}`)
+      .set('Authorization', `Bearer ${s2BuyerSwitch.body?.data?.accessToken || seller2Token}`)
       .send({ listingId, offeredPrice: 23000 });
     assert.equal(firstOffer.status, 201);
     assert.equal(secondOffer.status, 201);

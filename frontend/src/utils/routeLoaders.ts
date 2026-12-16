@@ -297,12 +297,14 @@ export function scheduleIdlePrefetch(): () => void {
 
   const topPaths = [
     '/listings/preview',
-    '/login',
-    '/register',
-    '/buyer',
+    '/saved-searches',
     '/buyer/messages',
+    '/buyer/deals',
+    '/buyer',
     '/buyer/orders',
     '/buyer/delivery',
+    '/login',
+    '/register',
     '/seller',
     '/voice-assistant',
     '/compare',

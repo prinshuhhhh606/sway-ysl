@@ -1,22 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   Archive,
+  ArrowDown,
+  ArrowLeft,
   Ban,
   Check,
   CheckCheck,
+  ChevronUp,
+  Clock,
   FileText,
   Flag,
   Handshake,
   ImagePlus,
   Languages,
+  Loader2,
   MessageSquare,
   Mic,
   Package,
   Pin,
+  RotateCcw,
   Search,
   Send,
   ShoppingBag,
+  Smile,
   Square,
   Store,
   Volume2,
@@ -31,6 +39,14 @@ import { compressImageFile } from '../../utils/imageCompressor';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
 import { DealConversationPanel } from '../../components/common/DealConversationPanel';
+import { ChatEmojiPicker } from '../../components/chat/ChatEmojiPicker';
+import {
+  formatChatDateSeparator,
+  formatMessageTime,
+  getMessageDayKey,
+  mergeUniqueMessages,
+  useSmartChatScroll,
+} from '../../components/chat/useSmartChat';
 import {
   ConfirmModal,
   EmptyStateCard,
@@ -41,26 +57,12 @@ import {
 } from '../../components/customer/CustomerUi';
 import type { ConversationItem, DealItem, MessageItem, OfferItem } from '../../types/seller.types';
 
-function formatMessageTime(iso?: string | null): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-}
-
-function mergeUniqueMessages(current: MessageItem[], incoming: MessageItem[]): MessageItem[] {
-  const seen = new Set<string>();
-  return [...current, ...incoming].filter((message) => {
-    if (seen.has(message._id)) return false;
-    seen.add(message._id);
-    return true;
-  });
-}
+const PAGE_SIZE = 40;
 
 export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-chats' }) {
   usePageMeta({
     title: mode === 'seller-chats' ? 'My Seller Chats · SWAYYSL' : 'Messages · SWAYYSL',
-    description: 'Real-time buyer-to-seller messaging, attachments, price offers, and chat controls.',
+    description: 'Real-time buyer-to-seller messaging, attachments, price offers, and smart auto-scrolling.',
   });
 
   const { user } = useAuth();
@@ -85,9 +87,14 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activeConvId, setActiveConvId] = useState(searchParams.get('conversation') || '');
   const [activeConv, setActiveConv] = useState<ConversationItem | null>(null);
+  const [mobileShowThread, setMobileShowThread] = useState(Boolean(searchParams.get('conversation')));
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [offers, setOffers] = useState<OfferItem[]>([]);
   const [deals, setDeals] = useState<DealItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [oldestCursor, setOldestCursor] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
   const [proceedingBuy, setProceedingBuy] = useState(false);
   const proceedingBuyLock = useRef(false);
   const [loadingList, setLoadingList] = useState(true);
@@ -96,21 +103,29 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
 
   const [searchQuery, setSearchQuery] = useState('');
   const [msgSearch, setMsgSearch] = useState('');
+  const [showMsgSearch, setShowMsgSearch] = useState(false);
+  const [showDealDrawer, setShowDealDrawer] = useState(true);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
 
   const [text, setText] = useState('');
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
   const activeConvIdRef = useRef(activeConvId);
   activeConvIdRef.current = activeConvId;
   const msgSearchRef = useRef(msgSearch);
   msgSearchRef.current = msgSearch;
+  const oldestCursorRef = useRef(oldestCursor);
+  oldestCursorRef.current = oldestCursor;
   const socketRef = useRef(socket);
   socketRef.current = socket;
+  const userIdRef = useRef(user?.id);
+  userIdRef.current = user?.id;
 
   // Quick Offer Modal inside conversation
   const [offerModalOpen, setOfferModalOpen] = useState(false);
@@ -124,6 +139,55 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportReason, setReportReason] = useState('');
   const [reporting, setReporting] = useState(false);
+
+  const loadOlderMessages = useCallback(async () => {
+    const convId = activeConvIdRef.current;
+    const cursor = oldestCursorRef.current;
+    if (!convId || !cursor || loadingOlder) return;
+
+    setLoadingOlder(true);
+    try {
+      const res = await sellerApi.getConversationMessages(convId, {
+        before: cursor,
+        limit: PAGE_SIZE,
+        search: msgSearchRef.current.trim() || undefined,
+      });
+      if (convId !== activeConvIdRef.current) return;
+      const older = res.data.data.messages || [];
+      const pag = res.data.data.pagination;
+      setHasMore(Boolean(pag?.hasMore));
+      setOldestCursor(pag?.oldestCursor || older[0]?.createdAt || null);
+      if (older.length > 0) {
+        preparePrependScroll();
+        setMessages((prev) => mergeUniqueMessages(prev, older, true));
+      }
+    } catch {
+      pushToast('Could not load earlier messages.', 'error');
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [loadingOlder, pushToast]);
+
+  const {
+    containerRef,
+    bottomAnchorRef,
+    newMessagesBelow,
+    showScrollBottomButton,
+    prepareInitialScroll,
+    prepareSendScroll,
+    preparePrependScroll,
+    notifyIncomingMessage,
+    scrollToBottom,
+    handleMediaLoad,
+    handleContainerScroll,
+  } = useSmartChatScroll({
+    messagesLength: messages.length,
+    activeConvId,
+    hasMore,
+    loadingOlder,
+    loadingThread,
+    onLoadOlder: loadOlderMessages,
+  });
 
   const loadConversations = useCallback(async () => {
     setError('');
@@ -147,16 +211,26 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   }, [showArchived, unreadOnly, searchQuery]);
 
   const loadMessages = useCallback(
-    async (convId: string) => {
+    async (convId: string, resetScroll = true) => {
       if (!convId) return;
       setLoadingThread(true);
       try {
         const res = await sellerApi.getConversationMessages(convId, {
           search: msgSearchRef.current.trim() || undefined,
+          limit: PAGE_SIZE,
         });
+        if (convId !== activeConvIdRef.current) return;
+        const fetched = res.data.data.messages || [];
+        const pag = res.data.data.pagination;
+        if (resetScroll) prepareInitialScroll();
         setActiveConv(res.data.data.conversation);
-        setMessages(mergeUniqueMessages([], res.data.data.messages || []));
+        setMessages(mergeUniqueMessages([], fetched));
         setOffers(res.data.data.offers || []);
+        setHasMore(Boolean(pag?.hasMore));
+        setOldestCursor(pag?.oldestCursor || fetched[0]?.createdAt || null);
+        setConversations((prev) =>
+          prev.map((c) => (c._id === convId ? { ...c, unreadCount: 0 } : c))
+        );
         socketRef.current?.emit('conversation:join', convId);
         refreshBadges();
       } catch (err) {
@@ -165,28 +239,36 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         setLoadingThread(false);
       }
     },
-    [refreshBadges, pushToast]
+    [prepareInitialScroll, refreshBadges, pushToast]
   );
 
   useEffect(() => {
-    loadConversations();
+    const t = setTimeout(loadConversations, 120);
+    return () => clearTimeout(t);
   }, [loadConversations]);
 
   useEffect(() => {
     const paramConv = searchParams.get('conversation');
-    if (paramConv && paramConv !== activeConvId) {
+    if (paramConv && paramConv !== activeConvIdRef.current) {
       setActiveConvId(paramConv);
+      setMobileShowThread(true);
     }
-  }, [searchParams, activeConvId]);
+  }, [searchParams]);
 
   useEffect(() => {
     if (activeConvId) {
-      loadMessages(activeConvId);
+      loadMessages(activeConvId, true);
+      socketRef.current?.emit('conversation:join', activeConvId);
+      return () => {
+        socketRef.current?.emit('conversation:leave', activeConvId);
+      };
     } else {
       setActiveConv(null);
       setMessages([]);
       setOffers([]);
       setDeals([]);
+      setHasMore(false);
+      setOldestCursor(null);
     }
   }, [activeConvId, msgSearch, loadMessages]);
 
@@ -197,18 +279,33 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   }, [socket, activeConvId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
-
-  useEffect(() => {
     const unsubMsg = onIncomingMessage((msg) => {
       if (msg.conversationId === activeConvIdRef.current) {
+        const isMine = msg.senderId === userIdRef.current;
+        notifyIncomingMessage(isMine);
         setMessages((prev) => mergeUniqueMessages(prev, [msg]));
-        if (msg.receiverId === user?.id) {
+        if (!isMine) {
           sellerApi.markMessageRead(msg._id).catch(() => {});
         }
       }
-      loadConversations();
+      setConversations((prev) => {
+        const idx = prev.findIndex((c) => c._id === msg.conversationId);
+        if (idx === -1) {
+          loadConversations();
+          return prev;
+        }
+        const target = prev[idx];
+        const updated = {
+          ...target,
+          lastMessageText: msg.text || target.lastMessageText,
+          lastMessageAt: msg.createdAt,
+          unreadCount:
+            msg.conversationId !== activeConvIdRef.current && msg.receiverId === userIdRef.current
+              ? (target.unreadCount || 0) + 1
+              : target.unreadCount,
+        };
+        return [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
+      });
     });
 
     const unsubDel = onDeliveryUpdated((u) => {
@@ -230,49 +327,48 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     const unsubOffer = onOfferUpdated(() => {
       const currentConv = activeConvIdRef.current;
       if (currentConv) {
-        sellerApi
-          .getConversationMessages(currentConv, {
-            search: msgSearchRef.current.trim() || undefined,
-          })
-          .then((res) => {
-            setActiveConv(res.data.data.conversation);
-            setOffers(res.data.data.offers || []);
-            setMessages(mergeUniqueMessages([], res.data.data.messages || []));
-          })
-          .catch(() => {});
+        loadMessages(currentConv, false);
       }
     });
 
     const unsubDeal = onDealUpdated((u) => {
       const currentConv = activeConvIdRef.current;
       if (currentConv && (!u.conversationId || u.conversationId === currentConv)) {
-        sellerApi
-          .getConversationMessages(currentConv, {
-            search: msgSearchRef.current.trim() || undefined,
-          })
-          .then((res) => {
-            setActiveConv(res.data.data.conversation);
-            setOffers(res.data.data.offers || []);
-          })
-          .catch(() => {});
+        loadMessages(currentConv, false);
       }
     });
 
+    const handleRead = (payload: { conversationId: string; readAt: string }) => {
+      if (payload.conversationId === activeConvIdRef.current) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.senderId === userIdRef.current
+              ? { ...m, isRead: true, deliveryStatus: 'READ', readAt: payload.readAt }
+              : m
+          )
+        );
+      }
+    };
+
+    socket?.on('message:read', handleRead);
     return () => {
       unsubMsg();
       unsubDel();
       unsubPin();
       unsubOffer();
       unsubDeal();
+      socket?.off('message:read', handleRead);
     };
   }, [
+    socket,
     onIncomingMessage,
     onDeliveryUpdated,
     onPinUpdated,
     onOfferUpdated,
     onDealUpdated,
-    user?.id,
+    notifyIncomingMessage,
     loadConversations,
+    loadMessages,
   ]);
 
   const sellerDirectory = useMemo(() => {
@@ -302,11 +398,16 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
 
   const handleSelectConv = (convId: string) => {
     setActiveConvId(convId);
+    setMobileShowThread(true);
     setSearchParams({ conversation: convId });
   };
 
   const handleTextChange = (val: string) => {
     setText(val);
+    if (composerRef.current) {
+      composerRef.current.style.height = 'auto';
+      composerRef.current.style.height = `${Math.min(composerRef.current.scrollHeight, 112)}px`;
+    }
     if (activeConvId && socket) {
       socket.emit('typing', {
         conversationId: activeConvId,
@@ -315,23 +416,81 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     }
   };
 
-  const handleSendText = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeConvId || !text.trim() || sending) return;
+  const dispatchTextMessage = async (draftText: string, existingFailedId?: string) => {
+    if (!activeConvId || !draftText) return;
+    const tempId = existingFailedId || `temp-${Date.now()}`;
+    const optimisticMsg: MessageItem = {
+      _id: tempId,
+      conversationId: activeConvId,
+      senderId: user?.id || '',
+      receiverId: activeConv?.otherUser?.id || '',
+      type: 'text',
+      text: draftText,
+      deliveryStatus: 'SENT',
+      localStatus: 'sending',
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    prepareSendScroll();
+    setMessages((prev) => {
+      if (existingFailedId) {
+        return prev.map((m) =>
+          m._id === existingFailedId ? { ...m, localStatus: 'sending', localError: undefined } : m
+        );
+      }
+      return [...prev, optimisticMsg];
+    });
+    if (!existingFailedId) {
+      setText('');
+      if (composerRef.current) composerRef.current.style.height = 'auto';
+    }
+    setConversations((prev) => {
+      const idx = prev.findIndex((c) => c._id === activeConvId);
+      if (idx === -1) return prev;
+      const updated = {
+        ...prev[idx],
+        lastMessageText: draftText,
+        lastMessageAt: optimisticMsg.createdAt,
+      };
+      return [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
+    });
+    socket?.emit('typing', { conversationId: activeConvId, isTyping: false });
     setSending(true);
     try {
       const res = await sellerApi.sendMessage({
         conversationId: activeConvId,
-        text: text.trim(),
+        text: draftText,
       });
-      setMessages((prev) => mergeUniqueMessages(prev, [res.data.data.message]));
-      setText('');
-      socket?.emit('typing', { conversationId: activeConvId, isTyping: false });
-      loadConversations();
+      const confirmed = { ...res.data.data.message, localStatus: 'sent' as const };
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m._id !== tempId);
+        return mergeUniqueMessages(withoutTemp, [confirmed]);
+      });
     } catch (err) {
-      pushToast(extractApiError(err, 'Could not send message.'), 'error');
+      const errMsg = extractApiError(err, 'Could not send message.');
+      setMessages((prev) =>
+        prev.map((m) =>
+          m._id === tempId ? { ...m, localStatus: 'failed', localError: errMsg } : m
+        )
+      );
+      pushToast(errMsg, 'error');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSendText = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const draft = text.trim();
+    if (!activeConvId || !draft || sending) return;
+    await dispatchTextMessage(draft);
+  };
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSendText();
     }
   };
 
@@ -340,6 +499,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     try {
       const compressed = await compressImageFile(file);
       const up = await sellerApi.uploadChatImage(compressed);
+      prepareSendScroll();
       const sent = await sellerApi.sendMessage({
         conversationId: activeConvId,
         imageUrl: up.data.data.url,
@@ -357,6 +517,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
     if (!file || !activeConvId) return;
     try {
       const up = await sellerApi.uploadChatDocument(file);
+      prepareSendScroll();
       const sent = await sellerApi.sendMessage({
         conversationId: activeConvId,
         documentUrl: up.data.data.url,
@@ -389,6 +550,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         const voiceFile = new File([blob], `voice-${Date.now()}.webm`, { type: 'audio/webm' });
         try {
           const up = await sellerApi.uploadChatVoice(voiceFile);
+          prepareSendScroll();
           const sent = await sellerApi.sendMessage({
             conversationId: activeConvId,
             voiceUrl: up.data.data.url,
@@ -449,7 +611,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       setOfferModalOpen(false);
       setOfferPrice('');
       setOfferNote('');
-      await loadMessages(activeConv._id);
+      await loadMessages(activeConv._id, false);
     } catch (err) {
       pushToast(extractApiError(err, 'Could not send price offer.'), 'error');
     } finally {
@@ -463,7 +625,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       await sellerApi.archiveConversation(activeConv._id, !activeConv.isArchived);
       pushToast(!activeConv.isArchived ? 'Conversation archived.' : 'Conversation restored.');
       await loadConversations();
-      await loadMessages(activeConv._id);
+      await loadMessages(activeConv._id, false);
     } catch (err) {
       pushToast(extractApiError(err, 'Could not update archive status.'), 'error');
     }
@@ -477,7 +639,7 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
       pushToast(!activeConv.blockedByMe ? 'Seller blocked.' : 'Seller unblocked.');
       setBlockModalOpen(false);
       await loadConversations();
-      await loadMessages(activeConv._id);
+      await loadMessages(activeConv._id, false);
     } catch (err) {
       pushToast(extractApiError(err, 'Could not update block setting.'), 'error');
     } finally {
@@ -513,14 +675,15 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
   const isTyping = activeConvId ? Boolean(typingByConversation[activeConvId]) : false;
 
   return (
-    <div className="space-y-4">
-      <div className="customer-card flex flex-wrap items-center justify-between gap-3 p-4">
+    <div className="space-y-3">
+      {/* Compact Top Control Bar */}
+      <div className="customer-card flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">
+          <h1 className="text-base font-bold text-[var(--color-text)] sm:text-lg">
             {mode === 'seller-chats' ? 'My Seller Chats' : 'Messages & Negotiations'}
           </h1>
-          <p className="text-xs text-slate-500">
-            Real-time buyer-seller messaging with attachments, price offers, and read receipts.
+          <p className="text-[11px] text-[var(--color-text-muted)]">
+            Real-time buyer-seller chat, attachments, price offers &amp; read receipts
           </p>
         </div>
 
@@ -530,8 +693,8 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
             onClick={() => setUnreadOnly((v) => !v)}
             className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               unreadOnly
-                ? 'border-rose-200 bg-rose-50 text-rose-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                ? 'border-orange-500 bg-orange-50 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)]'
             }`}
           >
             Unread only
@@ -541,8 +704,8 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
             onClick={() => setShowArchived((v) => !v)}
             className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               showArchived
-                ? 'border-slate-800 bg-slate-900 text-white'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                ? 'border-orange-500 bg-orange-50 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)]'
             }`}
           >
             {showArchived ? 'Showing Archived' : 'Archived'}
@@ -553,15 +716,19 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
             title={soundEnabled ? 'Mute chat sound' : 'Enable chat sound'}
             className="customer-btn-secondary rounded-xl p-2"
           >
-            {soundEnabled ? <Volume2 className="h-4 w-4 text-rose-600" /> : <VolumeX className="h-4 w-4" />}
+            {soundEnabled ? (
+              <Volume2 className="h-4 w-4 text-orange-500" />
+            ) : (
+              <VolumeX className="h-4 w-4" />
+            )}
           </button>
         </div>
       </div>
 
       {mode === 'seller-chats' && sellerDirectory.length > 0 && (
-        <div className="customer-card flex items-center gap-3 overflow-x-auto p-3.5">
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-slate-500">
-            <Store className="h-3.5 w-3.5 text-rose-600" /> Sellers:
+        <div className="customer-card flex items-center gap-3 overflow-x-auto p-3">
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-[var(--color-text-muted)]">
+            <Store className="h-3.5 w-3.5 text-orange-500" /> Sellers:
           </span>
           {sellerDirectory.map((s) => (
             <button
@@ -570,15 +737,15 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
               onClick={() => handleSelectConv(s.lastConvId)}
               className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                 activeConv?.otherUser?.id === s.id
-                  ? 'border-rose-200 bg-rose-50 text-rose-700'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-orange-400 bg-orange-50 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300'
+                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]'
               }`}
             >
               <span
-                className={`h-2 w-2 rounded-full ${s.online ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                className={`h-2 w-2 rounded-full ${s.online ? 'bg-emerald-500' : 'bg-slate-400'}`}
               />
               <span>{s.name}</span>
-              <span className="text-[10px] text-slate-400">({s.count})</span>
+              <span className="text-[10px] text-[var(--color-text-subtle)]">({s.count})</span>
             </button>
           ))}
         </div>
@@ -599,12 +766,16 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
           actionTo="/"
         />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-12">
-          {/* Conversation Sidebar */}
-          <div className="customer-card flex h-[620px] flex-col overflow-hidden lg:col-span-4">
-            <div className="border-b border-slate-100 p-3">
+        <div className="customer-card grid h-[calc(100dvh-11.5rem)] min-h-[500px] max-h-[820px] overflow-hidden lg:grid-cols-12">
+          {/* Left Conversation List Sidebar */}
+          <div
+            className={`${
+              mobileShowThread ? 'hidden lg:flex' : 'flex'
+            } min-h-0 flex-col border-b border-[var(--color-border)] bg-[var(--color-sidebar)] lg:col-span-4 lg:border-r lg:border-b-0`}
+          >
+            <div className="shrink-0 border-b border-[var(--color-border)] p-3">
               <div className="relative">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--color-text-subtle)]" />
                 <input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -614,10 +785,10 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
               </div>
             </div>
 
-            <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+            <div className="min-h-0 flex-1 divide-y divide-[var(--color-border)] overflow-y-auto overscroll-contain">
               {conversations.map((conv) => {
                 const selected = conv._id === activeConvId;
-                const thumb = conv.listing?.images?.[0]?.url;
+                const thumb = conv.listing?.images?.[0]?.url || conv.otherUser?.profileImage;
                 const online = Boolean(conv.otherUser?.online || onlineUserIds.has(conv.otherUser?.id));
                 return (
                   <button
@@ -625,44 +796,48 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
                     type="button"
                     onClick={() => handleSelectConv(conv._id)}
                     className={`flex w-full items-start gap-3 p-3.5 text-left transition ${
-                      selected ? 'bg-[var(--color-surface-soft)]/80' : 'hover:bg-[var(--color-surface-soft)]/40'
+                      selected
+                        ? 'bg-orange-500/10 dark:bg-orange-500/15'
+                        : 'hover:bg-[var(--color-surface-soft)]/55'
                     }`}
                   >
-                    <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-slate-100">
+                    <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-[var(--color-surface-soft)]">
                       {thumb ? (
                         <img
                           src={resolveMediaUrl(thumb)}
-                          alt={conv.listing?.title || 'Product'}
+                          alt={conv.listing?.title || conv.otherUser?.name || 'Product'}
                           className="h-full w-full object-cover"
                         />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center text-slate-400">
+                        <div className="flex h-full w-full items-center justify-center text-[var(--color-text-subtle)]">
                           <Package className="h-4 w-4" />
                         </div>
                       )}
-                      {online && (
-                        <span className="absolute right-0.5 bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
-                      )}
+                      <span
+                        className={`absolute right-0.5 bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--color-surface)] ${
+                          online ? 'bg-emerald-500' : 'bg-slate-400'
+                        }`}
+                      />
                     </div>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-xs font-bold text-slate-900">
+                        <p className="truncate text-xs font-bold text-[var(--color-text)]">
                           {conv.otherUser?.name || 'Seller'}
                         </p>
-                        <span className="shrink-0 text-[10px] text-slate-400">
+                        <span className="shrink-0 text-[10px] text-[var(--color-text-subtle)]">
                           {formatMessageTime(conv.lastMessageAt)}
                         </span>
                       </div>
-                      <p className="mt-0.5 truncate text-[11px] font-medium text-rose-600">
+                      <p className="mt-0.5 truncate text-[11px] font-semibold text-orange-600 dark:text-orange-400">
                         {conv.listing?.title || 'Listing'}
                       </p>
                       <div className="mt-1 flex items-center justify-between gap-2">
-                        <p className="truncate text-[11px] text-slate-500">
+                        <p className="truncate text-[11px] text-[var(--color-text-muted)]">
                           {conv.lastMessageText || 'Conversation opened'}
                         </p>
                         {conv.unreadCount > 0 && (
-                          <span className="shrink-0 rounded-full bg-[var(--color-primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-primary-text)]">
+                          <span className="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
                             {conv.unreadCount}
                           </span>
                         )}
@@ -674,384 +849,558 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
             </div>
           </div>
 
-          {/* Active Chat Pane */}
-          <div className="customer-card flex h-[620px] flex-col overflow-hidden lg:col-span-8">
+          {/* Right Active Conversation Pane */}
+          <div
+            className={`${
+              mobileShowThread ? 'flex' : 'hidden lg:flex'
+            } min-h-0 flex-col bg-[var(--color-surface)] lg:col-span-8`}
+          >
             {!activeConv ? (
-              <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-slate-500">
-                Select a conversation on the left to view messages.
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--color-surface-soft)] text-orange-500">
+                  <MessageSquare className="h-6 w-6" />
+                </div>
+                <p className="text-sm font-bold text-[var(--color-text)]">Select a conversation</p>
+                <p className="max-w-xs text-xs text-[var(--color-text-muted)]">
+                  Pick a seller chat on the left to negotiate offers, confirm deals, and message in real time.
+                </p>
               </div>
             ) : (
               <>
-                {/* Top Seller & Product Context Header */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3">
-                  <div className="flex min-w-0 items-center gap-3">
-                    {activeConv.listing?.images?.[0]?.url && (
-                      <img
-                        src={resolveMediaUrl(activeConv.listing.images[0].url)}
-                        alt={activeConv.listing.title}
-                        className="h-10 w-10 rounded-xl object-cover"
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="truncate text-sm font-bold text-slate-900">
-                          {activeConv.otherUser?.name || 'Seller'}
-                        </p>
-                        <StatusBadge
-                          label={isOtherOnline ? 'Online' : 'Offline'}
-                          tone={isOtherOnline ? 'success' : 'neutral'}
-                        />
-                        {activeConv.isBlocked && <StatusBadge label="Blocked" tone="danger" />}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                        {activeConv.listing?._id ? (
-                          <Link
-                            to={`/listings/${activeConv.listing._id}`}
-                            className="truncate font-semibold text-rose-600 hover:underline"
-                          >
-                            {activeConv.listing.title} · ₹
-                            {Number(activeConv.listing.price || 0).toLocaleString('en-IN')}
-                          </Link>
-                        ) : null}
-                        {!isOtherOnline && lastSeenStr && (
-                          <span>· Last seen {formatMessageTime(lastSeenStr)}</span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {activeConv.listing?._id && activeConv.listing.status === 'ACTIVE' && (
+                {/* Sticky Conversation Header */}
+                <div className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3 sm:px-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setOfferPrice(String(Math.round((activeConv.listing.price || 100) * 0.9)));
-                          setOfferModalOpen(true);
-                        }}
-                        className="customer-btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-semibold"
+                        onClick={() => setMobileShowThread(false)}
+                        aria-label="Back to conversations"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-soft)] lg:hidden"
                       >
-                        <Handshake className="h-3.5 w-3.5" /> Make Offer
+                        <ArrowLeft className="h-4 w-4" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleArchiveToggle}
-                      title={activeConv.isArchived ? 'Unarchive conversation' : 'Archive conversation'}
-                      className="customer-btn-secondary rounded-xl p-2"
-                    >
-                      <Archive className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBlockModalOpen(true)}
-                      title={activeConv.blockedByMe ? 'Unblock seller' : 'Block seller'}
-                      className="customer-btn-secondary rounded-xl p-2"
-                    >
-                      <Ban className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setReportModalOpen(true)}
-                      title="Report conversation"
-                      className="customer-btn-secondary rounded-xl p-2 text-amber-600"
-                    >
-                      <Flag className="h-3.5 w-3.5" />
-                    </button>
+                      <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[var(--color-border)] bg-orange-500/15">
+                        {activeConv.otherUser?.profileImage || activeConv.listing?.images?.[0]?.url ? (
+                          <img
+                            src={resolveMediaUrl(
+                              activeConv.otherUser?.profileImage || activeConv.listing.images[0].url
+                            )}
+                            alt={activeConv.otherUser?.name || 'Seller'}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center text-xs font-bold text-orange-600">
+                            {(activeConv.otherUser?.name || 'S').slice(0, 2).toUpperCase()}
+                          </span>
+                        )}
+                        <span
+                          className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--color-surface)] ${
+                            isOtherOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                          }`}
+                        />
+                      </div>
+
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-sm font-bold text-[var(--color-text)]">
+                            {activeConv.otherUser?.name || 'Seller'}
+                          </p>
+                          <StatusBadge
+                            label={isTyping ? 'Typing...' : isOtherOnline ? 'Online' : 'Offline'}
+                            tone={isTyping || isOtherOnline ? 'success' : 'neutral'}
+                          />
+                          {activeConv.isBlocked && <StatusBadge label="Blocked" tone="danger" />}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]">
+                          {activeConv.listing?._id && (
+                            <Link
+                              to={`/listings/${activeConv.listing._id}`}
+                              className="truncate font-semibold text-orange-600 hover:underline dark:text-orange-400"
+                            >
+                              {activeConv.listing.title} · ₹
+                              {Number(activeConv.listing.price || 0).toLocaleString('en-IN')}
+                            </Link>
+                          )}
+                          {!isOtherOnline && !isTyping && lastSeenStr && (
+                            <span>· Last seen {formatMessageTime(lastSeenStr)}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeConv.listing?._id && activeConv.listing.status === 'ACTIVE' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOfferPrice(String(Math.round((activeConv.listing.price || 100) * 0.9)));
+                            setOfferModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl bg-orange-500 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-orange-600"
+                        >
+                          <Handshake className="h-3.5 w-3.5" /> Make Offer
+                        </button>
+                      )}
+                      {activeConv.listing?._id && (
+                        <button
+                          type="button"
+                          onClick={() => setShowDealDrawer((v) => !v)}
+                          title="Toggle deal confirmation panel"
+                          className="customer-btn-secondary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold"
+                        >
+                          <span>Deals</span>
+                          <ChevronUp
+                            className={`h-3 w-3 transition-transform ${showDealDrawer ? '' : 'rotate-180'}`}
+                          />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowMsgSearch((v) => !v)}
+                        title="Find inside chat"
+                        className="customer-btn-secondary rounded-xl p-2"
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleArchiveToggle}
+                        title={activeConv.isArchived ? 'Unarchive conversation' : 'Archive conversation'}
+                        className="customer-btn-secondary rounded-xl p-2"
+                      >
+                        <Archive className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBlockModalOpen(true)}
+                        title={activeConv.blockedByMe ? 'Unblock seller' : 'Block seller'}
+                        className="customer-btn-secondary rounded-xl p-2"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReportModalOpen(true)}
+                        title="Report conversation"
+                        className="customer-btn-secondary rounded-xl p-2 text-amber-600"
+                      >
+                        <Flag className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
+
+                  {showMsgSearch && (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2.5 text-xs">
+                      <div className="relative flex-1 max-w-xs">
+                        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3 w-3 -translate-y-1/2 text-[var(--color-text-subtle)]" />
+                        <input
+                          value={msgSearch}
+                          onChange={(e) => setMsgSearch(e.target.value)}
+                          placeholder="Search messages in this chat..."
+                          className="customer-input w-full rounded-lg py-1 pr-2.5 pl-7 text-[11px]"
+                        />
+                      </div>
+                      {offers.length > 0 && (
+                        <Link
+                          to="/buyer/offers"
+                          className="inline-flex items-center gap-1 rounded-full bg-orange-500/12 px-2.5 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-300"
+                        >
+                          <Handshake className="h-3 w-3" /> {offers.length} offer(s)
+                        </Link>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {activeConv.listing?._id && (
-                  <DealConversationPanel
-                    conversation={activeConv}
-                    currentUser={user}
-                    offers={offers}
-                    onDealsChange={setDeals}
-                  />
+                {activeConv.listing?._id && showDealDrawer && (
+                  <div className="max-h-52 shrink-0 overflow-y-auto border-b border-[var(--color-border)]">
+                    <DealConversationPanel
+                      conversation={activeConv}
+                      currentUser={user}
+                      offers={offers}
+                      onDealsChange={setDeals}
+                    />
+                  </div>
                 )}
 
-                {/* Search inside thread + active offers strip */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2 text-xs">
-                  <div className="relative flex-1 max-w-xs">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3 w-3 -translate-y-1/2 text-slate-400" />
-                    <input
-                      value={msgSearch}
-                      onChange={(e) => setMsgSearch(e.target.value)}
-                      placeholder="Find in chat..."
-                      className="customer-input w-full rounded-lg py-1 pr-2.5 pl-7 text-[11px]"
-                    />
-                  </div>
-                  {offers.length > 0 && (
-                    <Link
-                      to="/buyer/offers"
-                      className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700"
-                    >
-                      <Handshake className="h-3 w-3" /> {offers.length} offer(s) in this listing
-                    </Link>
-                  )}
-                </div>
-
-                {/* Messages Feed */}
-                <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/50 p-4">
-                  {loadingThread ? (
-                    <div className="space-y-3">
-                      <SkeletonBlock theme="customer" className="h-12 w-2/3" />
-                      <SkeletonBlock theme="customer" className="ml-auto h-12 w-1/2" />
-                      <SkeletonBlock theme="customer" className="h-12 w-2/3" />
-                    </div>
-                  ) : (
-                    messages.map((msg) => {
-                      const mine = msg.senderId === user?.id;
-                      return (
-                        <div
-                          key={msg._id}
-                          className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
+                {/* Dedicated Scrollable Messages Area */}
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                  <div
+                    ref={containerRef}
+                    onScroll={handleContainerScroll}
+                    className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[var(--color-bg)]/55 p-4 dark:bg-[var(--color-surface-input)]"
+                  >
+                    {hasMore && !loadingThread && (
+                      <div className="flex justify-center pb-1">
+                        <button
+                          type="button"
+                          disabled={loadingOlder}
+                          onClick={() => void loadOlderMessages()}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1 text-[11px] font-semibold text-[var(--color-text-muted)] shadow-2xs transition hover:border-orange-400 hover:text-[var(--color-text)] disabled:opacity-60"
                         >
-                          <div
-                            className={`group max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs shadow-xs ${
-                              mine
-                                ? 'bg-[var(--color-primary)] text-[var(--color-primary-text)]'
-                                : 'border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]'
-                            }`}
-                          >
-                            {msg.pinned && (
-                              <span className="mb-1 inline-flex items-center gap-1 text-[10px] font-semibold opacity-80">
-                                <Pin className="h-2.5 w-2.5" /> Pinned
-                              </span>
-                            )}
+                          {loadingOlder ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" /> Loading older messages...
+                            </>
+                          ) : (
+                            'Load older messages'
+                          )}
+                        </button>
+                      </div>
+                    )}
 
-                            {msg.imageUrl && (
-                              <a
-                                href={resolveMediaUrl(msg.imageUrl)}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="mb-2 block overflow-hidden rounded-xl"
-                              >
-                                <img
-                                  src={resolveMediaUrl(msg.imageUrl)}
-                                  alt="Attachment"
-                                  className="max-h-52 rounded-xl object-cover"
-                                />
-                              </a>
-                            )}
+                    {loadingThread ? (
+                      <div className="space-y-3">
+                        <SkeletonBlock theme="customer" className="h-12 w-2/3" />
+                        <SkeletonBlock theme="customer" className="ml-auto h-12 w-1/2" />
+                        <SkeletonBlock theme="customer" className="h-12 w-2/3" />
+                      </div>
+                    ) : messages.length === 0 ? (
+                      <div className="flex h-full flex-col items-center justify-center py-10 text-center">
+                        <p className="text-xs font-semibold text-[var(--color-text-muted)]">
+                          No messages found in this thread yet. Say hello to start negotiating!
+                        </p>
+                      </div>
+                    ) : (
+                      messages.map((msg, idx) => {
+                        const mine = msg.senderId === user?.id;
+                        const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                        const dayKey = getMessageDayKey(msg.createdAt);
+                        const prevDayKey = prevMsg ? getMessageDayKey(prevMsg.createdAt) : '';
+                        const showDateHeader = Boolean(dayKey && dayKey !== prevDayKey);
 
-                            {msg.voiceUrl && (
-                              <audio controls src={resolveMediaUrl(msg.voiceUrl)} className="mb-1 max-w-full" />
+                        return (
+                          <Fragment key={msg._id}>
+                            {showDateHeader && (
+                              <div className="flex justify-center py-1">
+                                <span className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-0.5 text-[10px] font-semibold text-[var(--color-text-muted)] shadow-2xs">
+                                  {formatChatDateSeparator(msg.createdAt)}
+                                </span>
+                              </div>
                             )}
-
-                            {msg.documentUrl && (
-                              <a
-                                href={resolveMediaUrl(msg.documentUrl)}
-                                target="_blank"
-                                rel="noreferrer"
-                                className={`mb-1 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold underline ${
-                                  mine ? 'bg-rose-700/60 text-white' : 'bg-slate-100 text-slate-800'
+                            <div className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
+                              <div
+                                className={`group max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs shadow-xs sm:max-w-[74%] ${
+                                  mine
+                                    ? 'rounded-br-sm bg-gradient-to-br from-orange-500 to-orange-600 text-white'
+                                    : 'rounded-bl-sm border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]'
                                 }`}
                               >
-                                <FileText className="h-3.5 w-3.5" />
-                                {msg.attachmentName || 'Download Document'}
-                              </a>
-                            )}
-
-                            {msg.text && <p className="whitespace-pre-wrap leading-relaxed">{msg.text}</p>}
-
-                            {(() => {
-                              const confirmedDeal = deals.find((d) =>
-                                [
-                                  'SELLER_CONFIRMED',
-                                  'CUSTOMER_PROCEEDING',
-                                  'ORDER_CREATED',
-                                  'PAYMENT_PENDING',
-                                  'PAYMENT_CONFIRMED',
-                                  'CONFIRMED',
-                                ].includes(
-                                  d.status ||
-                                    (d.completionStatus === 'COMPLETED'
-                                      ? 'COMPLETED'
-                                      : d.completionStatus === 'CANCELLED'
-                                        ? 'CANCELLED'
-                                        : d.completionStatus === 'SELLER_CONFIRMED'
-                                          ? 'SELLER_CONFIRMED'
-                                          : 'CONFIRMED')
-                                )
-                              );
-                              const acceptedOffer = offers.find((o) => o.status === 'ACCEPTED');
-                              const lowerText = msg.text.toLowerCase();
-                              const isConfirmedDealBubble =
-                                msg.type === 'system' &&
-                                (msg.text.includes('Deal Confirmed!') ||
-                                  lowerText.includes('seller confirmed the deal')) &&
-                                Boolean(confirmedDeal);
-                              const msgOfferId =
-                                typeof msg.offerId === 'string' ? msg.offerId : msg.offerId?._id;
-                              const isAcceptedOfferBubble =
-                                msg.type === 'offer' &&
-                                Boolean(acceptedOffer) &&
-                                (msgOfferId === acceptedOffer?._id ||
-                                  msg.text.toLowerCase().includes('offer accepted'));
-
-                              if (!isConfirmedDealBubble && !isAcceptedOfferBubble) return null;
-
-                              const handleBubbleProceedToBuy = async () => {
-                                if (proceedingBuyLock.current) return;
-                                proceedingBuyLock.current = true;
-                                setProceedingBuy(true);
-                                try {
-                                  const res = confirmedDeal
-                                    ? await sellerApi.createOrderFromDeal(confirmedDeal._id)
-                                    : await sellerApi.createOrderFromOffer(acceptedOffer!._id);
-                                  const orderId = res.data.data.order?._id;
-                                  navigate(
-                                    orderId ? `/buyer/delivery?orderId=${orderId}` : '/buyer/delivery'
-                                  );
-                                } catch (err) {
-                                  pushToast(
-                                    extractApiError(err, 'Could not proceed to buy.'),
-                                    'error'
-                                  );
-                                } finally {
-                                  proceedingBuyLock.current = false;
-                                  setProceedingBuy(false);
-                                }
-                              };
-
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={proceedingBuy}
-                                  onClick={() => void handleBubbleProceedToBuy()}
-                                  className={`mt-2 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-bold shadow-xs transition disabled:opacity-60 ${
-                                    mine
-                                      ? 'bg-slate-900 text-white hover:bg-slate-800'
-                                      : 'bg-orange-600 text-white hover:bg-orange-700'
-                                  }`}
-                                >
-                                  <ShoppingBag className="h-3.5 w-3.5" />
-                                  {proceedingBuy ? 'Creating Order...' : 'Proceed to Buy'}
-                                </button>
-                              );
-                            })()}
-
-                            {msg.translatedText && (
-                              <p
-                                className={`mt-1.5 border-t pt-1 text-[11px] italic ${
-                                  mine ? 'border-rose-400/50 text-rose-50' : 'border-slate-200 text-slate-600'
-                                }`}
-                              >
-                                {msg.translatedText}
-                              </p>
-                            )}
-
-                            <div
-                              className={`mt-1 flex items-center justify-between gap-2 text-[10px] ${
-                                mine ? 'text-rose-100' : 'text-slate-400'
-                              }`}
-                            >
-                              <span>{formatMessageTime(msg.createdAt)}</span>
-                              <div className="flex items-center gap-1.5">
-                                {!mine && msg.text && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleTranslateMessage(msg._id)}
-                                    title="Translate"
-                                    className="opacity-70 hover:opacity-100"
-                                  >
-                                    <Languages className="h-3 w-3" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleTogglePin(msg._id)}
-                                  title={msg.pinned ? 'Unpin' : 'Pin message'}
-                                  className="opacity-70 hover:opacity-100"
-                                >
-                                  <Pin className="h-3 w-3" />
-                                </button>
-                                {mine && (
-                                  <span>
-                                    {msg.isRead || msg.deliveryStatus === 'READ' ? (
-                                      <CheckCheck className="h-3 w-3" />
-                                    ) : (
-                                      <Check className="h-3 w-3" />
-                                    )}
+                                {msg.pinned && (
+                                  <span className="mb-1 inline-flex items-center gap-1 text-[10px] font-semibold opacity-85">
+                                    <Pin className="h-2.5 w-2.5" /> Pinned
                                   </span>
                                 )}
+
+                                {msg.imageUrl && (
+                                  <a
+                                    href={resolveMediaUrl(msg.imageUrl)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="mb-2 block overflow-hidden rounded-xl"
+                                  >
+                                    <img
+                                      src={resolveMediaUrl(msg.imageUrl)}
+                                      alt="Attachment"
+                                      onLoad={handleMediaLoad}
+                                      className="max-h-56 rounded-xl object-cover"
+                                    />
+                                  </a>
+                                )}
+
+                                {msg.voiceUrl && (
+                                  <audio
+                                    controls
+                                    src={resolveMediaUrl(msg.voiceUrl)}
+                                    className="mb-1.5 max-w-full"
+                                  />
+                                )}
+
+                                {msg.documentUrl && (
+                                  <a
+                                    href={resolveMediaUrl(msg.documentUrl)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className={`mb-1.5 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold underline ${
+                                      mine
+                                        ? 'bg-orange-700/70 text-white'
+                                        : 'bg-[var(--color-surface-soft)] text-[var(--color-text)]'
+                                    }`}
+                                  >
+                                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">
+                                      {msg.attachmentName || 'Download Document'}
+                                    </span>
+                                  </a>
+                                )}
+
+                                {msg.text && (
+                                  <p className="whitespace-pre-wrap break-words leading-relaxed">
+                                    {msg.text}
+                                  </p>
+                                )}
+
+                                {(() => {
+                                  const confirmedDeal = deals.find((d) =>
+                                    [
+                                      'SELLER_CONFIRMED',
+                                      'CUSTOMER_PROCEEDING',
+                                      'ORDER_CREATED',
+                                      'PAYMENT_PENDING',
+                                      'PAYMENT_CONFIRMED',
+                                      'CONFIRMED',
+                                    ].includes(
+                                      d.status ||
+                                        (d.completionStatus === 'COMPLETED'
+                                          ? 'COMPLETED'
+                                          : d.completionStatus === 'CANCELLED'
+                                            ? 'CANCELLED'
+                                            : d.completionStatus === 'SELLER_CONFIRMED'
+                                              ? 'SELLER_CONFIRMED'
+                                              : 'CONFIRMED')
+                                    )
+                                  );
+                                  const acceptedOffer = offers.find((o) => o.status === 'ACCEPTED');
+                                  const lowerText = (msg.text || '').toLowerCase();
+                                  const isConfirmedDealBubble =
+                                    msg.type === 'system' &&
+                                    (msg.text.includes('Deal Confirmed!') ||
+                                      lowerText.includes('seller confirmed the deal')) &&
+                                    Boolean(confirmedDeal);
+                                  const msgOfferId =
+                                    typeof msg.offerId === 'string'
+                                      ? msg.offerId
+                                      : msg.offerId?._id;
+                                  const isAcceptedOfferBubble =
+                                    msg.type === 'offer' &&
+                                    Boolean(acceptedOffer) &&
+                                    (msgOfferId === acceptedOffer?._id ||
+                                      lowerText.includes('offer accepted'));
+
+                                  if (!isConfirmedDealBubble && !isAcceptedOfferBubble) return null;
+
+                                  const handleBubbleProceedToBuy = async () => {
+                                    if (proceedingBuyLock.current) return;
+                                    proceedingBuyLock.current = true;
+                                    setProceedingBuy(true);
+                                    try {
+                                      const res = confirmedDeal
+                                        ? await sellerApi.createOrderFromDeal(confirmedDeal._id)
+                                        : await sellerApi.createOrderFromOffer(acceptedOffer!._id);
+                                      const orderId = res.data.data.order?._id;
+                                      navigate(
+                                        orderId ? `/buyer/delivery?orderId=${orderId}` : '/buyer/delivery'
+                                      );
+                                    } catch (err) {
+                                      pushToast(
+                                        extractApiError(err, 'Could not proceed to buy.'),
+                                        'error'
+                                      );
+                                    } finally {
+                                      proceedingBuyLock.current = false;
+                                      setProceedingBuy(false);
+                                    }
+                                  };
+
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={proceedingBuy}
+                                      onClick={() => void handleBubbleProceedToBuy()}
+                                      className={`mt-2 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-bold shadow-xs transition disabled:opacity-60 ${
+                                        mine
+                                          ? 'bg-slate-900 text-white hover:bg-slate-800'
+                                          : 'bg-orange-600 text-white hover:bg-orange-700'
+                                      }`}
+                                    >
+                                      <ShoppingBag className="h-3.5 w-3.5" />
+                                      {proceedingBuy ? 'Creating Order...' : 'Proceed to Buy'}
+                                    </button>
+                                  );
+                                })()}
+
+                                {msg.translatedText && (
+                                  <p
+                                    className={`mt-1.5 border-t pt-1 text-[11px] italic ${
+                                      mine
+                                        ? 'border-white/25 text-orange-50'
+                                        : 'border-[var(--color-border)] text-[var(--color-text-muted)]'
+                                    }`}
+                                  >
+                                    {msg.translatedText}
+                                  </p>
+                                )}
+
+                                {msg.localStatus === 'failed' && (
+                                  <div className="mt-1.5 flex items-center gap-2 rounded-lg bg-red-900/40 px-2 py-1 text-[10px] font-semibold text-red-100">
+                                    <AlertCircle className="h-3 w-3 shrink-0" />
+                                    <span>Failed to send</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void dispatchTextMessage(msg.text, msg._id)}
+                                      className="inline-flex items-center gap-1 underline hover:text-white"
+                                    >
+                                      <RotateCcw className="h-2.5 w-2.5" /> Retry
+                                    </button>
+                                  </div>
+                                )}
+
+                                <div
+                                  className={`mt-1 flex items-center justify-between gap-2 text-[10px] ${
+                                    mine ? 'text-orange-100' : 'text-[var(--color-text-subtle)]'
+                                  }`}
+                                >
+                                  <span>{formatMessageTime(msg.createdAt)}</span>
+                                  <div className="flex items-center gap-1.5">
+                                    {!mine && msg.text && !msg._id.startsWith('temp-') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleTranslateMessage(msg._id)}
+                                        title="Translate"
+                                        className="opacity-75 hover:opacity-100"
+                                      >
+                                        <Languages className="h-3 w-3" />
+                                      </button>
+                                    )}
+                                    {!msg._id.startsWith('temp-') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleTogglePin(msg._id)}
+                                        title={msg.pinned ? 'Unpin' : 'Pin message'}
+                                        className="opacity-75 hover:opacity-100"
+                                      >
+                                        <Pin className={`h-3 w-3 ${msg.pinned ? 'fill-current' : ''}`} />
+                                      </button>
+                                    )}
+                                    {mine &&
+                                      (msg.localStatus === 'sending' ? (
+                                        <Clock className="h-3 w-3 opacity-80" />
+                                      ) : msg.isRead || msg.deliveryStatus === 'READ' ? (
+                                        <CheckCheck className="h-3.5 w-3.5 text-emerald-200" />
+                                      ) : msg.deliveryStatus === 'DELIVERED' ? (
+                                        <CheckCheck className="h-3.5 w-3.5 opacity-75" />
+                                      ) : (
+                                        <Check className="h-3 w-3" />
+                                      ))}
+                                  </div>
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </div>
-                      );
-                    })
+                          </Fragment>
+                        );
+                      })
+                    )}
+
+                    {isTyping && (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1 text-[11px] font-medium text-[var(--color-text-muted)]">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-orange-500" />
+                        {activeConv.otherUser?.name || 'Seller'} is typing...
+                      </div>
+                    )}
+                    <div ref={bottomAnchorRef} />
+                  </div>
+
+                  {/* Floating Smart-Scroll / New Messages Pill */}
+                  {(showScrollBottomButton || newMessagesBelow > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => scrollToBottom('smooth')}
+                      className="absolute right-4 bottom-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-orange-500/40 bg-orange-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg transition hover:bg-orange-600"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                      {newMessagesBelow > 0
+                        ? `${newMessagesBelow} New Message${newMessagesBelow > 1 ? 's' : ''}`
+                        : 'Latest messages'}
+                    </button>
                   )}
-                  {isTyping && (
-                    <div className="text-[11px] font-medium text-slate-500">
-                      {activeConv.otherUser?.name || 'Seller'} is typing...
-                    </div>
-                  )}
-                  <div ref={bottomRef} />
                 </div>
 
-                {/* Composer Bar */}
-                <form
-                  onSubmit={handleSendText}
-                  className="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-white p-3"
-                >
-                  <label
-                    title="Attach image"
-                    className="cursor-pointer rounded-xl border border-slate-200 p-2 text-slate-600 transition hover:bg-slate-50"
+                {/* Fixed Composer Bar */}
+                {activeConv.isBlocked ? (
+                  <div className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-danger-bg)] p-3 text-center text-xs font-semibold text-[var(--color-danger-text)]">
+                    Messaging is disabled in this blocked conversation.
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleSendText}
+                    className="relative flex shrink-0 items-end gap-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] p-3"
                   >
-                    <ImagePlus className="h-4 w-4" />
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={(e) => handleUploadImage(e.target.files?.[0])}
+                    <ChatEmojiPicker
+                      open={emojiOpen}
+                      onClose={() => setEmojiOpen(false)}
+                      onSelect={(emoji) => handleTextChange(`${text}${emoji}`)}
                     />
-                  </label>
-                  <label
-                    title="Attach PDF or document"
-                    className="cursor-pointer rounded-xl border border-slate-200 p-2 text-slate-600 transition hover:bg-slate-50"
-                  >
-                    <FileText className="h-4 w-4" />
-                    <input
-                      type="file"
-                      accept=".pdf,.doc,.docx,.txt,image/*"
-                      className="hidden"
-                      onChange={(e) => handleUploadDocument(e.target.files?.[0])}
+                    <button
+                      type="button"
+                      onClick={() => setEmojiOpen((v) => !v)}
+                      title="Emoji picker"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text-muted)] transition hover:bg-[var(--color-surface-soft)] hover:text-orange-500"
+                    >
+                      <Smile className="h-4 w-4" />
+                    </button>
+                    <label
+                      title="Attach image"
+                      className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text-muted)] transition hover:bg-[var(--color-surface-soft)] hover:text-orange-500"
+                    >
+                      <ImagePlus className="h-4 w-4" />
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handleUploadImage(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <label
+                      title="Attach PDF or document"
+                      className="hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text-muted)] transition hover:bg-[var(--color-surface-soft)] hover:text-orange-500 sm:flex"
+                    >
+                      <FileText className="h-4 w-4" />
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.txt,image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handleUploadDocument(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleToggleVoiceRecord}
+                      title={recording ? 'Stop recording' : 'Record voice message'}
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition ${
+                        recording
+                          ? 'animate-pulse border-red-500 bg-red-500 text-white'
+                          : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-soft)] hover:text-orange-500'
+                      }`}
+                    >
+                      {recording ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                    </button>
+
+                    <textarea
+                      ref={composerRef}
+                      rows={1}
+                      value={text}
+                      onChange={(e) => handleTextChange(e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      placeholder="Type a message (Enter to send, Shift+Enter for newline)..."
+                      className="customer-input min-h-[38px] max-h-28 flex-1 resize-none rounded-xl px-3.5 py-2 text-xs leading-5"
                     />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleToggleVoiceRecord}
-                    title={recording ? 'Stop recording' : 'Record voice message'}
-                    className={`rounded-xl border p-2 transition ${
-                      recording
-                        ? 'border-red-300 bg-red-50 text-red-600'
-                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    {recording ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                  </button>
 
-                  <input
-                    value={text}
-                    onChange={(e) => handleTextChange(e.target.value)}
-                    disabled={activeConv.isBlocked}
-                    placeholder={
-                      activeConv.isBlocked
-                        ? 'Conversation is blocked.'
-                        : 'Write a message to the seller...'
-                    }
-                    className="customer-input min-w-[180px] flex-1 rounded-xl px-3.5 py-2 text-xs"
-                  />
-
-                  <button
-                    type="submit"
-                    disabled={sending || !text.trim() || activeConv.isBlocked}
-                    className="customer-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
-                  >
-                    <Send className="h-3.5 w-3.5" /> Send
-                  </button>
-                </form>
+                    <button
+                      type="submit"
+                      disabled={sending || !text.trim()}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 text-xs font-bold text-white transition hover:bg-orange-600 disabled:opacity-50"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Send</span>
+                    </button>
+                  </form>
+                )}
               </>
             )}
           </div>
@@ -1063,23 +1412,29 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
           <form onSubmit={handleSubmitOfferFromChat} className="customer-card w-full max-w-md space-y-4 p-6">
             <div className="flex items-start justify-between">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Submit Price Offer</h3>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <h3 className="text-base font-bold text-[var(--color-text)]">Submit Price Offer</h3>
+                <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
                   {activeConv.listing.title} · Listed at ₹
                   {Number(activeConv.listing.price || 0).toLocaleString('en-IN')}
                 </p>
               </div>
-              <button type="button" onClick={() => setOfferModalOpen(false)} className="text-slate-400">
+              <button
+                type="button"
+                onClick={() => setOfferModalOpen(false)}
+                className="text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Your Offer Price (₹)</label>
+              <label className="mb-1 block text-xs font-semibold text-[var(--color-text)]">
+                Your Offer Price (₹)
+              </label>
               <input
                 type="number"
                 min={1}
@@ -1090,7 +1445,9 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Message Note (optional)</label>
+              <label className="mb-1 block text-xs font-semibold text-[var(--color-text)]">
+                Message Note (optional)
+              </label>
               <textarea
                 rows={2}
                 value={offerNote}
@@ -1124,17 +1481,21 @@ export function CustomerMessagesPage({ mode = 'all' }: { mode?: 'all' | 'seller-
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
           <form onSubmit={handleSubmitReport} className="customer-card w-full max-w-md space-y-4 p-6">
             <div className="flex items-start justify-between">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Report Conversation</h3>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <h3 className="text-base font-bold text-[var(--color-text)]">Report Conversation</h3>
+                <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
                   Flag spam, harassment, or suspicious activity to our moderation team.
                 </p>
               </div>
-              <button type="button" onClick={() => setReportModalOpen(false)} className="text-slate-400">
+              <button
+                type="button"
+                onClick={() => setReportModalOpen(false)}
+                className="text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>

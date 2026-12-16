@@ -273,20 +273,24 @@ describe('SWAYYSL Multi-Role RBAC, Seller Approval Lifecycle & Migration Suite',
       403
     );
 
-    // Pending seller CAN still view limited Seller Dashboard, update permitted business info, and use Buyer features
+    // Pending seller MUST NOT open Seller Dashboard or edit seller profile until approved & switched to Seller Panel
     const pendingDash = await request(app)
       .get('/api/seller/dashboard')
       .set('Authorization', `Bearer ${sellerToken}`);
-    assert.equal(pendingDash.status, 200);
-    assert.equal(pendingDash.body.data.seller.approvalStatus, 'PENDING');
-    assert.equal(pendingDash.body.data.seller.isActive, false);
+    assert.equal(pendingDash.status, 403);
 
-    const permittedEdit = await request(app)
+    const pendingAppStatus = await request(app)
+      .get('/api/seller/applications/me')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(pendingAppStatus.status, 200);
+    assert.equal(pendingAppStatus.body.data.seller.approvalStatus, 'PENDING');
+    assert.equal(pendingAppStatus.body.data.seller.isActive, false);
+
+    const blockedPendingEdit = await request(app)
       .put('/api/seller/profile')
       .set('Authorization', `Bearer ${sellerToken}`)
       .send({ storeName: 'Karan Pro Audio Store' });
-    assert.equal(permittedEdit.status, 200);
-    assert.equal(permittedEdit.body.data.seller.storeName, 'Karan Pro Audio Store');
+    assert.equal(blockedPendingEdit.status, 403);
 
     const buyerDashWhilePending = await request(app)
       .get('/api/users/buyer-dashboard')
@@ -311,9 +315,9 @@ describe('SWAYYSL Multi-Role RBAC, Seller Approval Lifecycle & Migration Suite',
       .get(`/api/admin/sellers/${sellerProfileId}`)
       .set('Authorization', `Bearer ${adminToken}`);
     assert.equal(detailRes.status, 200);
-    assert.equal(detailRes.body.data.seller.storeName, 'Karan Pro Audio Store');
+    assert.equal(detailRes.body.data.seller.storeName, 'Karan Audio Hub');
 
-    // 6 & 9-10. Admin approves seller via PATCH /api/admin/sellers/:id/approve -> Seller CAN publish products
+    // 6 & 9-10. Admin approves seller via PATCH /api/admin/sellers/:id/approve -> Seller switches to Seller Panel & publishes products
     const approveRes = await request(app)
       .patch(`/api/admin/sellers/${sellerProfileId}/approve`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -324,9 +328,23 @@ describe('SWAYYSL Multi-Role RBAC, Seller Approval Lifecycle & Migration Suite',
     assert.ok(approveRes.body.data.seller.approvedAt);
     assert.ok(approveRes.body.data.seller.approvedBy);
 
+    const switchToSellerPanel = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ activeRole: 'SELLER' });
+    assert.equal(switchToSellerPanel.status, 200);
+    const activeSellerToken = switchToSellerPanel.body?.data?.accessToken || sellerToken;
+
+    const permittedEdit = await request(app)
+      .put('/api/seller/profile')
+      .set('Authorization', `Bearer ${activeSellerToken}`)
+      .send({ storeName: 'Karan Pro Audio Store' });
+    assert.equal(permittedEdit.status, 200);
+    assert.equal(permittedEdit.body.data.seller.storeName, 'Karan Pro Audio Store');
+
     const publishRes = await request(app)
       .post('/api/listings')
-      .set('Authorization', `Bearer ${sellerToken}`)
+      .set('Authorization', `Bearer ${activeSellerToken}`)
       .send(SAMPLE_LISTING_PAYLOAD);
     assert.equal(publishRes.status, 201);
     const listingId = publishRes.body.data.listing._id;
@@ -349,7 +367,13 @@ describe('SWAYYSL Multi-Role RBAC, Seller Approval Lifecycle & Migration Suite',
       .set('Authorization', `Bearer ${sellerToken}`)
       .send(SAMPLE_LISTING_PAYLOAD);
     assert.equal(rejectedPublish.status, 403);
-    assert.match(rejectedPublish.body.message, /rejected/i);
+
+    const rejectedSwitch = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ activeRole: 'SELLER' });
+    assert.equal(rejectedSwitch.status, 403);
+    assert.match(rejectedSwitch.body.message, /rejected/i);
 
     const rejectedOrders = await request(app)
       .get('/api/orders/seller')
@@ -408,9 +432,15 @@ describe('SWAYYSL Multi-Role RBAC, Seller Approval Lifecycle & Migration Suite',
     assert.equal(reactivateRes.body.data.seller.approvalStatus, 'APPROVED');
     assert.equal(reactivateRes.body.data.seller.isActive, true);
 
+    const switchAfterReactivate = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ activeRole: 'SELLER' });
+    assert.equal(switchAfterReactivate.status, 200);
+
     const publishAfterReactivate = await request(app)
       .post('/api/listings')
-      .set('Authorization', `Bearer ${sellerToken}`)
+      .set('Authorization', `Bearer ${switchAfterReactivate.body?.data?.accessToken || sellerToken}`)
       .send(SAMPLE_LISTING_PAYLOAD);
     assert.equal(publishAfterReactivate.status, 201);
   });

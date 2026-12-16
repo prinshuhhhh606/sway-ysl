@@ -2,6 +2,12 @@ import { ApiError } from '../utils/ApiError.js';
 
 export const DEFAULT_PRODUCTION_FRONTEND_URL = 'https://sway-ysl.vercel.app';
 export const DEFAULT_DEV_FRONTEND_URL = 'http://localhost:5173';
+export const DEFAULT_DEV_FRONTEND_URLS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173',
+];
 
 const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/sway-ysl(?:-[a-z0-9-]+)?\.vercel\.app$/i;
 
@@ -42,7 +48,9 @@ export function getAllowedOrigins() {
   if (nodeEnv === 'production') {
     origins.add(DEFAULT_PRODUCTION_FRONTEND_URL);
   } else {
-    origins.add(DEFAULT_DEV_FRONTEND_URL);
+    for (const devOrigin of DEFAULT_DEV_FRONTEND_URLS) {
+      origins.add(devOrigin);
+    }
   }
 
   return Array.from(origins);

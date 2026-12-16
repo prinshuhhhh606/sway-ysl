@@ -21,6 +21,23 @@ export const authRateLimiter = rateLimit({
   },
 });
 
+// @desc    Higher-headroom limiter for silent session refresh calls across tabs and browser reloads
+// @layer   Middleware
+// @access  Public
+// Ye rate limiter /auth/refresh ke liye frequent page reloads aur multi-tab restores allow karta hai bina brute-force protection kam kiye.
+export const refreshRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'production' ? 120 : 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  message: {
+    success: false,
+    statusCode: 429,
+    message: 'Too many session refresh attempts. Please sign in again.',
+  },
+});
+
 // @desc    General API abuse protection limiter allowing 300 requests per 15-minute window
 // @layer   Middleware
 // @access  Public

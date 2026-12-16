@@ -47,7 +47,14 @@ export function SellerLoginPage() {
         return;
       }
       setSession(res.data.data.user, res.data.data.accessToken);
-      navigate('/buyer', { replace: true });
+      const nextRoute =
+        res.data.data.user?.activePanel === 'SELLER'
+          ? '/seller'
+          : res.data.data.sellerApproval?.approvalStatus &&
+              res.data.data.sellerApproval.approvalStatus !== 'APPROVED'
+            ? '/become-seller'
+            : '/buyer';
+      navigate(nextRoute, { replace: true });
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||

@@ -84,17 +84,50 @@ const DELIVERY_METHODS_META: Array<{
 ];
 
 const LIFECYCLE_STEPS = [
-  { key: 'PAYMENT_COMPLETED', label: 'Paid' },
-  { key: 'RIDER_ASSIGNED', label: 'Rider Found' },
-  { key: 'RIDER_ACCEPTED', label: 'Rider Confirmed' },
-  { key: 'REACHED_PICKUP', label: 'At Pickup' },
+  { key: 'DELIVERY_REQUESTED', label: 'Requested' },
+  { key: 'SELLER_ACCEPTED', label: 'Seller Accepted' },
+  { key: 'DELIVERY_BOY_ASSIGNED', label: 'Rider Assigned' },
+  { key: 'ASSIGNMENT_ACCEPTED', label: 'Rider Accepted' },
   { key: 'PICKED_UP', label: 'Picked Up' },
-  { key: 'IN_TRANSIT', label: 'In Transit' },
-  { key: 'REACHED_DESTINATION', label: 'Arriving' },
+  { key: 'OUT_FOR_DELIVERY', label: 'Out for Delivery' },
   { key: 'DELIVERED', label: 'Delivered' },
 ];
 
+function resolveLifecycleStepIndex(status: string): number {
+  const map: Record<string, number> = {
+    QUOTATION_PENDING: 0,
+    QUOTATION_CONFIRMED: 0,
+    PAYMENT_PENDING: 0,
+    PAYMENT_VERIFIED: 0,
+    PAYMENT_COMPLETED: 0,
+    DELIVERY_REQUESTED: 0,
+    SELLER_ACCEPTED: 1,
+    AWAITING_CUSTOMER_APPROVAL: 1,
+    PENDING_ASSIGNMENT: 1,
+    ASSIGNMENT_REJECTED: 1,
+    DELIVERY_BOY_ASSIGNED: 2,
+    RIDER_ASSIGNED: 2,
+    ASSIGNMENT_ACCEPTED: 3,
+    RIDER_ACCEPTED: 3,
+    PICKUP_PENDING: 3,
+    PICKUP_IN_PROGRESS: 3,
+    REACHED_PICKUP: 3,
+    PICKED_UP: 4,
+    OUT_FOR_DELIVERY: 5,
+    IN_TRANSIT: 5,
+    REACHED_CUSTOMER_LOCATION: 5,
+    REACHED_DESTINATION: 5,
+    DELIVERED: 6,
+  };
+  return map[status] ?? 0;
+}
+
 const VEHICLE_FALLBACK_IMG: Record<DeliveryVehicleType, string> = {
+  BICYCLE: '/images/vehicles/two-wheeler.svg',
+  BIKE: '/images/vehicles/two-wheeler.svg',
+  SCOOTER: '/images/vehicles/two-wheeler.svg',
+  E_RICKSHAW: '/images/vehicles/three-wheeler.svg',
+  MINI_TRUCK: '/images/vehicles/mini-pickup.svg',
   TWO_WHEELER: '/images/vehicles/two-wheeler.svg',
   THREE_WHEELER: '/images/vehicles/three-wheeler.svg',
   MINI_PICKUP: '/images/vehicles/mini-pickup.svg',
@@ -106,11 +139,11 @@ function getOrderIdFromBooking(booking: DeliveryBookingItem): string {
 }
 
 function getToneForStatus(status: string): 'neutral' | 'success' | 'warning' | 'danger' | 'rose' {
-  if (status === 'DELIVERED' || status === 'PAYMENT_COMPLETED' || status === 'RIDER_ACCEPTED') {
+  if (['DELIVERED', 'PAYMENT_COMPLETED', 'SELLER_ACCEPTED', 'ASSIGNMENT_ACCEPTED', 'RIDER_ACCEPTED'].includes(status)) {
     return 'success';
   }
-  if (['FAILED', 'CANCELLED', 'REFUNDED'].includes(status)) return 'danger';
-  if (['PENDING_ASSIGNMENT', 'PAYMENT_PENDING', 'REFUND_PENDING', 'RIDER_ASSIGNED'].includes(status)) {
+  if (['FAILED', 'DELIVERY_FAILED', 'SELLER_REJECTED', 'CANCELLED', 'REFUNDED'].includes(status)) return 'danger';
+  if (['DELIVERY_REQUESTED', 'AWAITING_CUSTOMER_APPROVAL', 'PENDING_ASSIGNMENT', 'PAYMENT_PENDING', 'REFUND_PENDING', 'DELIVERY_BOY_ASSIGNED', 'RIDER_ASSIGNED', 'ASSIGNMENT_REJECTED'].includes(status)) {
     return 'warning';
   }
   return 'rose';
@@ -198,6 +231,7 @@ export function CustomerDeliveryPage() {
     lng: '',
   });
   const [waitingMinutes, setWaitingMinutes] = useState('0');
+  const [preferredDeliveryTime, setPreferredDeliveryTime] = useState('Anytime Today (ASAP)');
   const [instructions, setInstructions] = useState('');
   const [quoting, setQuoting] = useState(false);
   const [quoteData, setQuoteData] = useState<DeliveryQuotationResponse | null>(null);
@@ -398,7 +432,7 @@ export function CustomerDeliveryPage() {
             : b
         )
       );
-      if (ev.eventType === 'delivery:updated') {
+      if (ev.eventType !== 'delivery:location' && ev.eventType !== 'delivery:location-updated') {
         loadAll();
       }
     });
@@ -513,6 +547,23 @@ export function CustomerDeliveryPage() {
       await loadAll();
     } catch (err) {
       pushToast(extractApiError(err, 'Could not update delivery confirmation.'), 'error');
+    } finally {
+      setSavingMethod(false);
+    }
+  };
+
+  const handleRespondVehicleProposal = async (deliveryId: string, approved: boolean) => {
+    setSavingMethod(true);
+    try {
+      await deliveryApi.respondVehicleProposal(deliveryId, { approved });
+      pushToast(
+        approved
+          ? 'Alternative vehicle approved! Seller can now assign a verified Delivery Boy.'
+          : 'Declined alternative vehicle proposal.'
+      );
+      await loadAll();
+    } catch (err) {
+      pushToast(extractApiError(err, 'Could not update alternative vehicle approval.'), 'error');
     } finally {
       setSavingMethod(false);
     }
@@ -663,7 +714,7 @@ export function CustomerDeliveryPage() {
       await sellerApi.selectDeliveryMethod(activeOrder._id, {
         deliveryMethod: 'SWAYYSL_DELIVERY',
       });
-      const res = await deliveryApi.quoteDelivery({
+      const res = await deliveryApi.getEligibleVehicles({
         orderId: activeOrder._id,
         pickup: {
           contactName: pickupForm.contactName,
@@ -685,6 +736,7 @@ export function CustomerDeliveryPage() {
           lat: dropoffForm.lat ? Number(dropoffForm.lat) : undefined,
           lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
         },
+        preferredDeliveryTime,
         waitingMinutes: Number(waitingMinutes) || 0,
         deliverySpeed,
       });
@@ -801,9 +853,12 @@ export function CustomerDeliveryPage() {
           lat: dropoffForm.lat ? Number(dropoffForm.lat) : undefined,
           lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
         },
+        preferredDeliveryTime,
+        deliverySpeed,
         waitingMinutes: Number(waitingMinutes) || 0,
         paymentMethod,
         instructions,
+        specialHandlingInstructions: instructions,
         idempotencyKey,
       });
 
@@ -1228,22 +1283,38 @@ export function CustomerDeliveryPage() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/50 px-4 py-3 text-xs">
-                        <span className="font-bold text-[var(--color-text)]">Delivery Tier:</span>
-                        {(['STANDARD', 'EXPRESS'] as const).map((tier) => (
-                          <button
-                            key={tier}
-                            type="button"
-                            onClick={() => setDeliverySpeed(tier)}
-                            className={`rounded-full px-3.5 py-1.5 font-bold transition ${
-                              deliverySpeed === tier
-                                ? 'bg-orange-600 text-white shadow-xs'
-                                : 'bg-white text-slate-700 border border-[var(--color-border)] hover:border-orange-300'
-                            }`}
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/50 px-4 py-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="font-bold text-[var(--color-text)]">Delivery Tier:</span>
+                          {(['STANDARD', 'EXPRESS'] as const).map((tier) => (
+                            <button
+                              key={tier}
+                              type="button"
+                              onClick={() => setDeliverySpeed(tier)}
+                              className={`rounded-full px-3.5 py-1.5 font-bold transition ${
+                                deliverySpeed === tier
+                                  ? 'bg-orange-600 text-white shadow-xs'
+                                  : 'bg-white text-slate-700 border border-[var(--color-border)] hover:border-orange-300'
+                              }`}
+                            >
+                              {tier === 'STANDARD' ? 'Standard Speed' : 'Express Priority (+35%)'}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-[var(--color-text)]">Preferred Window:</span>
+                          <select
+                            value={preferredDeliveryTime}
+                            onChange={(e) => setPreferredDeliveryTime(e.target.value)}
+                            className="customer-input rounded-xl px-3 py-1.5 text-xs"
                           >
-                            {tier === 'STANDARD' ? 'Standard Speed' : 'Express Priority (+35%)'}
-                          </button>
-                        ))}
+                            <option value="Anytime Today (ASAP)">Anytime Today (ASAP)</option>
+                            <option value="Morning (9:00 AM - 12:00 PM)">Morning (9:00 AM - 12:00 PM)</option>
+                            <option value="Afternoon (12:00 PM - 4:00 PM)">Afternoon (12:00 PM - 4:00 PM)</option>
+                            <option value="Evening (4:00 PM - 8:00 PM)">Evening (4:00 PM - 8:00 PM)</option>
+                            <option value="Tomorrow Morning">Tomorrow Morning</option>
+                          </select>
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1286,8 +1357,11 @@ export function CustomerDeliveryPage() {
                               </span>
                             </div>
 
-                            <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-                              {quoteData.quotes.map((q) => {
+                            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                              {(quoteData.quotes.some((q) => (q as { isPrimaryVehicle?: boolean }).isPrimaryVehicle)
+                                ? quoteData.quotes.filter((q) => (q as { isPrimaryVehicle?: boolean }).isPrimaryVehicle !== false)
+                                : quoteData.quotes
+                              ).map((q) => {
                                 const isSelected = selectedVehicleType === q.vehicleType;
                                 return (
                                   <button
@@ -1434,7 +1508,7 @@ export function CustomerDeliveryPage() {
                                       type="button"
                                       disabled={bookingBusy || payingOrder}
                                       onClick={() =>
-                                        paymentMethod === 'COD_DELIVERY'
+                                        paymentMethod === 'COD_DELIVERY' || activeOrder.paymentStatus === 'PAID'
                                           ? handleConfirmAndBookDelivery()
                                           : handlePrepareCheckoutAndPay(true)
                                       }
@@ -1892,9 +1966,9 @@ export function CustomerDeliveryPage() {
           const current =
             visibleList.find((b) => b._id === selectedBooking?._id) || visibleList[0];
           const riderObj = current.riderId && typeof current.riderId === 'object' ? current.riderId : null;
-          const currentStepIdx = LIFECYCLE_STEPS.findIndex((s) => s.key === current.status);
+          const currentStepIdx = resolveLifecycleStepIndex(current.status);
           const canCancel =
-            !['PICKED_UP', 'IN_TRANSIT', 'REACHED_DESTINATION', 'DELIVERED', 'CANCELLED', 'REFUNDED'].includes(
+            !['PICKED_UP', 'OUT_FOR_DELIVERY', 'IN_TRANSIT', 'REACHED_CUSTOMER_LOCATION', 'REACHED_DESTINATION', 'DELIVERED', 'DELIVERY_FAILED', 'CANCELLED', 'REFUNDED'].includes(
               current.status
             );
 
@@ -1932,15 +2006,19 @@ export function CustomerDeliveryPage() {
               <div className="customer-card p-5 space-y-5 lg:col-span-8">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--color-border)] pb-4">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-extrabold text-[var(--color-text)]">
                         {current.bookingNumber}
                       </h2>
                       <StatusBadge label={current.status.replace(/_/g, ' ')} tone={getToneForStatus(current.status)} />
+                      {current.sellerReadyAt && (
+                        <StatusBadge label="Seller Ready for Pickup" tone="success" />
+                      )}
                     </div>
                     <p className="mt-1 text-xs text-[var(--color-text-muted)]">
                       {current.pickup.city} {'->'} {current.dropoff.city} ({current.quotation.distanceKm} km · Est.{' '}
                       {current.quotation.estimatedMinutes} mins)
+                      {current.preferredDeliveryTime ? ` · Window: ${current.preferredDeliveryTime}` : ''}
                     </p>
                   </div>
 
@@ -1969,7 +2047,7 @@ export function CustomerDeliveryPage() {
                 </div>
 
                 {/* Progress Stepper */}
-                <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+                <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
                   {LIFECYCLE_STEPS.map((step, i) => {
                     const completed = currentStepIdx >= i;
                     return (
@@ -1983,13 +2061,68 @@ export function CustomerDeliveryPage() {
                         >
                           {completed ? <CheckCircle2 className="h-4 w-4" /> : i + 1}
                         </div>
-                        <span className="mt-1 text-[10px] font-semibold text-[var(--color-text-muted)]">
+                        <span className="mt-1 text-[10px] font-semibold text-[var(--color-text)]">
                           {step.label}
                         </span>
                       </div>
                     );
                   })}
                 </div>
+
+                {/* Alternative Vehicle Approval Prompt */}
+                {current.vehicleApprovalStatus === 'PENDING_CUSTOMER_APPROVAL' &&
+                  current.proposedAlternativeVehicle && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-300 bg-orange-50 p-4 text-xs text-black">
+                      <div>
+                        <p className="font-bold">
+                          Seller Proposed Alternative Vehicle: {current.proposedAlternativeVehicle.replace(/_/g, ' ')}
+                        </p>
+                        <p className="mt-0.5 text-[11px]">
+                          {current.vehicleProposalNote ||
+                            `Requested ${current.vehicleType.replace(/_/g, ' ')} is currently unavailable. Approve to let the seller assign a delivery boy with this vehicle.`}
+                        </p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={savingMethod}
+                          onClick={() => handleRespondVehicleProposal(current._id, true)}
+                          className="rounded-full bg-emerald-600 px-4 py-1.5 font-bold text-white hover:bg-emerald-700"
+                        >
+                          Approve Vehicle
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingMethod}
+                          onClick={() => handleRespondVehicleProposal(current._id, false)}
+                          className="rounded-full border border-red-300 bg-white px-4 py-1.5 font-bold text-red-700 hover:bg-red-50"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                {/* Seller Review / Manual Assignment Wait Notice */}
+                {['DELIVERY_REQUESTED', 'SELLER_ACCEPTED', 'ASSIGNMENT_REJECTED', 'PENDING_ASSIGNMENT'].includes(
+                  current.status
+                ) && (
+                  <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-black">
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    <div>
+                      <p className="font-bold">
+                        {current.status === 'DELIVERY_REQUESTED'
+                          ? 'Sent to Seller for Review'
+                          : current.status === 'ASSIGNMENT_REJECTED'
+                            ? 'Seller Reassigning Another Verified Delivery Boy'
+                            : 'Seller Selecting Verified Delivery Boy'}
+                      </p>
+                      <p className="mt-0.5">
+                        Your preferred vehicle ({current.vehicleType.replace(/_/g, ' ')}) is locked. The seller reviews your request and manually assigns a verified Delivery Boy.
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Customer Doorstep OTP */}
                 {current.deliveryOtp && (
@@ -2014,7 +2147,7 @@ export function CustomerDeliveryPage() {
                 )}
 
                 {/* Pending Assignment Notice */}
-                {current.status === 'PENDING_ASSIGNMENT' && (
+                {false && current.status === 'PENDING_ASSIGNMENT' && (
                   <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900">
                     <Clock className="mt-0.5 h-4 w-4 shrink-0" />
                     <div>

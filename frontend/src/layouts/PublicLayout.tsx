@@ -24,7 +24,7 @@ export function PublicLayout() {
         style={{ backgroundImage: "url('/images/hero-bg-poster.jpg')" }}
       >
         <div
-          className="absolute inset-0 opacity-85"
+          className="absolute inset-0 opacity-85 dark:opacity-96"
           style={{
             background:
               'linear-gradient(125deg, color-mix(in srgb, var(--color-hero-from) 76%, transparent) 0%, color-mix(in srgb, var(--color-hero-via) 60%, transparent) 52%, color-mix(in srgb, var(--color-hero-to) 74%, transparent) 100%)',

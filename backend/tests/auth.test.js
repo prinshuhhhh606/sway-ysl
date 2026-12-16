@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
 
@@ -242,10 +243,25 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     });
     const userToken = userReg.body.data.accessToken;
 
-    assert.equal(
-      (await request(app).get('/api/users/buyer-dashboard').set('Authorization', `Bearer ${userToken}`)).status,
-      200
-    );
+    const basicDashRes = await request(app)
+      .get('/api/users/buyer-dashboard')
+      .set('Authorization', `Bearer ${userToken}`);
+    assert.equal(basicDashRes.status, 200);
+    assert.equal(basicDashRes.body.data.overview, undefined);
+
+    const fullDashRes = await request(app)
+      .get('/api/users/buyer-dashboard?full=1&city=Indore')
+      .set('Authorization', `Bearer ${userToken}`);
+    assert.equal(fullDashRes.status, 200);
+    assert.ok(fullDashRes.body.data.summary);
+    assert.ok(fullDashRes.body.data.overview);
+    assert.ok(Array.isArray(fullDashRes.body.data.overview.conversations));
+    assert.ok(Array.isArray(fullDashRes.body.data.overview.offers));
+    assert.ok(Array.isArray(fullDashRes.body.data.overview.orders));
+    assert.ok(Array.isArray(fullDashRes.body.data.overview.notifications));
+    assert.ok(Array.isArray(fullDashRes.body.data.overview.wishlist));
+    assert.ok(Array.isArray(fullDashRes.body.data.overview.recentlyViewed));
+    assert.ok(Array.isArray(fullDashRes.body.data.overview.recommendations));
     assert.equal(
       (await request(app).get('/api/users/seller-dashboard').set('Authorization', `Bearer ${userToken}`)).status,
       403
@@ -434,5 +450,127 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.deepEqual(updateRes.body.data.user.roles, ['BUYER']);
     assert.equal(updateRes.body.data.user.role, 'BUYER');
     assert.equal(updateRes.body.data.user.location.city, 'Bhopal');
+  });
+
+  it('rejects expired/wrong-type refresh tokens, logs out even with expired access token, handles concurrent refresh atomically & preserves multi-role panel across refresh', async () => {
+    // 1. Missing refresh cookie -> 204 No Content cleanly
+    const missingCookieRes = await request(app).post('/api/auth/refresh');
+    assert.equal(missingCookieRes.status, 204);
+
+    // 2. Register buyer -> validate expired & wrong-type JWTs on /api/auth/refresh
+    const reg = await request(app).post('/api/auth/register').send({
+      name: 'Refresh Guard User',
+      email: 'refresh.guard@example.com',
+      password: 'Password123',
+    });
+    assert.equal(reg.status, 201);
+    const userId = reg.body.data.user.id;
+    const initialCookies = reg.headers['set-cookie'];
+
+    const expiredRefresh = jwt.sign(
+      { sub: userId, type: 'refresh', jti: 'expired-jti', tv: 0 },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: -10 }
+    );
+    const expiredRes = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', [`refreshToken=${expiredRefresh}`]);
+    assert.equal(expiredRes.status, 401);
+    assert.ok(expiredRes.headers['set-cookie']?.some((c) => c.startsWith('refreshToken=;')));
+
+    const wrongTypeJwt = jwt.sign(
+      { sub: userId, type: 'access', jti: 'wrong-type-jti', tv: 0 },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: '7d' }
+    );
+    const wrongTypeRes = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', [`refreshToken=${wrongTypeJwt}`]);
+    assert.equal(wrongTypeRes.status, 401);
+
+    // 3. Concurrent duplicate refresh race -> atomic single winner (200) and loser rejected (401)
+    const [raceA, raceB] = await Promise.all([
+      request(app).post('/api/auth/refresh').set('Cookie', initialCookies),
+      request(app).post('/api/auth/refresh').set('Cookie', initialCookies),
+    ]);
+    assert.deepEqual([raceA.status, raceB.status].sort(), [200, 401]);
+
+    // 4. Fresh login -> logout with expired access token still clears DB session & cookie
+    const relogin = await request(app).post('/api/auth/login').send({
+      email: 'refresh.guard@example.com',
+      password: 'Password123',
+    });
+    assert.equal(relogin.status, 200);
+    const reloginCookies = relogin.headers['set-cookie'];
+
+    const expiredAccess = jwt.sign(
+      { sub: userId, roles: ['BUYER'], role: 'BUYER', tv: 0 },
+      process.env.JWT_SECRET,
+      { expiresIn: -10 }
+    );
+    const logoutWithExpiredAccess = await request(app)
+      .post('/api/auth/logout')
+      .set('Authorization', `Bearer ${expiredAccess}`)
+      .set('Cookie', reloginCookies);
+    assert.equal(logoutWithExpiredAccess.status, 200);
+    assert.ok(
+      logoutWithExpiredAccess.headers['set-cookie']?.some((c) => c.startsWith('refreshToken=;'))
+    );
+
+    const dbUserAfterLogout = await User.findById(userId).select('+refreshTokenHash');
+    assert.equal(dbUserAfterLogout.refreshTokenHash, null);
+
+    const refreshAfterLogout = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', reloginCookies);
+    assert.equal(refreshAfterLogout.status, 401);
+
+    // 5. Role & panel preservation across refresh for APPROVED SELLER + ADMIN + SUPER_ADMIN
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          roles: ['BUYER', 'SELLER'],
+          activeRole: 'SELLER',
+          activePanel: 'SELLER',
+          sellerStatus: 'APPROVED',
+        },
+      }
+    );
+    const sellerLogin = await request(app).post('/api/auth/login').send({
+      email: 'refresh.guard@example.com',
+      password: 'Password123',
+    });
+    assert.equal(sellerLogin.status, 200);
+    await User.updateOne(
+      { _id: userId },
+      { $set: { activeRole: 'SELLER', activePanel: 'SELLER', sellerStatus: 'APPROVED' } }
+    );
+    const sellerRefresh = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', sellerLogin.headers['set-cookie']);
+    assert.equal(sellerRefresh.status, 200);
+    assert.equal(sellerRefresh.body.data.user.activePanel, 'SELLER');
+    assert.deepEqual(sellerRefresh.body.data.user.roles, ['BUYER', 'SELLER']);
+
+    await User.create({
+      name: 'Refresh Admin Check',
+      email: 'refresh.admin@example.com',
+      password: 'Password123',
+      roles: ['BUYER', 'ADMIN'],
+      role: 'ADMIN',
+      isVerified: true,
+    });
+    const adminLogin = await request(app).post('/api/auth/login').send({
+      email: 'refresh.admin@example.com',
+      password: 'Password123',
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(adminLogin.body.data.user.activeRole, 'ADMIN');
+    const adminRefresh = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', adminLogin.headers['set-cookie']);
+    assert.equal(adminRefresh.status, 200);
+    assert.equal(adminRefresh.body.data.user.activeRole, 'ADMIN');
   });
 });

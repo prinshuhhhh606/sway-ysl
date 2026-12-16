@@ -152,6 +152,54 @@ router.get(
   sellerController.downloadMyKycDocument
 );
 
+// @desc    Protected role/approval/audit fields blocked from direct seller profile updates
+// @layer   Security Constant
+// @access  Internal
+// Ye field list client request se self-approval ya privilege escalation attempts block karne ke liye use hoti hai.
+const RESTRICTED_SELLER_FIELDS = [
+  'role',
+  'roles',
+  'approvalStatus',
+  'verificationStatus',
+  'isActive',
+  'isVerifiedSeller',
+  'businessVerified',
+  'suspensionStatus',
+  'resubmissionAllowed',
+  'approvedBy',
+  'approvedAt',
+  'rejectedBy',
+  'rejectedAt',
+  'suspendedBy',
+  'suspendedAt',
+];
+
+// @desc    Resubmit rejected seller verification application with updated details
+// @route   POST /api/seller/resubmit
+// @access  Private (Rejected Applicant)
+// Ye route seller module ke 'resubmitApplication' operation se related hai — rejected seller application ko corrective updates ke saath admin review ke liye dobara bhejta hai.
+router.post(
+  '/resubmit',
+  authenticate,
+  requireActiveAccount,
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
+  rejectRestrictedFields(...RESTRICTED_SELLER_FIELDS),
+  validate(updateSellerProfileSchema),
+  sellerController.resubmitApplication
+);
+
+// @desc    Submit suspension or rejection appeal message for admin review
+// @route   POST /api/seller/appeal
+// @access  Private (Rejected / Suspended Seller Applicant)
+// Ye route seller module ke 'submitAppeal' operation se related hai — suspended/rejected seller ki explanation appeal submit karta hai.
+router.post(
+  '/appeal',
+  authenticate,
+  requireActiveAccount,
+  authorizeRoles(USER_ROLES.BUYER, USER_ROLES.SELLER),
+  sellerController.submitAppeal
+);
+
 // @desc    Require authenticated SELLER owner or active SellerStaff member
 // @layer   Middleware
 // @access  Private (Seller / Staff)
@@ -216,6 +264,7 @@ router.get(
   '/store/analytics',
   authenticate,
   requireActiveAccount,
+  requireSellerPanel,
   resolveSellerTenant,
   requireSellerOrActiveStaff,
   requireApprovedSeller,
@@ -233,28 +282,6 @@ router.use(
   requireSellerPanel,
   authorizeRoles(USER_ROLES.SELLER)
 );
-
-// @desc    Protected role/approval/audit fields blocked from direct seller profile updates
-// @layer   Security Constant
-// @access  Internal
-// Ye field list client request se self-approval ya privilege escalation attempts block karne ke liye use hoti hai.
-const RESTRICTED_SELLER_FIELDS = [
-  'role',
-  'roles',
-  'approvalStatus',
-  'verificationStatus',
-  'isActive',
-  'isVerifiedSeller',
-  'businessVerified',
-  'suspensionStatus',
-  'resubmissionAllowed',
-  'approvedBy',
-  'approvedAt',
-  'rejectedBy',
-  'rejectedAt',
-  'suspendedBy',
-  'suspendedAt',
-];
 
 // @desc    Log out seller session and revoke refresh cookies
 // @route   POST /api/seller/logout
@@ -277,17 +304,6 @@ router.put(
   rejectRestrictedFields(...RESTRICTED_SELLER_FIELDS),
   validate(updateSellerProfileSchema),
   sellerController.updateProfile
-);
-
-// @desc    Resubmit rejected seller verification application with updated details
-// @route   POST /api/seller/resubmit
-// @access  Private (Rejected Seller)
-// Ye route seller module ke 'resubmitApplication' operation se related hai — rejected seller application ko corrective updates ke saath admin review ke liye dobara bhejta hai.
-router.post(
-  '/resubmit',
-  rejectRestrictedFields(...RESTRICTED_SELLER_FIELDS),
-  validate(updateSellerProfileSchema),
-  sellerController.resubmitApplication
 );
 
 // @desc    Upload seller profile avatar image
@@ -370,12 +386,6 @@ router.post('/2fa/disable', sellerController.disable2fa);
 // @access  Private (Seller)
 // Ye route seller module ke 'uploadKycDocument' operation se related hai — seller ke KYC ID document ko protected storage mein upload karta hai.
 router.post('/kyc-upload', uploadKycDocumentMiddleware, sellerController.uploadKycDocument);
-
-// @desc    Submit suspension or rejection appeal message for admin review
-// @route   POST /api/seller/appeal
-// @access  Private (Seller)
-// Ye route seller module ke 'submitAppeal' operation se related hai — suspended/rejected seller ki explanation appeal submit karta hai.
-router.post('/appeal', sellerController.submitAppeal);
 
 // @desc    Report suspicious buyer fraud or scam activity from seller account
 // @route   POST /api/seller/fraud-report

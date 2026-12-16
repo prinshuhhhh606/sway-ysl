@@ -26,6 +26,7 @@ const { Delivery, DELIVERY_STATUSES, DELIVERY_PAYMENT_STATUSES } = await import(
 const { Transaction, TRANSACTION_TYPES, TRANSACTION_STATUSES } = await import('../src/models/Transaction.js');
 const { PlatformReport } = await import('../src/models/PlatformReport.js');
 const { Conversation } = await import('../src/models/Conversation.js');
+const { Message } = await import('../src/models/Message.js');
 
 const SYSTEM_MONGOD = 'C:\\Program Files\\MongoDB\\Server\\8.0\\bin\\mongod.exe';
 const TEST_PORT = 27114;
@@ -516,12 +517,143 @@ describe('SWAYYSL Marketplace Integrity & Regression Fixes', () => {
       }),
     ]);
 
+    const switchDualToSeller = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${dualUser.token}`)
+      .send({ activeRole: 'SELLER' });
+    assert.equal(switchDualToSeller.status, 200);
+
     const ledgerRes = await request(app)
       .get('/api/payments/seller')
-      .set('Authorization', `Bearer ${dualUser.token}`);
+      .set('Authorization', `Bearer ${switchDualToSeller.body?.data?.accessToken || dualUser.token}`);
     assert.equal(ledgerRes.status, 200);
     const txs = ledgerRes.body.data.transactions || [];
     assert.equal(txs.length, 1);
     assert.equal(txs[0].type, TRANSACTION_TYPES.ORDER_PAYMENT);
+  });
+
+  it('supports cursor pagination (?before=) on conversation messages without duplicates and maintains participant isolation', async () => {
+    const seller = await createUserAndLogin({
+      name: 'Paged Chat Seller',
+      email: 'paged.chat.seller@test.in',
+      phone: '9826050011',
+      roles: [USER_ROLES.BUYER, USER_ROLES.SELLER],
+      activeRole: USER_ROLES.SELLER,
+      sellerStatus: SELLER_STATUSES.APPROVED,
+    });
+    const buyer = await createUserAndLogin({
+      name: 'Paged Chat Buyer',
+      email: 'paged.chat.buyer@test.in',
+      phone: '9826050012',
+    });
+    const outsider = await createUserAndLogin({
+      name: 'Paged Chat Outsider',
+      email: 'paged.chat.outsider@test.in',
+      phone: '9826050013',
+    });
+
+    const listing = await Listing.create({
+      sellerId: seller.user._id,
+      title: 'Paged Chat Monitor',
+      description: 'Cursor pagination listing test',
+      category: 'Electronics',
+      price: 18500,
+      location: { city: 'Indore', state: 'Madhya Pradesh', pincode: '452001' },
+      status: LISTING_STATUSES.ACTIVE,
+    });
+    const conv = await Conversation.create({
+      listingId: listing._id,
+      buyerId: buyer.user._id,
+      sellerId: seller.user._id,
+    });
+
+    const baseTime = Date.now() - 60000;
+    const seededMessages = Array.from({ length: 15 }, (_, idx) => ({
+      conversationId: conv._id,
+      senderId: idx % 2 === 0 ? buyer.user._id : seller.user._id,
+      receiverId: idx % 2 === 0 ? seller.user._id : buyer.user._id,
+      type: 'text',
+      text: `msg-${idx + 1}`,
+      createdAt: new Date(baseTime + idx * 1000),
+      updatedAt: new Date(baseTime + idx * 1000),
+    }));
+    await Message.insertMany(seededMessages);
+
+    // Non-participant must remain blocked (403)
+    const outsiderRes = await request(app)
+      .get(`/api/messages/${conv._id}?limit=10`)
+      .set('Authorization', `Bearer ${outsider.token}`);
+    assert.equal(outsiderRes.status, 403);
+
+    // Latest page returns newest 10 chronologically (msg-6 .. msg-15) with hasMore=true
+    const page1 = await request(app)
+      .get(`/api/messages/${conv._id}?limit=10`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(page1.status, 200);
+    assert.equal(page1.body.data.messages.length, 10);
+    assert.equal(page1.body.data.messages[0].text, 'msg-6');
+    assert.equal(page1.body.data.messages[9].text, 'msg-15');
+    assert.equal(page1.body.data.pagination.hasMore, true);
+    assert.equal(page1.body.data.pagination.total, 15);
+    assert.ok(page1.body.data.pagination.oldestCursor);
+
+    // Older slice using ?before=<oldestCursor> returns remaining 5 chronologically (msg-1 .. msg-5) with zero overlap
+    const page2 = await request(app)
+      .get(`/api/messages/${conv._id}?before=${encodeURIComponent(page1.body.data.pagination.oldestCursor)}&limit=10`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(page2.status, 200);
+    assert.equal(page2.body.data.messages.length, 5);
+    assert.equal(page2.body.data.messages[0].text, 'msg-1');
+    assert.equal(page2.body.data.messages[4].text, 'msg-5');
+    assert.equal(page2.body.data.pagination.hasMore, false);
+
+    const uniqueIds = new Set([
+      ...page1.body.data.messages.map((m) => String(m._id)),
+      ...page2.body.data.messages.map((m) => String(m._id)),
+    ]);
+    assert.equal(uniqueIds.size, 15);
+  });
+
+  it('rejects Socket.IO handshake when JWT tokenVersion becomes stale after tokenVersion increment', async () => {
+    const authUser = await createUserAndLogin({
+      name: 'Socket Version Guard User',
+      email: 'socket.tv.guard@test.in',
+      phone: '9826050014',
+    });
+
+    // Valid tokenVersion succeeds initially
+    const validSock = ioClient(serverUrl, {
+      auth: { token: authUser.token },
+      transports: ['websocket'],
+    });
+    await new Promise((resolve, reject) => {
+      validSock.on('connect', resolve);
+      validSock.on('connect_error', reject);
+    });
+    validSock.disconnect();
+
+    // Bump tokenVersion (e.g., password reset / global session invalidation)
+    await User.updateOne({ _id: authUser.user._id }, { $inc: { tokenVersion: 1 } });
+
+    const staleSock = ioClient(serverUrl, {
+      auth: { token: authUser.token },
+      transports: ['websocket'],
+    });
+    try {
+      const errMsg = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Expected stale Socket.IO handshake to fail')), 4000);
+        staleSock.on('connect', () => {
+          clearTimeout(timer);
+          reject(new Error('Stale Socket.IO connection unexpectedly succeeded'));
+        });
+        staleSock.on('connect_error', (err) => {
+          clearTimeout(timer);
+          resolve(err?.message || '');
+        });
+      });
+      assert.match(errMsg, /Session expired or invalidated/i);
+    } finally {
+      staleSock.disconnect();
+    }
   });
 });

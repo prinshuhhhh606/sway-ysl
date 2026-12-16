@@ -190,8 +190,19 @@ async function createSellerAndBuyer() {
     .send({ kycDecision: 'APPROVED', isVerifiedSeller: true });
   assert.equal(approveSeller.status, 200);
 
+  const sellerBaseToken = onboard.body.data.accessToken || sellerAuth.token;
+  const sellerActiveSwitch = await request(app)
+    .patch('/api/auth/active-role')
+    .set('Authorization', `Bearer ${sellerBaseToken}`)
+    .send({ activeRole: 'SELLER' });
+  assert.equal(sellerActiveSwitch.status, 200);
+
   return {
-    seller: { ...sellerAuth, user: onboard.body.data.user, token: onboard.body.data.accessToken || sellerAuth.token },
+    seller: {
+      ...sellerAuth,
+      user: sellerActiveSwitch.body?.data?.user || onboard.body.data.user,
+      token: sellerActiveSwitch.body?.data?.accessToken || sellerBaseToken,
+    },
     buyer: buyerAuth,
     superAdmin: { user: saLogin.body.data.user, token: saLogin.body.data.accessToken },
   };
@@ -246,7 +257,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
       .set('Authorization', `Bearer ${buyer.token}`)
       .send(requestBody);
     assert.equal(created.status, 201);
-    assert.equal(created.body.data.deal.status, 'PENDING_CONFIRMATION');
+    assert.equal(created.body.data.deal.status, 'NEGOTIATING');
 
     const duplicate = await request(app)
       .post('/api/deals')
@@ -283,7 +294,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
       .set('Authorization', `Bearer ${seller.token}`)
       .send({ agreedPrice: 450 });
     assert.equal(accepted.status, 200);
-    assert.equal(accepted.body.data.deal.status, 'CONFIRMED');
+    assert.equal(accepted.body.data.deal.status, 'SELLER_CONFIRMED');
     let unchangedListing = await Listing.findById(listing._id);
     assert.equal(unchangedListing.status, 'ACTIVE');
     assert.equal(unchangedListing.inventoryQuantity, 1);
@@ -294,7 +305,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
       .get(`/api/deals/conversation/${conversation._id}`)
       .set('Authorization', `Bearer ${buyer.token}`);
     assert.equal(buyerDeals.status, 200);
-    assert.equal(buyerDeals.body.data.deals[0].status, 'CONFIRMED');
+    assert.equal(buyerDeals.body.data.deals[0].status, 'SELLER_CONFIRMED');
 
     const buyerCompletion = await request(app)
       .patch(`/api/deals/${created.body.data.deal._id}/confirm`)
@@ -356,7 +367,14 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
       .set('Authorization', `Bearer ${buyer.token}`)
       .send({ agreedPrice: 710 });
     assert.equal(buyerAccepted.status, 200);
-    assert.equal(buyerAccepted.body.data.deal.status, 'CONFIRMED');
+    assert.equal(buyerAccepted.body.data.deal.status, 'NEGOTIATING');
+
+    const sellerFinalConfirm = await request(app)
+      .patch(`/api/deals/${sellerRequest.body.data.deal._id}/seller-confirm`)
+      .set('Authorization', `Bearer ${seller.token}`)
+      .send({ agreedPrice: 710 });
+    assert.equal(sellerFinalConfirm.status, 200);
+    assert.equal(sellerFinalConfirm.body.data.deal.status, 'SELLER_CONFIRMED');
 
     const rejectionContext = await createDealConversation({
       seller,
@@ -405,7 +423,7 @@ describe('Production Readiness — Security, Onboarding, Payments, Webhooks, RBA
       .send({ agreedPrice: 1100 });
     assert.equal(expiredAccept.status, 410);
     const expiredDeal = await Deal.findById(expiringRequest.body.data.deal._id);
-    assert.equal(expiredDeal.status, 'CANCELLED');
+    assert.equal(expiredDeal.status, 'EXPIRED');
   });
 
   // Yeh test case 'onboards unified USER via /api/seller/onboard without duplicating User records and bl' functionality test karne se related hai

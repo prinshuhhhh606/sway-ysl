@@ -30,6 +30,10 @@ export async function authenticate(req, _res, next) {
       return next(new ApiError(403, 'Your account has been suspended'));
     }
 
+    if (decoded.tv !== undefined && Number(decoded.tv) !== Number(user.tokenVersion ?? 0)) {
+      return next(new ApiError(401, 'Session expired or invalidated; please sign in again'));
+    }
+
     req.user = user;
     req.userRoles = user.getEffectiveRoles();
     req.activePanel = user.activePanel || ACTIVE_PANELS.CUSTOMER;
@@ -72,7 +76,9 @@ export async function optionalAuthenticate(req, _res, next) {
     if (!token) return next();
     const decoded = verifyAccessToken(token);
     const user = await User.findById(decoded.sub);
-    if (user && user.isActive) {
+    const isTokenCurrent =
+      decoded.tv === undefined || Number(decoded.tv) === Number(user.tokenVersion ?? 0);
+    if (user && user.isActive && isTokenCurrent) {
       req.user = user;
       req.userRoles = user.getEffectiveRoles();
     }

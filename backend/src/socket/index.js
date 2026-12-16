@@ -83,6 +83,13 @@ export function initSocket(server) {
     pingInterval: 20000,
   });
 
+  ioInstance.engine.on('connection_error', (err) => {
+    logger.warn('Socket.IO engine connection error', {
+      code: err.code,
+      message: err.message,
+    });
+  });
+
   // @desc    Authenticate incoming Socket.IO handshake token and attach userId + effective roles
   // @layer   Socket Auth Middleware
   // @access  Private
@@ -99,6 +106,9 @@ export function initSocket(server) {
       const user = await User.findById(decoded.sub);
       if (!user || !user.isActive) {
         return next(new Error('Invalid or inactive user'));
+      }
+      if (decoded.tv !== undefined && Number(decoded.tv) !== Number(user.tokenVersion ?? 0)) {
+        return next(new Error('Session expired or invalidated'));
       }
       socket.userId = user._id.toString();
       socket.userRoles = user.getEffectiveRoles();

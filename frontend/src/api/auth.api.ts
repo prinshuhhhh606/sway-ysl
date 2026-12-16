@@ -45,7 +45,31 @@ export const authApi = {
     location?: UserLocation;
   }) => apiClient.put<ApiEnvelope<{ user: User }>>('/users/profile', payload),
 
-  getBuyerDashboard: () => apiClient.get<ApiEnvelope<{ role: string; summary: Record<string, number> }>>('/users/buyer-dashboard'),
+  getBuyerDashboard: (options?: { full?: boolean; city?: string; skipCache?: boolean }) =>
+    apiClient.get<
+      ApiEnvelope<{
+        role: string;
+        summary: Record<string, number>;
+        overview?: {
+          conversations: import('../types/seller.types').ConversationItem[];
+          offers: import('../types/seller.types').OfferItem[];
+          orders: import('../types/seller.types').OrderItem[];
+          notifications: import('../types/seller.types').NotificationItem[];
+          wishlist: import('../types/seller.types').ListingItem[];
+          recentlyViewed: Array<{
+            listingId: import('../types/seller.types').ListingItem;
+            viewedAt: string;
+          }>;
+          recommendations: import('../types/seller.types').ListingItem[];
+        };
+      }>
+    >('/users/buyer-dashboard', {
+      params: {
+        ...(options?.full ? { full: '1' } : {}),
+        ...(options?.city ? { city: options.city } : {}),
+      },
+      headers: options?.skipCache ? { 'x-skip-cache': '1' } : undefined,
+    }),
 
   getSellerDashboard: () => apiClient.get<ApiEnvelope<{ role: string; summary: Record<string, number> }>>('/users/seller-dashboard'),
 

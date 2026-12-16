@@ -462,6 +462,27 @@ export function AdminSellerDetailsPage() {
               disabled={busy}
               onClick={() => {
                 if (reasonInput.trim().length < 3) {
+                  setErrorMsg('Please specify what additional documents or details are required (min 3 characters).');
+                  return;
+                }
+                void handleAction(
+                  () =>
+                    sellerApi.requestSellerInfoAdmin(seller._id, {
+                      reason: reasonInput.trim(),
+                    }),
+                  'Additional info request sent to applicant.'
+                );
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-amber-600 px-4 py-2.5 font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              <FileText className="h-4 w-4" /> Request Additional Info
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (reasonInput.trim().length < 3) {
                   setErrorMsg('Please enter a clear rejection reason (at least 3 characters).');
                   return;
                 }
@@ -494,23 +515,43 @@ export function AdminSellerDetailsPage() {
                 <RefreshCw className="h-4 w-4" /> Reactivate Seller
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  handleAction(
-                    () =>
-                      sellerApi.suspendAdminSeller(seller._id, {
-                        suspended: true,
-                        reason: reasonInput.trim() || 'Suspended by marketplace admin',
-                      }),
-                    'Seller suspended and selling privileges disabled.'
-                  )
-                }
-                className="flex w-full items-center justify-center gap-2 rounded-full bg-red-600 px-4 py-2.5 font-bold text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                <Ban className="h-4 w-4" /> Suspend Seller
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    handleAction(
+                      () =>
+                        sellerApi.suspendAdminSeller(seller._id, {
+                          suspended: true,
+                          reason: reasonInput.trim() || 'Suspended by marketplace admin',
+                        }),
+                      'Seller suspended and selling privileges disabled.'
+                    )
+                  }
+                  className="flex w-full items-center justify-center gap-2 rounded-full bg-red-600 px-4 py-2.5 font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  <Ban className="h-4 w-4" /> Suspend Seller Only
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    handleAction(
+                      () =>
+                        sellerApi.suspendAdminSeller(seller._id, {
+                          suspended: true,
+                          blocked: true,
+                          reason: reasonInput.trim() || 'Account blocked across marketplace by Admin',
+                        }),
+                      'User account blocked across both Buyer and Seller panels.'
+                    )
+                  }
+                  className="flex w-full items-center justify-center gap-2 rounded-full bg-rose-950 px-4 py-2.5 font-bold text-white hover:bg-black disabled:opacity-50"
+                >
+                  <Ban className="h-4 w-4" /> Block Account (All Access)
+                </button>
+              </>
             )}
           </div>
         </div>

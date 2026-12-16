@@ -14,7 +14,7 @@ import * as adminEnterpriseService from '../services/adminEnterprise.service.js'
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { ApiError } from '../utils/ApiError.js';
-import { SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
+import { ACTIVE_PANELS, SELLER_STATUSES, USER_ROLES, User } from '../models/User.js';
 import {
   SELLER_APPROVAL_STATUSES,
   SELLER_VERIFICATION_STATUSES,
@@ -200,6 +200,20 @@ const rejectSellerSchema = z.object({
   }),
 });
 
+// @desc    Validation schema for requesting additional KYC info or clarifications from seller applicant
+// @layer   Validator Schema
+// @access  Internal
+// Ye schema admin dwara seller se extra documents ya clarification maangte waqt mandatory instruction note validate karta hai.
+const requestSellerInfoSchema = z.object({
+  body: z.object({
+    reason: z
+      .string()
+      .trim()
+      .min(3, 'Please describe the additional information or document required')
+      .max(500),
+  }),
+});
+
 // @desc    Validation schema for suspending, blocking, or reviewing appeal of a seller account
 // @layer   Validator Schema
 // @access  Internal
@@ -326,7 +340,10 @@ async function applySellerApprovalState({
       { _id: userId },
       {
         $addToSet: { roles: { $each: [USER_ROLES.BUYER, USER_ROLES.SELLER] } },
-        $set: { sellerStatus: SELLER_STATUSES.APPROVED },
+        $set: {
+          sellerStatus: SELLER_STATUSES.APPROVED,
+          ...(dec === 'REACTIVATE' ? { isActive: true, suspensionReason: '' } : {}),
+        },
       }
     );
   } else if (suspended) {
@@ -337,15 +354,22 @@ async function applySellerApprovalState({
     seller.suspensionReason = reason || (blocked ? 'Blocked by Admin' : 'Suspended by Admin');
     seller.suspendedBy = actor._id;
     seller.suspendedAt = new Date();
-    await User.updateOne(
-      { _id: userId },
-      {
-        $set: {
-          sellerStatus: nextUserSellerStatus,
-          activeRole: USER_ROLES.BUYER,
-        },
-      }
-    );
+    const userUpdateOp = {
+      $set: {
+        sellerStatus: nextUserSellerStatus,
+        activeRole: USER_ROLES.BUYER,
+        activePanel: ACTIVE_PANELS.CUSTOMER,
+        ...(blocked
+          ? {
+              isActive: false,
+              suspensionReason: seller.suspensionReason,
+              refreshTokenHash: null,
+            }
+          : {}),
+      },
+      ...(blocked ? { $inc: { tokenVersion: 1 } } : {}),
+    };
+    await User.updateOne({ _id: userId }, userUpdateOp);
     await Listing.updateMany(
       { sellerId: seller.userId, status: 'ACTIVE' },
       {
@@ -376,6 +400,7 @@ async function applySellerApprovalState({
         $set: {
           sellerStatus: SELLER_STATUSES.REJECTED,
           activeRole: USER_ROLES.BUYER,
+          activePanel: ACTIVE_PANELS.CUSTOMER,
         },
       }
     );
@@ -395,9 +420,8 @@ async function applySellerApprovalState({
     );
   } else {
     nextUserSellerStatus = SELLER_STATUSES.PENDING_VERIFICATION;
-    seller.approvalStatus = underReview
-      ? SELLER_APPROVAL_STATUSES.UNDER_REVIEW
-      : SELLER_APPROVAL_STATUSES.PENDING;
+    seller.approvalStatus =
+      underReview || docsReq ? SELLER_APPROVAL_STATUSES.UNDER_REVIEW : SELLER_APPROVAL_STATUSES.PENDING;
     seller.isActive = false;
     await User.updateOne(
       { _id: userId },
@@ -469,10 +493,18 @@ async function applySellerApprovalState({
   await createNotification({
     userId,
     type: NOTIFICATION_TYPES.VERIFICATION_UPDATED,
-    title: approved ? 'Seller account approved!' : `Seller status updated: ${seller.approvalStatus}`,
+    title: approved
+      ? 'Seller account approved!'
+      : docsReq
+        ? 'Additional information required for seller application'
+        : blocked
+          ? 'Account & seller access blocked'
+          : `Seller status updated: ${seller.approvalStatus}`,
     body: approved
       ? 'Your seller account is approved. Start selling! Switch to Seller Dashboard anytime.'
-      : `Status: ${seller.approvalStatus}. ${seller.rejectionReason || ver.kycRejectionReason}`.trim(),
+      : docsReq
+        ? reason || 'Admin requested additional verification documents before approval.'
+        : `Status: ${seller.approvalStatus}. ${seller.rejectionReason || seller.suspensionReason || ver.kycRejectionReason}`.trim(),
     link: approved ? '/seller' : '/become-seller',
   });
 
@@ -492,7 +524,9 @@ async function applySellerApprovalState({
             ? 'Seller account suspended by Admin'
             : rejected
               ? 'Seller application rejected by Admin'
-              : `Verification updated: ${dec}`,
+              : docsReq
+                ? `Additional info requested: ${reason || 'Clarification required'}`
+                : `Verification updated: ${dec}`,
       actorId: actor._id,
     });
   }
@@ -514,21 +548,58 @@ async function applySellerApprovalState({
 const listSellersOrApplicationsHandler = asyncHandler(async (req, res) => {
   const statusFilter = String(req.query.status || 'ALL').trim().toUpperCase();
   const q = String(req.query.q || '').trim();
+  const fromDate = req.query.fromDate;
+  const toDate = req.query.toDate;
   const query = {};
   if (statusFilter && statusFilter !== 'ALL') {
-    query.approvalStatus =
-      statusFilter === 'PENDING_VERIFICATION' ? SELLER_APPROVAL_STATUSES.PENDING : statusFilter;
+    if (statusFilter === 'DOCUMENTS_REQUIRED') {
+      query.verificationStatus = SELLER_VERIFICATION_STATUSES.DOCUMENTS_REQUIRED;
+    } else if (statusFilter === 'BLOCKED') {
+      const blockedUsers = await User.find({ sellerStatus: SELLER_STATUSES.BLOCKED }).select('_id');
+      query.userId = { $in: blockedUsers.map((u) => u._id) };
+    } else {
+      query.approvalStatus =
+        statusFilter === 'PENDING_VERIFICATION' ? SELLER_APPROVAL_STATUSES.PENDING : statusFilter;
+    }
   }
+  const andConditions = [];
   if (q) {
     const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    query.$or = [
-      { displayName: rx },
-      { storeName: rx },
-      { businessName: rx },
-      { businessEmail: rx },
-      { phone: rx },
-      { city: rx },
-    ];
+    andConditions.push({
+      $or: [
+        { displayName: rx },
+        { storeName: rx },
+        { businessName: rx },
+        { businessEmail: rx },
+        { phone: rx },
+        { city: rx },
+      ],
+    });
+  }
+  if (fromDate || toDate) {
+    const range = {};
+    if (fromDate) {
+      const start = new Date(String(fromDate));
+      if (!Number.isNaN(start.getTime())) {
+        start.setUTCHours(0, 0, 0, 0);
+        range.$gte = start;
+      }
+    }
+    if (toDate) {
+      const end = new Date(String(toDate));
+      if (!Number.isNaN(end.getTime())) {
+        end.setUTCHours(23, 59, 59, 999);
+        range.$lte = end;
+      }
+    }
+    if (Object.keys(range).length > 0) {
+      andConditions.push({
+        $or: [{ submittedAt: range }, { createdAt: range }],
+      });
+    }
+  }
+  if (andConditions.length > 0) {
+    query.$and = andConditions;
   }
 
   const [sellers, verifications, stores, applications] = await Promise.all([
@@ -678,6 +749,26 @@ router.patch(
       isVerifiedSeller: false,
     });
     res.status(200).json(new ApiResponse(200, result, 'Seller application rejected'));
+  })
+);
+
+// @desc    Request additional KYC documents or clarifications from a pending seller applicant
+// @route   PATCH /api/admin/sellers/:id/request-info
+// @access  Private (Admin: VERIFY_SELLERS / MANAGE_USERS)
+// Ye route admin ko pending seller applicant se extra KYC proof ya clarification maangne aur notification bhejne deta hai.
+router.patch(
+  '/sellers/:id/request-info',
+  requireAdminPermission(ADMIN_PERMISSIONS.VERIFY_SELLERS, ADMIN_PERMISSIONS.MANAGE_USERS),
+  validate(requestSellerInfoSchema),
+  asyncHandler(async (req, res) => {
+    const result = await applySellerApprovalState({
+      actor: req.user,
+      idOrUserId: req.params.id,
+      decision: 'DOCUMENTS_REQUIRED',
+      reason: req.body.reason,
+      isVerifiedSeller: false,
+    });
+    res.status(200).json(new ApiResponse(200, result, 'Additional information requested from applicant'));
   })
 );
 

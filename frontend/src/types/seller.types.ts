@@ -705,6 +705,8 @@ export interface MessageItem {
   isRead: boolean;
   readAt?: string | null;
   createdAt: string;
+  localStatus?: 'sending' | 'sent' | 'failed';
+  localError?: string;
 }
 
 export type OrderStatus =
@@ -731,6 +733,11 @@ export type DeliveryMethodType =
   | 'MUTUAL_ARRANGEMENT';
 
 export type DeliveryVehicleType =
+  | 'BICYCLE'
+  | 'BIKE'
+  | 'SCOOTER'
+  | 'E_RICKSHAW'
+  | 'MINI_TRUCK'
   | 'TWO_WHEELER'
   | 'THREE_WHEELER'
   | 'MINI_PICKUP'
@@ -739,20 +746,61 @@ export type DeliveryVehicleType =
 export type DeliveryStatusType =
   | 'QUOTATION_PENDING'
   | 'QUOTATION_CONFIRMED'
+  | 'DELIVERY_REQUESTED'
+  | 'SELLER_ACCEPTED'
+  | 'SELLER_REJECTED'
+  | 'AWAITING_CUSTOMER_APPROVAL'
   | 'PAYMENT_PENDING'
+  | 'PAYMENT_VERIFIED'
   | 'PAYMENT_COMPLETED'
   | 'PENDING_ASSIGNMENT'
+  | 'DELIVERY_BOY_ASSIGNED'
   | 'RIDER_ASSIGNED'
+  | 'ASSIGNMENT_ACCEPTED'
   | 'RIDER_ACCEPTED'
+  | 'ASSIGNMENT_REJECTED'
+  | 'PICKUP_PENDING'
+  | 'PICKUP_IN_PROGRESS'
   | 'REACHED_PICKUP'
   | 'PICKED_UP'
+  | 'OUT_FOR_DELIVERY'
   | 'IN_TRANSIT'
+  | 'REACHED_CUSTOMER_LOCATION'
   | 'REACHED_DESTINATION'
   | 'DELIVERED'
+  | 'DELIVERY_FAILED'
   | 'FAILED'
   | 'CANCELLED'
   | 'REFUND_PENDING'
   | 'REFUNDED';
+
+export interface EligibleRiderSummary {
+  _id: string;
+  userId?: string;
+  fullName: string;
+  profileImage?: string;
+  maskedPhone?: string;
+  vehicleType: DeliveryVehicleType;
+  vehicleModel?: string;
+  registrationNumber: string;
+  maxWeightKg: number;
+  isVerified: boolean;
+  verificationStatus: string;
+  isOnline: boolean;
+  isAvailable: boolean;
+  completedDeliveries: number;
+  ratingAverage: number;
+  city: string;
+  distanceKm: number;
+}
+
+export interface AlternativeVehicleSuggestion {
+  vehicleType: DeliveryVehicleType;
+  name: string;
+  tagline?: string;
+  maxWeightKg: number;
+  availableRidersCount: number;
+}
 
 export interface DeliveryVehicleConfig {
   _id?: string;
@@ -772,6 +820,8 @@ export interface DeliveryVehicleConfig {
   supportedCities: string[];
   eligibleCategories?: string[];
   restrictedCategories?: string[];
+  isPrimaryVehicle?: boolean;
+  tagline?: string;
   isActive: boolean;
 }
 
@@ -819,7 +869,8 @@ export interface DeliveryQuotationResponse {
   serviceabilityError?: string;
   distanceKm: number;
   productAmount: number;
-  physicalSpecs: { weightKg: number; lengthCm: number; widthCm: number; heightCm: number };
+  preferredDeliveryTime?: string;
+  physicalSpecs: { weightKg: number; lengthCm: number; widthCm: number; heightCm: number; category?: string };
   pickup: {
     contactName: string;
     addressLine: string;
@@ -837,6 +888,7 @@ export interface DeliveryQuotationResponse {
     lat: number;
     lng: number;
   };
+  eligibleVehicles?: VehicleQuotationOption[];
   quotes: VehicleQuotationOption[];
 }
 
@@ -888,6 +940,14 @@ export interface DeliveryBookingItem {
   riderUserId?: string | null;
   deliveryMethod: DeliveryMethodType;
   vehicleType: DeliveryVehicleType;
+  preferredVehicle?: DeliveryVehicleType | null;
+  approvedVehicle?: DeliveryVehicleType | null;
+  proposedAlternativeVehicle?: DeliveryVehicleType | null;
+  vehicleProposalNote?: string;
+  vehicleApprovalStatus?: 'NOT_REQUIRED' | 'PENDING_CUSTOMER_APPROVAL' | 'APPROVED' | 'REJECTED';
+  sellerReviewStatus?: 'PENDING_REVIEW' | 'ACCEPTED' | 'REJECTED' | 'AWAITING_CUSTOMER_APPROVAL';
+  sellerRejectedReason?: string;
+  activeAssignmentId?: string | null;
   quotation: {
     distanceKm: number;
     estimatedMinutes: number;
@@ -922,6 +982,17 @@ export interface DeliveryBookingItem {
     lng?: number;
   };
   instructions?: string;
+  preferredDeliveryTime?: string;
+  packageSpecs?: { weightKg?: number; lengthCm?: number; widthCm?: number; heightCm?: number; category?: string };
+  sellerReadyAt?: string | null;
+  sellerReadyNote?: string;
+  assignedAt?: string | null;
+  assignedVehicle?: {
+    vehicleType?: string;
+    vehicleModel?: string;
+    registrationNumber?: string;
+    maxWeightKg?: number;
+  };
   paymentMethod: 'RAZORPAY' | 'COD_DELIVERY';
   paymentStatus: 'PENDING' | 'PROCESSING' | 'PAID' | 'FAILED' | 'REFUNDED';
   paidAmount?: number;

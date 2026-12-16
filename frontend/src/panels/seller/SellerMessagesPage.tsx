@@ -1,21 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   AlertTriangle,
   Archive,
+  ArrowDown,
+  ArrowLeft,
   Ban,
   Check,
   CheckCheck,
+  ChevronUp,
+  Clock,
   FileText,
   Flag,
   ImagePlus,
   Languages,
+  Loader2,
   MessageSquare,
   Mic,
   Pin,
+  RotateCcw,
   Search,
   Send,
   Settings2,
+  Smile,
   Square,
   Volume2,
   VolumeX,
@@ -27,7 +35,17 @@ import { useSellerSocket } from '../../context/SellerSocketContext';
 import { compressImageFile } from '../../utils/imageCompressor';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { DealConversationPanel } from '../../components/common/DealConversationPanel';
+import { ChatEmojiPicker } from '../../components/chat/ChatEmojiPicker';
+import {
+  formatChatDateSeparator,
+  formatMessageTime,
+  getMessageDayKey,
+  mergeUniqueMessages,
+  useSmartChatScroll,
+} from '../../components/chat/useSmartChat';
 import type { ConversationItem, MessageItem, OfferItem } from '../../types/seller.types';
+
+const PAGE_SIZE = 40;
 
 export function SellerMessagesPage() {
   const { user } = useAuth();
@@ -42,25 +60,36 @@ export function SellerMessagesPage() {
     onIncomingMessage,
     onDeliveryUpdated,
     onPinUpdated,
+    onOfferUpdated,
+    onDealUpdated,
   } = useSellerSocket();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activeConvId, setActiveConvId] = useState(searchParams.get('conversation') || '');
   const [activeConv, setActiveConv] = useState<ConversationItem | null>(null);
+  const [mobileShowThread, setMobileShowThread] = useState(Boolean(searchParams.get('conversation')));
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [offers, setOffers] = useState<OfferItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [oldestCursor, setOldestCursor] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadingThread, setLoadingThread] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [msgSearch, setMsgSearch] = useState('');
+  const [showMsgSearch, setShowMsgSearch] = useState(false);
+  const [showDealDrawer, setShowDealDrawer] = useState(true);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
 
   const [text, setText] = useState('');
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Quick Replies & Auto-FAQ
   const [quickReplies, setQuickReplies] = useState<Array<{ label: string; text: string }>>([]);
@@ -72,9 +101,66 @@ export function SellerMessagesPage() {
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportReason, setReportReason] = useState('');
   const [feedback, setFeedback] = useState('');
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+
   const activeConvIdRef = useRef(activeConvId);
   activeConvIdRef.current = activeConvId;
+  const msgSearchRef = useRef(msgSearch);
+  msgSearchRef.current = msgSearch;
+  const oldestCursorRef = useRef(oldestCursor);
+  oldestCursorRef.current = oldestCursor;
+  const socketRef = useRef(socket);
+  socketRef.current = socket;
+  const userIdRef = useRef(user?.id);
+  userIdRef.current = user?.id;
+
+  const loadOlderMessages = useCallback(async () => {
+    const convId = activeConvIdRef.current;
+    const cursor = oldestCursorRef.current;
+    if (!convId || !cursor || loadingOlder) return;
+
+    setLoadingOlder(true);
+    try {
+      const res = await sellerApi.getConversationMessages(convId, {
+        before: cursor,
+        limit: PAGE_SIZE,
+        search: msgSearchRef.current.trim() || undefined,
+      });
+      if (convId !== activeConvIdRef.current) return;
+      const older = res.data.data.messages || [];
+      const pag = res.data.data.pagination;
+      setHasMore(Boolean(pag?.hasMore));
+      setOldestCursor(pag?.oldestCursor || older[0]?.createdAt || null);
+      if (older.length > 0) {
+        preparePrependScroll();
+        setMessages((prev) => mergeUniqueMessages(prev, older, true));
+      }
+    } catch {
+      setFeedback('Could not load earlier messages.');
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [loadingOlder]);
+
+  const {
+    containerRef,
+    bottomAnchorRef,
+    newMessagesBelow,
+    showScrollBottomButton,
+    prepareInitialScroll,
+    prepareSendScroll,
+    preparePrependScroll,
+    notifyIncomingMessage,
+    scrollToBottom,
+    handleMediaLoad,
+    handleContainerScroll,
+  } = useSmartChatScroll({
+    messagesLength: messages.length,
+    activeConvId,
+    hasMore,
+    loadingOlder,
+    loadingThread,
+    onLoadOlder: loadOlderMessages,
+  });
 
   const loadConversations = useCallback(async () => {
     try {
@@ -95,27 +181,42 @@ export function SellerMessagesPage() {
   }, [showArchived, unreadOnly, searchQuery]);
 
   const loadMessages = useCallback(
-    async (convId: string) => {
+    async (convId: string, resetScroll = true) => {
       if (!convId) {
         setActiveConv(null);
         setMessages([]);
         setOffers([]);
+        setHasMore(false);
+        setOldestCursor(null);
         return;
       }
+      setLoadingThread(true);
       try {
         const res = await sellerApi.getConversationMessages(convId, {
-          search: msgSearch.trim() || undefined,
-          limit: 60,
+          search: msgSearchRef.current.trim() || undefined,
+          limit: PAGE_SIZE,
         });
+        if (convId !== activeConvIdRef.current) return;
+        const fetched = res.data.data.messages || [];
+        const pag = res.data.data.pagination;
+        if (resetScroll) prepareInitialScroll();
         setActiveConv(res.data.data.conversation);
-        setMessages(res.data.data.messages || []);
+        setMessages(mergeUniqueMessages([], fetched));
         setOffers(res.data.data.offers || []);
+        setHasMore(Boolean(pag?.hasMore));
+        setOldestCursor(pag?.oldestCursor || fetched[0]?.createdAt || null);
+        setConversations((prev) =>
+          prev.map((c) => (c._id === convId ? { ...c, unreadCount: 0 } : c))
+        );
+        socketRef.current?.emit('conversation:join', convId);
         refreshBadges();
       } catch {
         setMessages([]);
+      } finally {
+        setLoadingThread(false);
       }
     },
-    [msgSearch, refreshBadges]
+    [prepareInitialScroll, refreshBadges]
   );
 
   useEffect(() => {
@@ -130,39 +231,72 @@ export function SellerMessagesPage() {
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(loadConversations, 150);
+    const t = setTimeout(loadConversations, 120);
     return () => clearTimeout(t);
   }, [loadConversations]);
 
   useEffect(() => {
-    if (activeConvId) {
-      loadMessages(activeConvId);
-      socket?.emit('conversation:join', activeConvId);
-      return () => {
-        socket?.emit('conversation:leave', activeConvId);
-      };
+    const paramConv = searchParams.get('conversation');
+    if (paramConv && paramConv !== activeConvIdRef.current) {
+      setActiveConvId(paramConv);
+      setMobileShowThread(true);
     }
-  }, [activeConvId, loadMessages, socket]);
+  }, [searchParams]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+    if (activeConvId) {
+      loadMessages(activeConvId, true);
+      socketRef.current?.emit('conversation:join', activeConvId);
+      return () => {
+        socketRef.current?.emit('conversation:leave', activeConvId);
+      };
+    } else {
+      setActiveConv(null);
+      setMessages([]);
+      setOffers([]);
+      setHasMore(false);
+      setOldestCursor(null);
+    }
+  }, [activeConvId, msgSearch, loadMessages]);
+
+  useEffect(() => {
+    if (socket && activeConvId) {
+      socket.emit('conversation:join', activeConvId);
+    }
+  }, [socket, activeConvId]);
 
   useEffect(() => {
     const unsubMsg = onIncomingMessage((msg) => {
-      if (msg.conversationId === activeConvId) {
-        setMessages((prev) =>
-          prev.some((m) => m._id === msg._id) ? prev : [...prev, msg]
-        );
-        if (msg.receiverId === user?.id) {
+      if (msg.conversationId === activeConvIdRef.current) {
+        const isMine = msg.senderId === userIdRef.current;
+        notifyIncomingMessage(isMine);
+        setMessages((prev) => mergeUniqueMessages(prev, [msg]));
+        if (!isMine) {
           sellerApi.markMessageRead(msg._id).catch(() => null);
         }
       }
-      loadConversations();
+      setConversations((prev) => {
+        const idx = prev.findIndex((c) => c._id === msg.conversationId);
+        if (idx === -1) {
+          loadConversations();
+          return prev;
+        }
+        const target = prev[idx];
+        const updated = {
+          ...target,
+          lastMessageText: msg.text || target.lastMessageText,
+          lastMessageAt: msg.createdAt,
+          unreadCount:
+            msg.conversationId !== activeConvIdRef.current && msg.receiverId === userIdRef.current
+              ? (target.unreadCount || 0) + 1
+              : target.unreadCount,
+        };
+        return [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
+      });
     });
 
     const unsubDel = onDeliveryUpdated((u) => {
-      if (u.conversationId === activeConvId) {
+      if (u.conversationId === activeConvIdRef.current) {
         setMessages((prev) =>
           prev.map((m) =>
             m._id === u.messageId ? { ...m, deliveryStatus: u.deliveryStatus } : m
@@ -172,18 +306,30 @@ export function SellerMessagesPage() {
     });
 
     const unsubPin = onPinUpdated((u) => {
-      if (u.conversationId === activeConvId) {
+      if (u.conversationId === activeConvIdRef.current) {
         setMessages((prev) =>
           prev.map((m) => (m._id === u.messageId ? { ...m, pinned: u.pinned } : m))
         );
       }
     });
 
+    const unsubOffer = onOfferUpdated(() => {
+      const currentConv = activeConvIdRef.current;
+      if (currentConv) loadMessages(currentConv, false);
+    });
+
+    const unsubDeal = onDealUpdated((u) => {
+      const currentConv = activeConvIdRef.current;
+      if (currentConv && (!u.conversationId || u.conversationId === currentConv)) {
+        loadMessages(currentConv, false);
+      }
+    });
+
     const handleRead = (payload: { conversationId: string; readAt: string }) => {
-      if (payload.conversationId === activeConvId) {
+      if (payload.conversationId === activeConvIdRef.current) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.senderId === user?.id
+            m.senderId === userIdRef.current
               ? { ...m, isRead: true, deliveryStatus: 'READ', readAt: payload.readAt }
               : m
           )
@@ -196,49 +342,114 @@ export function SellerMessagesPage() {
       unsubMsg();
       unsubDel();
       unsubPin();
+      unsubOffer();
+      unsubDeal();
       socket?.off('message:read', handleRead);
     };
   }, [
-    activeConvId,
+    socket,
     onIncomingMessage,
     onDeliveryUpdated,
     onPinUpdated,
+    onOfferUpdated,
+    onDealUpdated,
+    notifyIncomingMessage,
     loadConversations,
-    socket,
-    user?.id,
+    loadMessages,
   ]);
+
+  const handleSelectConv = (convId: string) => {
+    setActiveConvId(convId);
+    setMobileShowThread(true);
+    setSearchParams({ conversation: convId });
+  };
 
   const handleTypingChange = (val: string) => {
     setText(val);
+    if (composerRef.current) {
+      composerRef.current.style.height = 'auto';
+      composerRef.current.style.height = `${Math.min(composerRef.current.scrollHeight, 112)}px`;
+    }
     if (activeConvId) {
       socket?.emit('typing', { conversationId: activeConvId, isTyping: val.trim().length > 0 });
     }
   };
 
-  const handleSendText = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeConvId || !text.trim() || sending) return;
+  const dispatchTextMessage = async (draftText: string, existingFailedId?: string) => {
+    if (!activeConvId || !draftText) return;
+    const tempId = existingFailedId || `temp-${Date.now()}`;
+    const optimisticMsg: MessageItem = {
+      _id: tempId,
+      conversationId: activeConvId,
+      senderId: user?.id || '',
+      receiverId: activeConv?.otherUser?.id || '',
+      type: 'text',
+      text: draftText,
+      deliveryStatus: 'SENT',
+      localStatus: 'sending',
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    prepareSendScroll();
+    setMessages((prev) => {
+      if (existingFailedId) {
+        return prev.map((m) =>
+          m._id === existingFailedId ? { ...m, localStatus: 'sending', localError: undefined } : m
+        );
+      }
+      return [...prev, optimisticMsg];
+    });
+    if (!existingFailedId) {
+      setText('');
+      if (composerRef.current) composerRef.current.style.height = 'auto';
+    }
+    setConversations((prev) => {
+      const idx = prev.findIndex((c) => c._id === activeConvId);
+      if (idx === -1) return prev;
+      const updated = {
+        ...prev[idx],
+        lastMessageText: draftText,
+        lastMessageAt: optimisticMsg.createdAt,
+      };
+      return [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
+    });
+    socket?.emit('typing', { conversationId: activeConvId, isTyping: false });
     setSending(true);
     try {
-      socket?.emit('typing', { conversationId: activeConvId, isTyping: false });
       const res = await sellerApi.sendMessage({
         conversationId: activeConvId,
-        text: text.trim(),
+        text: draftText,
       });
-      setMessages((prev) =>
-        prev.some((m) => m._id === res.data.data.message._id)
-          ? prev
-          : [...prev, res.data.data.message]
-      );
-      setText('');
-      loadConversations();
+      const confirmed = { ...res.data.data.message, localStatus: 'sent' as const };
+      setMessages((prev) => {
+        const cleaned = prev.filter((m) => m._id !== tempId);
+        return mergeUniqueMessages(cleaned, [confirmed]);
+      });
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
         'Failed to send message';
+      setMessages((prev) =>
+        prev.map((m) => (m._id === tempId ? { ...m, localStatus: 'failed', localError: msg } : m))
+      );
       setFeedback(msg);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSendText = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const draft = text.trim();
+    if (!activeConvId || !draft || sending) return;
+    await dispatchTextMessage(draft);
+  };
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSendText();
     }
   };
 
@@ -249,11 +460,12 @@ export function SellerMessagesPage() {
     try {
       const compressed = await compressImageFile(file);
       const up = await sellerApi.uploadChatImage(compressed);
+      prepareSendScroll();
       const res = await sellerApi.sendMessage({
         conversationId: activeConvId,
         imageUrl: up.data.data.url,
       });
-      setMessages((prev) => [...prev, res.data.data.message]);
+      setMessages((prev) => mergeUniqueMessages(prev, [res.data.data.message]));
       loadConversations();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Image upload failed');
@@ -269,12 +481,13 @@ export function SellerMessagesPage() {
     setSending(true);
     try {
       const up = await sellerApi.uploadChatDocument(file);
+      prepareSendScroll();
       const res = await sellerApi.sendMessage({
         conversationId: activeConvId,
         documentUrl: up.data.data.url,
         attachmentName: up.data.data.originalName || file.name,
       });
-      setMessages((prev) => [...prev, res.data.data.message]);
+      setMessages((prev) => mergeUniqueMessages(prev, [res.data.data.message]));
       loadConversations();
     } catch {
       setFeedback('Document upload failed (PDF/JPG/PNG/WebP max 8 MB).');
@@ -305,11 +518,12 @@ export function SellerMessagesPage() {
         const voiceFile = new File([blob], `voice-${Date.now()}.webm`, { type: 'audio/webm' });
         try {
           const up = await sellerApi.uploadChatVoice(voiceFile);
+          prepareSendScroll();
           const res = await sellerApi.sendMessage({
             conversationId: activeConvId,
             voiceUrl: up.data.data.url,
           });
-          setMessages((prev) => [...prev, res.data.data.message]);
+          setMessages((prev) => mergeUniqueMessages(prev, [res.data.data.message]));
           loadConversations();
         } catch {
           setFeedback('Voice upload failed.');
@@ -365,6 +579,7 @@ export function SellerMessagesPage() {
       await sellerApi.archiveConversation(activeConvId, !showArchived);
       setActiveConvId('');
       setActiveConv(null);
+      setMobileShowThread(false);
       loadConversations();
     } catch {
       setFeedback('Could not update archive status.');
@@ -374,7 +589,7 @@ export function SellerMessagesPage() {
   const handleBlockToggle = async () => {
     if (!activeConv) return;
     await sellerApi.blockConversation(activeConv._id, !activeConv.blockedByMe);
-    loadMessages(activeConv._id);
+    loadMessages(activeConv._id, false);
     loadConversations();
   };
 
@@ -388,15 +603,24 @@ export function SellerMessagesPage() {
   };
 
   const pinnedMessages = messages.filter((m) => m.pinned);
+  const isOtherOnline = activeConv?.otherUser?.id
+    ? onlineUserIds.has(activeConv.otherUser.id) || activeConv.otherUser.online
+    : false;
+  const lastSeenStr = activeConv?.otherUser?.id
+    ? lastSeenByUser[activeConv.otherUser.id] || activeConv.otherUser.lastSeenAt
+    : null;
+  const isTyping = activeConv?._id ? Boolean(typingByConversation[activeConv._id]) : false;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-3">
+      {/* Compact Header Bar */}
+      <div className="seller-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Buyer Messages &amp; Smart Inbox</h2>
-          <p className="text-sm text-slate-500">
-            Real-time Socket.IO chat, voice notes, document sharing, pinned messages, offers &amp;
-            anti-spam safety.
+          <h2 className="text-lg font-bold text-[var(--color-text)] sm:text-xl">
+            Buyer Messages &amp; Smart Inbox
+          </h2>
+          <p className="text-xs text-[var(--color-text-muted)]">
+            Real-time Socket.IO chat, voice notes, attachments, quick replies &amp; deal confirmations
           </p>
         </div>
 
@@ -404,29 +628,30 @@ export function SellerMessagesPage() {
           <button
             type="button"
             onClick={() => setFaqModalOpen(true)}
-            className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
+            className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
           >
-            <Settings2 className="h-4 w-4 text-orange-600" /> Quick Replies &amp; Auto-FAQ
+            <Settings2 className="h-3.5 w-3.5 text-orange-500" /> Quick Replies &amp; FAQ
           </button>
           <button
             type="button"
             onClick={() => setSoundEnabled(!soundEnabled)}
-            className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
+            title={soundEnabled ? 'Mute chat sound' : 'Enable chat sound'}
+            className="seller-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
           >
             {soundEnabled ? (
-              <Volume2 className="h-4 w-4 text-orange-600" />
+              <Volume2 className="h-3.5 w-3.5 text-orange-500" />
             ) : (
-              <VolumeX className="h-4 w-4 text-slate-400" />
+              <VolumeX className="h-3.5 w-3.5 text-[var(--color-text-subtle)]" />
             )}
-            <span>Sound</span>
+            <span className="hidden sm:inline">Sound</span>
           </button>
           <button
             type="button"
             onClick={() => setUnreadOnly((u) => !u)}
-            className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+            className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               unreadOnly
-                ? 'border-orange-500 bg-orange-50 text-orange-700'
-                : 'border-slate-200 bg-white text-slate-700'
+                ? 'border-orange-500 bg-orange-50 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]'
             }`}
           >
             Unread Only
@@ -436,31 +661,40 @@ export function SellerMessagesPage() {
             onClick={() => {
               setShowArchived((a) => !a);
               setActiveConvId('');
+              setMobileShowThread(false);
             }}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               showArchived
-                ? 'border-orange-500 bg-orange-50 text-orange-700'
-                : 'border-slate-200 bg-white text-slate-700'
+                ? 'border-orange-500 bg-orange-50 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]'
             }`}
           >
-            <Archive className="h-4 w-4" />
+            <Archive className="h-3.5 w-3.5" />
             <span>{showArchived ? 'Archived' : 'Archive'}</span>
           </button>
         </div>
       </div>
 
       {feedback && (
-        <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-2 text-xs font-semibold text-orange-800">
-          {feedback}
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-orange-500/30 bg-orange-500/10 px-4 py-2 text-xs font-semibold text-orange-700 dark:text-orange-300">
+          <span>{feedback}</span>
+          <button type="button" onClick={() => setFeedback('')} aria-label="Dismiss notice">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
-      <div className="seller-card grid h-[690px] overflow-hidden lg:grid-cols-12">
+      {/* Main Responsive Split Chat Container */}
+      <div className="seller-card grid h-[calc(100dvh-11.5rem)] min-h-[520px] max-h-[820px] overflow-hidden lg:grid-cols-12">
         {/* Conversation List */}
-        <div className="flex flex-col border-b border-slate-200 lg:col-span-4 lg:border-r lg:border-b-0">
-          <div className="border-b border-slate-100 p-3">
+        <div
+          className={`${
+            mobileShowThread ? 'hidden lg:flex' : 'flex'
+          } min-h-0 flex-col border-b border-[var(--color-border)] bg-[var(--color-sidebar)] lg:col-span-4 lg:border-r lg:border-b-0`}
+        >
+          <div className="shrink-0 border-b border-[var(--color-border)] p-3">
             <div className="relative">
-              <Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--color-text-subtle)]" />
               <input
                 type="text"
                 value={searchQuery}
@@ -471,11 +705,11 @@ export function SellerMessagesPage() {
             </div>
           </div>
 
-          <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+          <div className="min-h-0 flex-1 divide-y divide-[var(--color-border)] overflow-y-auto overscroll-contain">
             {conversations.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                <MessageSquare className="mx-auto h-8 w-8 text-slate-300" />
-                <p className="mt-2 font-semibold text-gray-800">No conversations</p>
+              <div className="p-8 text-center text-xs text-[var(--color-text-muted)]">
+                <MessageSquare className="mx-auto h-8 w-8 text-[var(--color-text-subtle)]" />
+                <p className="mt-2 font-semibold text-[var(--color-text)]">No conversations</p>
               </div>
             ) : (
               conversations.map((conv) => {
@@ -485,40 +719,55 @@ export function SellerMessagesPage() {
                   <button
                     key={conv._id}
                     type="button"
-                    onClick={() => setActiveConvId(conv._id)}
+                    onClick={() => handleSelectConv(conv._id)}
                     className={`flex w-full items-start gap-3 p-3.5 text-left transition ${
-                      isSelected ? 'bg-orange-50/70' : 'hover:bg-slate-50'
+                      isSelected
+                        ? 'bg-orange-500/12 dark:bg-orange-500/15'
+                        : 'hover:bg-[var(--color-surface-soft)]/55'
                     }`}
                   >
                     <div className="relative shrink-0">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-orange-100 text-xs font-bold text-orange-700">
-                        {conv.otherUser.name.slice(0, 2).toUpperCase()}
+                      <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-orange-500/15 text-xs font-bold text-orange-600 dark:text-orange-300">
+                        {conv.otherUser.profileImage ? (
+                          <img
+                            src={resolveMediaUrl(conv.otherUser.profileImage)}
+                            alt={conv.otherUser.name}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          conv.otherUser.name.slice(0, 2).toUpperCase()
+                        )}
                       </div>
                       <span
-                        className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full ring-2 ring-white ${
-                          isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                        className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--color-surface)] ${
+                          isOnline ? 'bg-emerald-500' : 'bg-slate-400'
                         }`}
                       />
                     </div>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-sm font-bold text-gray-900">
+                        <p className="truncate text-sm font-bold text-[var(--color-text)]">
                           {conv.otherUser.name}
                         </p>
+                        <span className="shrink-0 text-[10px] text-[var(--color-text-subtle)]">
+                          {formatMessageTime(conv.lastMessageAt)}
+                        </span>
+                      </div>
+                      <p className="truncate text-[11px] font-semibold text-orange-600 dark:text-orange-400">
+                        {conv.listing?.title}
+                      </p>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <p className="truncate text-xs text-[var(--color-text-muted)]">
+                          {conv.suspiciousFlagged ? '⚠️ ' : ''}
+                          {conv.lastMessageText}
+                        </p>
                         {conv.unreadCount > 0 && (
-                          <span className="rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          <span className="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
                             {conv.unreadCount}
                           </span>
                         )}
                       </div>
-                      <p className="truncate text-[11px] font-semibold text-orange-600">
-                        {conv.listing?.title}
-                      </p>
-                      <p className="mt-0.5 truncate text-xs text-slate-500">
-                        {conv.suspiciousFlagged ? '⚠️ ' : ''}
-                        {conv.lastMessageText}
-                      </p>
                     </div>
                   </button>
                 );
@@ -527,54 +776,115 @@ export function SellerMessagesPage() {
           </div>
         </div>
 
-        {/* Chat Thread */}
-        <div className="flex flex-col bg-slate-50/60 lg:col-span-8">
+        {/* Active Chat Thread */}
+        <div
+          className={`${
+            mobileShowThread ? 'flex' : 'hidden lg:flex'
+          } min-h-0 flex-col bg-[var(--color-surface)] lg:col-span-8`}
+        >
           {!activeConv ? (
-            <div className="m-auto p-8 text-center text-sm text-slate-500">
-              Select a conversation to view buyer enquiries and reply live.
+            <div className="m-auto flex flex-col items-center gap-2 p-8 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-orange-500/12 text-orange-500">
+                <MessageSquare className="h-6 w-6" />
+              </div>
+              <p className="text-sm font-bold text-[var(--color-text)]">Select a buyer enquiry</p>
+              <p className="max-w-xs text-xs text-[var(--color-text-muted)]">
+                Choose a conversation on the left to answer questions, accept offers, and confirm deals.
+              </p>
             </div>
           ) : (
             <>
-              {/* Header & Listing Strip */}
-              <div className="border-b border-slate-200 bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-bold text-gray-900">{activeConv.otherUser.name}</p>
-                    <p className="text-xs text-slate-500">
-                      {typingByConversation[activeConv._id]
-                        ? 'Typing...'
-                        : onlineUserIds.has(activeConv.otherUser.id) || activeConv.otherUser.online
-                          ? 'Online now'
-                          : lastSeenByUser[activeConv.otherUser.id] || activeConv.otherUser.lastSeenAt
-                            ? `Last seen ${new Date(
-                                lastSeenByUser[activeConv.otherUser.id] ||
-                                  activeConv.otherUser.lastSeenAt ||
-                                  ''
-                              ).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`
-                            : 'Offline'}{' '}
-                      {activeConv.otherUser.city ? `· ${activeConv.otherUser.city}` : ''}
-                    </p>
+              {/* Sticky Header & Offers/Pinned Strip */}
+              <div className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3 sm:px-4">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setMobileShowThread(false)}
+                      aria-label="Back to conversations"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-soft)] lg:hidden"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </button>
+                    <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[var(--color-border)] bg-orange-500/15">
+                      {activeConv.otherUser.profileImage ? (
+                        <img
+                          src={resolveMediaUrl(activeConv.otherUser.profileImage)}
+                          alt={activeConv.otherUser.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center text-xs font-bold text-orange-600">
+                          {activeConv.otherUser.name.slice(0, 2).toUpperCase()}
+                        </span>
+                      )}
+                      <span
+                        className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--color-surface)] ${
+                          isOtherOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                        }`}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className="truncate text-sm font-bold text-[var(--color-text)]">
+                          {activeConv.otherUser.name}
+                        </p>
+                        {activeConv.listing?._id && (
+                          <Link
+                            to={`/listings/${activeConv.listing._id}`}
+                            className="hidden truncate text-xs font-semibold text-orange-600 hover:underline dark:text-orange-400 sm:inline"
+                          >
+                            · {activeConv.listing.title} (₹
+                            {Number(activeConv.listing.price || 0).toLocaleString('en-IN')})
+                          </Link>
+                        )}
+                      </div>
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        {isTyping
+                          ? 'Typing...'
+                          : isOtherOnline
+                            ? 'Online now'
+                            : lastSeenStr
+                              ? `Last seen ${formatMessageTime(lastSeenStr)}`
+                              : 'Offline'}{' '}
+                        {activeConv.otherUser.city ? `· ${activeConv.otherUser.city}` : ''}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      value={msgSearch}
-                      onChange={(e) => setMsgSearch(e.target.value)}
-                      placeholder="Search in chat..."
-                      className="seller-input rounded-lg px-2.5 py-1 text-xs"
-                    />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeConv.listing?._id && (
+                      <button
+                        type="button"
+                        onClick={() => setShowDealDrawer((v) => !v)}
+                        className="seller-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                      >
+                        <span>Deals</span>
+                        <ChevronUp
+                          className={`h-3 w-3 transition-transform ${showDealDrawer ? '' : 'rotate-180'}`}
+                        />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowMsgSearch((v) => !v)}
+                      title="Search in chat"
+                      className="seller-btn-secondary inline-flex items-center rounded-lg p-1.5 text-xs font-semibold"
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={handleArchiveToggle}
-                      className="seller-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                      title="Archive conversation"
+                      className="seller-btn-secondary inline-flex items-center rounded-lg p-1.5 text-xs font-semibold"
                     >
                       <Archive className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={handleBlockToggle}
-                      className="seller-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-red-600"
+                      className="seller-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-red-600 dark:text-rose-400"
                     >
                       <Ban className="h-3.5 w-3.5" />
                       {activeConv.blockedByMe ? 'Unblock' : 'Block'}
@@ -582,15 +892,28 @@ export function SellerMessagesPage() {
                     <button
                       type="button"
                       onClick={() => setReportModalOpen(true)}
-                      className="seller-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                      title="Report user"
+                      className="seller-btn-secondary inline-flex items-center rounded-lg p-1.5 text-xs font-semibold text-amber-600"
                     >
                       <Flag className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
 
+                {showMsgSearch && (
+                  <div className="mt-2 border-t border-[var(--color-border)] pt-2">
+                    <input
+                      type="text"
+                      value={msgSearch}
+                      onChange={(e) => setMsgSearch(e.target.value)}
+                      placeholder="Search in chat..."
+                      className="seller-input w-full max-w-xs rounded-lg px-2.5 py-1 text-xs"
+                    />
+                  </div>
+                )}
+
                 {pinnedMessages.length > 0 && (
-                  <div className="mt-2 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+                  <div className="mt-2 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:bg-amber-500/15 dark:text-amber-300">
                     <Pin className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                     <span className="truncate font-semibold">
                       Pinned: {pinnedMessages[pinnedMessages.length - 1].text || 'Attachment'}
@@ -606,9 +929,9 @@ export function SellerMessagesPage() {
                       .map((o) => (
                         <div
                           key={o._id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50 px-3 py-2 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-500/30 bg-orange-50 px-3 py-2 text-xs dark:bg-orange-500/15"
                         >
-                          <span className="font-bold text-orange-900">
+                          <span className="font-bold text-orange-900 dark:text-orange-200">
                             Pending Offer: ₹{o.offeredPrice.toLocaleString('en-IN')}
                           </span>
                           <div className="flex gap-1.5">
@@ -617,7 +940,7 @@ export function SellerMessagesPage() {
                               onClick={() =>
                                 sellerApi
                                   .acceptOffer(o._id, { reserveListing: true })
-                                  .then(() => loadMessages(activeConv._id))
+                                  .then(() => loadMessages(activeConv._id, false))
                                   .catch(() => setFeedback('Could not accept offer right now.'))
                               }
                               className="rounded-lg bg-emerald-600 px-2.5 py-1 font-bold text-white"
@@ -629,7 +952,7 @@ export function SellerMessagesPage() {
                               onClick={() =>
                                 sellerApi
                                   .rejectOffer(o._id)
-                                  .then(() => loadMessages(activeConv._id))
+                                  .then(() => loadMessages(activeConv._id, false))
                                   .catch(() => setFeedback('Could not decline offer.'))
                               }
                               className="rounded-lg bg-red-600 px-2.5 py-1 font-bold text-white"
@@ -643,119 +966,205 @@ export function SellerMessagesPage() {
                 )}
               </div>
 
-              {activeConv.listing?._id && (
-                <DealConversationPanel
-                  conversation={activeConv}
-                  currentUser={user}
-                  offers={offers}
-                />
+              {activeConv.listing?._id && showDealDrawer && (
+                <div className="max-h-52 shrink-0 overflow-y-auto border-b border-[var(--color-border)]">
+                  <DealConversationPanel
+                    conversation={activeConv}
+                    currentUser={user}
+                    offers={offers}
+                  />
+                </div>
               )}
 
-              {/* Messages List */}
-              <div className="flex-1 space-y-3 overflow-y-auto p-4">
-                {messages.map((msg) => {
-                  const mine = msg.senderId === user?.id;
-                  return (
-                    <div key={msg._id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
-                      <div
-                        className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-2xs ${
-                          mine
-                            ? 'bg-orange-500 text-white'
-                            : 'border border-slate-200 bg-white text-gray-900'
-                        }`}
+              {/* Dedicated Scrollable Messages Viewport */}
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <div
+                  ref={containerRef}
+                  onScroll={handleContainerScroll}
+                  className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[var(--color-bg)]/45 p-4 dark:bg-[var(--color-surface-input)]"
+                >
+                  {hasMore && !loadingThread && (
+                    <div className="flex justify-center pb-1">
+                      <button
+                        type="button"
+                        disabled={loadingOlder}
+                        onClick={() => void loadOlderMessages()}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1 text-[11px] font-semibold text-[var(--color-text-muted)] shadow-2xs transition hover:border-orange-400 hover:text-[var(--color-text)] disabled:opacity-60"
                       >
-                        {msg.spamFlag && (
-                          <div className="mb-1.5 flex items-center gap-1 rounded-lg bg-red-600/90 px-2 py-1 text-[10px] font-bold text-white">
-                            <AlertTriangle className="h-3 w-3" /> Caution: {msg.suspiciousReason}
-                          </div>
+                        {loadingOlder ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" /> Loading older messages...
+                          </>
+                        ) : (
+                          'Load older messages'
                         )}
-                        {msg.imageUrl && (
-                          <img
-                            src={resolveMediaUrl(msg.imageUrl)}
-                            alt="Attachment"
-                            className="mb-2 max-h-56 rounded-xl object-cover"
-                          />
-                        )}
-                        {msg.voiceUrl && (
-                          <audio
-                            controls
-                            src={resolveMediaUrl(msg.voiceUrl)}
-                            className="mb-2 max-w-full"
-                          />
-                        )}
-                        {msg.documentUrl && (
-                          <a
-                            href={resolveMediaUrl(msg.documentUrl)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className={`mb-2 flex items-center gap-1.5 rounded-lg p-2 text-xs underline ${
-                              mine ? 'bg-orange-600 text-white' : 'bg-slate-100 text-gray-800'
-                            }`}
-                          >
-                            <FileText className="h-4 w-4" />
-                            <span>{msg.attachmentName || 'Document Attachment'}</span>
-                          </a>
-                        )}
-                        {msg.text && <p className="whitespace-pre-wrap">{msg.text}</p>}
-                        {msg.translatedText && (
-                          <p className="mt-1 border-t border-black/10 pt-1 text-xs opacity-90">
-                            {msg.translatedText}
-                          </p>
-                        )}
-                        <div
-                          className={`mt-1.5 flex items-center justify-end gap-2 text-[10px] ${
-                            mine ? 'text-orange-100' : 'text-slate-400'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handlePinToggle(msg._id)}
-                            title={msg.pinned ? 'Unpin' : 'Pin message'}
-                            className="hover:opacity-100"
-                          >
-                            <Pin className={`h-3 w-3 ${msg.pinned ? 'fill-current' : ''}`} />
-                          </button>
-                          {msg.text && (
-                            <button
-                              type="button"
-                              onClick={() => handleTranslate(msg._id)}
-                              title="Translate"
-                              className="hover:opacity-100"
-                            >
-                              <Languages className="h-3 w-3" />
-                            </button>
-                          )}
-                          <span>
-                            {new Date(msg.createdAt).toLocaleTimeString('en-IN', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                          {mine &&
-                            (msg.isRead || msg.deliveryStatus === 'READ' ? (
-                              <CheckCheck className="h-3.5 w-3.5" />
-                            ) : msg.deliveryStatus === 'DELIVERED' ? (
-                              <CheckCheck className="h-3.5 w-3.5 opacity-60" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            ))}
-                        </div>
-                      </div>
+                      </button>
                     </div>
-                  );
-                })}
-                <div ref={bottomRef} />
+                  )}
+
+                  {loadingThread ? (
+                    <div className="space-y-2.5 py-6 text-center text-xs text-[var(--color-text-muted)]">
+                      Loading conversation...
+                    </div>
+                  ) : (
+                    messages.map((msg, idx) => {
+                      const mine = msg.senderId === user?.id;
+                      const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                      const dayKey = getMessageDayKey(msg.createdAt);
+                      const prevDayKey = prevMsg ? getMessageDayKey(prevMsg.createdAt) : '';
+                      const showDateHeader = Boolean(dayKey && dayKey !== prevDayKey);
+
+                      return (
+                        <Fragment key={msg._id}>
+                          {showDateHeader && (
+                            <div className="flex justify-center py-1">
+                              <span className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-0.5 text-[10px] font-semibold text-[var(--color-text-muted)] shadow-2xs">
+                                {formatChatDateSeparator(msg.createdAt)}
+                              </span>
+                            </div>
+                          )}
+                          <div className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+                            <div
+                              className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm shadow-2xs sm:max-w-[74%] ${
+                                mine
+                                  ? 'rounded-br-sm bg-gradient-to-br from-orange-500 to-orange-600 text-white'
+                                  : 'rounded-bl-sm border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]'
+                              }`}
+                            >
+                              {msg.spamFlag && (
+                                <div className="mb-1.5 flex items-center gap-1 rounded-lg bg-red-600/90 px-2 py-1 text-[10px] font-bold text-white">
+                                  <AlertTriangle className="h-3 w-3" /> Caution: {msg.suspiciousReason}
+                                </div>
+                              )}
+                              {msg.imageUrl && (
+                                <img
+                                  src={resolveMediaUrl(msg.imageUrl)}
+                                  alt="Attachment"
+                                  onLoad={handleMediaLoad}
+                                  className="mb-2 max-h-56 rounded-xl object-cover"
+                                />
+                              )}
+                              {msg.voiceUrl && (
+                                <audio
+                                  controls
+                                  src={resolveMediaUrl(msg.voiceUrl)}
+                                  className="mb-2 max-w-full"
+                                />
+                              )}
+                              {msg.documentUrl && (
+                                <a
+                                  href={resolveMediaUrl(msg.documentUrl)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className={`mb-2 flex items-center gap-1.5 rounded-lg p-2 text-xs underline ${
+                                    mine
+                                      ? 'bg-orange-700/70 text-white'
+                                      : 'bg-[var(--color-surface-soft)] text-[var(--color-text)]'
+                                  }`}
+                                >
+                                  <FileText className="h-4 w-4 shrink-0" />
+                                  <span className="truncate">
+                                    {msg.attachmentName || 'Document Attachment'}
+                                  </span>
+                                </a>
+                              )}
+                              {msg.text && <p className="whitespace-pre-wrap break-words">{msg.text}</p>}
+                              {msg.translatedText && (
+                                <p className="mt-1 border-t border-white/20 pt-1 text-xs opacity-90">
+                                  {msg.translatedText}
+                                </p>
+                              )}
+
+                              {msg.localStatus === 'failed' && (
+                                <div className="mt-1.5 flex items-center gap-2 rounded-lg bg-red-900/40 px-2 py-1 text-[10px] font-semibold text-red-100">
+                                  <AlertCircle className="h-3 w-3 shrink-0" />
+                                  <span>Failed to send</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void dispatchTextMessage(msg.text, msg._id)}
+                                    className="inline-flex items-center gap-1 underline hover:text-white"
+                                  >
+                                    <RotateCcw className="h-2.5 w-2.5" /> Retry
+                                  </button>
+                                </div>
+                              )}
+
+                              <div
+                                className={`mt-1.5 flex items-center justify-end gap-2 text-[10px] ${
+                                  mine ? 'text-orange-100' : 'text-[var(--color-text-subtle)]'
+                                }`}
+                              >
+                                {!msg._id.startsWith('temp-') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePinToggle(msg._id)}
+                                    title={msg.pinned ? 'Unpin' : 'Pin message'}
+                                    className="opacity-80 hover:opacity-100"
+                                  >
+                                    <Pin className={`h-3 w-3 ${msg.pinned ? 'fill-current' : ''}`} />
+                                  </button>
+                                )}
+                                {msg.text && !msg._id.startsWith('temp-') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTranslate(msg._id)}
+                                    title="Translate"
+                                    className="opacity-80 hover:opacity-100"
+                                  >
+                                    <Languages className="h-3 w-3" />
+                                  </button>
+                                )}
+                                <span>{formatMessageTime(msg.createdAt)}</span>
+                                {mine &&
+                                  (msg.localStatus === 'sending' ? (
+                                    <Clock className="h-3 w-3 opacity-80" />
+                                  ) : msg.isRead || msg.deliveryStatus === 'READ' ? (
+                                    <CheckCheck className="h-3.5 w-3.5 text-emerald-200" />
+                                  ) : msg.deliveryStatus === 'DELIVERED' ? (
+                                    <CheckCheck className="h-3.5 w-3.5 opacity-70" />
+                                  ) : (
+                                    <Check className="h-3.5 w-3.5" />
+                                  ))}
+                              </div>
+                            </div>
+                          </div>
+                        </Fragment>
+                      );
+                    })
+                  )}
+                  {isTyping && (
+                    <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1 text-xs font-medium text-[var(--color-text-muted)]">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-orange-500" />
+                      {activeConv.otherUser.name} is typing...
+                    </div>
+                  )}
+                  <div ref={bottomAnchorRef} />
+                </div>
+
+                {/* Floating Smart-Scroll / New Messages Pill */}
+                {(showScrollBottomButton || newMessagesBelow > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom('smooth')}
+                    className="absolute right-4 bottom-3 z-20 inline-flex items-center gap-1.5 rounded-full bg-orange-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg transition hover:bg-orange-600"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                    {newMessagesBelow > 0
+                      ? `${newMessagesBelow} New Message${newMessagesBelow > 1 ? 's' : ''}`
+                      : 'Latest messages'}
+                  </button>
+                )}
               </div>
 
               {/* Quick Reply Chips */}
               {!activeConv.isBlocked && quickReplies.length > 0 && (
-                <div className="flex gap-1.5 overflow-x-auto border-t border-slate-200 bg-white px-3 py-2">
+                <div className="flex shrink-0 gap-1.5 overflow-x-auto border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
                   {quickReplies.map((qr, i) => (
                     <button
                       key={i}
                       type="button"
-                      onClick={() => setText(qr.text)}
-                      className="shrink-0 rounded-full border border-orange-200 bg-orange-50 px-3 py-1 text-[11px] font-semibold text-orange-800 hover:bg-orange-100"
+                      onClick={() => handleTypingChange(qr.text)}
+                      className="shrink-0 rounded-full border border-orange-500/30 bg-orange-500/10 px-3 py-1 text-[11px] font-semibold text-orange-700 hover:bg-orange-500/20 dark:text-orange-300"
                     >
                       {qr.label}
                     </button>
@@ -763,19 +1172,32 @@ export function SellerMessagesPage() {
                 </div>
               )}
 
-              {/* Composer */}
+              {/* Fixed Bottom Composer */}
               {activeConv.isBlocked ? (
-                <div className="border-t border-slate-200 bg-red-50 p-3 text-center text-xs font-semibold text-red-700">
+                <div className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-danger-bg)] p-3 text-center text-xs font-semibold text-[var(--color-danger-text)]">
                   Messaging is disabled in this blocked conversation.
                 </div>
               ) : (
                 <form
                   onSubmit={handleSendText}
-                  className="flex items-center gap-2 border-t border-slate-200 bg-white p-3"
+                  className="relative flex shrink-0 items-end gap-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] p-3"
                 >
+                  <ChatEmojiPicker
+                    open={emojiOpen}
+                    onClose={() => setEmojiOpen(false)}
+                    onSelect={(emoji) => handleTypingChange(`${text}${emoji}`)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEmojiOpen((v) => !v)}
+                    title="Emoji picker"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-orange-400 hover:text-orange-500"
+                  >
+                    <Smile className="h-4 w-4" />
+                  </button>
                   <label
                     title="Upload image"
-                    className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600"
+                    className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-orange-400 hover:text-orange-500"
                   >
                     <ImagePlus className="h-4 w-4" />
                     <input
@@ -787,7 +1209,7 @@ export function SellerMessagesPage() {
                   </label>
                   <label
                     title="Attach PDF or document"
-                    className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600"
+                    className="hidden h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-orange-400 hover:text-orange-500 sm:flex"
                   >
                     <FileText className="h-4 w-4" />
                     <input
@@ -803,26 +1225,28 @@ export function SellerMessagesPage() {
                     title={recording ? 'Stop & send voice note' : 'Record voice note'}
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
                       recording
-                        ? 'border-red-500 bg-red-500 text-white animate-pulse'
-                        : 'border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600'
+                        ? 'animate-pulse border-red-500 bg-red-500 text-white'
+                        : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-orange-400 hover:text-orange-500'
                     }`}
                   >
                     {recording ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                   </button>
-                  <input
-                    type="text"
+                  <textarea
+                    ref={composerRef}
+                    rows={1}
                     value={text}
                     onChange={(e) => handleTypingChange(e.target.value)}
-                    placeholder="Type a reply to the buyer..."
-                    className="seller-input flex-1 rounded-xl px-4 py-2.5 text-sm"
+                    onKeyDown={handleComposerKeyDown}
+                    placeholder="Type a reply (Enter to send, Shift+Enter for newline)..."
+                    className="seller-input min-h-[40px] max-h-28 flex-1 resize-none rounded-xl px-4 py-2 text-sm leading-5"
                   />
                   <button
                     type="submit"
                     disabled={sending || !text.trim()}
-                    className="seller-btn-primary inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold disabled:opacity-50"
+                    className="seller-btn-primary inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 text-xs font-bold disabled:opacity-50"
                   >
                     <Send className="h-4 w-4" />
-                    <span>Send</span>
+                    <span className="hidden sm:inline">Send</span>
                   </button>
                 </form>
               )}
@@ -833,15 +1257,15 @@ export function SellerMessagesPage() {
 
       {/* Quick Replies & Auto-FAQ Settings Modal */}
       {faqModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <form onSubmit={handleSaveFaqSettings} className="seller-card w-full max-w-lg space-y-4 p-6">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-gray-900">Quick Replies &amp; Auto-FAQ</h3>
+              <h3 className="text-lg font-bold text-[var(--color-text)]">Quick Replies &amp; Auto-FAQ</h3>
               <button type="button" onClick={() => setFaqModalOpen(false)}>
-                <X className="h-5 w-5 text-slate-400" />
+                <X className="h-5 w-5 text-[var(--color-text-muted)]" />
               </button>
             </div>
-            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 p-3 text-xs font-semibold">
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--color-border)] p-3 text-xs font-semibold text-[var(--color-text)]">
               <input
                 type="checkbox"
                 checked={autoFaqEnabled}
@@ -865,9 +1289,9 @@ export function SellerMessagesPage() {
       )}
 
       {reportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <form onSubmit={handleSubmitReport} className="seller-card w-full max-w-md space-y-4 p-6">
-            <h3 className="text-lg font-bold text-gray-900">Report User</h3>
+            <h3 className="text-lg font-bold text-[var(--color-text)]">Report User</h3>
             <textarea
               required
               minLength={5}

@@ -34,7 +34,7 @@ const router = Router();
 // @layer   Router Middleware
 // @access  Private (Active Authenticated Users)
 // Ye middleware customer routes par JWT auth aur active account check enforce karta hai.
-router.use(authenticate, requireActiveAccount, requireCustomerPanel);
+router.use(authenticate, requireActiveAccount);
 
 // @desc    Fetch listings saved to logged-in user's wishlist across marketplace roles
 // @route   GET /api/customer/wishlist
@@ -42,12 +42,16 @@ router.use(authenticate, requireActiveAccount, requireCustomerPanel);
 // Ye route customer module ke 'getWishlist' operation se related hai — logged-in user dwara favourited products seller details ke saath return karta hai bina non-buyer roles ko 403 diye.
 router.get(
   '/wishlist',
-  authorizeRoles(USER_ROLES.BUYER),
   asyncHandler(async (req, res) => {
     const items = await Listing.find({ favouritedBy: req.user._id })
+      .select(
+        'title price previousPrice originalPrice images status location.city condition category sellerId sellerProfileId isFeatured negotiable createdAt updatedAt'
+      )
       .sort({ updatedAt: -1 })
+      .limit(40)
       .populate('sellerId', 'name profileImage location.city')
-      .populate('sellerProfileId', 'displayName isVerifiedSeller ratingAverage ratingCount');
+      .populate('sellerProfileId', 'displayName isVerifiedSeller ratingAverage ratingCount')
+      .lean();
 
     res.status(200).json(new ApiResponse(200, { items }, 'Wishlist fetched'));
   })
@@ -76,7 +80,10 @@ router.use((req, res, next) => {
   if (isSharedAccountRoute) {
     return allowUnifiedProfileRoles(req, res, next);
   }
-  return requireBuyerOnlyRole(req, res, next);
+  return requireCustomerPanel(req, res, (panelErr) => {
+    if (panelErr) return next(panelErr);
+    return requireBuyerOnlyRole(req, res, next);
+  });
 });
 
 // @desc    Validation schema for adding a buyer shipping address
@@ -245,10 +252,12 @@ router.get(
 router.get(
   '/activity',
   asyncHandler(async (req, res) => {
-    const history = await BrowsingHistory.findOne({ userId: req.user._id }).populate({
-      path: 'recentlyViewed.listingId',
-      select: 'title price previousPrice originalPrice images status location.city condition category sellerId',
-    });
+    const history = await BrowsingHistory.findOne({ userId: req.user._id })
+      .populate({
+        path: 'recentlyViewed.listingId',
+        select: 'title price previousPrice originalPrice images status location.city condition category sellerId',
+      })
+      .lean();
     res.status(
       200
     ).json(new ApiResponse(200, { history: history || { recentlyViewed: [], searchHistory: [] } }, 'Customer activity fetched'));

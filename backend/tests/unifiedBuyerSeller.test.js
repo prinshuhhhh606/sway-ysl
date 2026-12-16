@@ -564,4 +564,249 @@ describe('Unified Buyer + Seller Account System', () => {
       .set('Authorization', `Bearer ${adminAuth.accessToken}`);
     assert.equal(buyerOnlyRoute.status, 403);
   });
+
+  // @desc    Verify Admin request-info (DOCUMENTS_REQUIRED), date range filtering, unauthorized admin block, and applicant resubmission
+  // @layer   Integration Test
+  // @access  Test Suite
+  // Ye test ensure karta hai ki Admin extra info request kar sake, date filter chale, unauthorized admin 403 mile, aur customer resubmit karke approve ho sake.
+  it('supports Admin request-info (DOCUMENTS_REQUIRED), submission date filtering, unauthorized admin guard & resubmission', async () => {
+    const buyerReg = await request(app).post('/api/auth/register').send({
+      name: 'Rohan Sharma',
+      email: 'rohan.reqinfo@example.com',
+      phone: '9826055544',
+      password: 'Password123',
+      location: { city: 'Ujjain', state: 'Madhya Pradesh', pincode: '456001' },
+    });
+    assert.equal(buyerReg.status, 201);
+    const buyerToken = buyerReg.body.data.accessToken;
+    const buyerId = buyerReg.body.data.user.id;
+
+    // Self role manipulation blocked
+    const selfPromoteRes = await request(app)
+      .put('/api/users/profile')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .send({ roles: ['BUYER', 'SELLER'], sellerStatus: 'APPROVED', activeRole: 'SELLER' });
+    assert.equal(selfPromoteRes.status, 403);
+
+    const applyRes = await request(app)
+      .post('/api/seller/apply')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .send({
+        fullName: 'Rohan Sharma',
+        mobile: '9826055544',
+        email: 'rohan.reqinfo@example.com',
+        sellerType: 'BUSINESS',
+        businessName: 'Sharma Electronics',
+        address: '21 Freeganj',
+        city: 'Ujjain',
+        state: 'Madhya Pradesh',
+        pincode: '456001',
+        documentType: 'PAN',
+        documentNumber: 'ABCDE7788K',
+        acceptTerms: true,
+      });
+    assert.equal(applyRes.status, 201);
+    const sellerProfileId = applyRes.body.data.seller.id || applyRes.body.data.seller._id;
+
+    // Admin WITHOUT VERIFY_SELLERS permission must be denied (403)
+    const readOnlyAdmin = await createAdminUserWithPermissions(
+      'readonly-admin@example.com',
+      ['READ_ONLY'],
+      USER_ROLES.ADMIN
+    );
+    const unauthorizedReqInfo = await request(app)
+      .patch(`/api/admin/sellers/${sellerProfileId}/request-info`)
+      .set('Authorization', `Bearer ${readOnlyAdmin.accessToken}`)
+      .send({ reason: 'Please upload GST certificate copy' });
+    assert.equal(unauthorizedReqInfo.status, 403);
+
+    // Authorized Admin requests additional info (DOCUMENTS_REQUIRED)
+    const verifyAdmin = await createAdminUserWithPermissions(
+      'verify-reqinfo@example.com',
+      ['VERIFY_SELLERS'],
+      USER_ROLES.ADMIN
+    );
+    const reqInfoRes = await request(app)
+      .patch(`/api/admin/sellers/${sellerProfileId}/request-info`)
+      .set('Authorization', `Bearer ${verifyAdmin.accessToken}`)
+      .send({ reason: 'Upload clear shop address bill and GSTIN proof' });
+    assert.equal(reqInfoRes.status, 200);
+    assert.equal(reqInfoRes.body.data.seller.verificationStatus, 'DOCUMENTS_REQUIRED');
+
+    // Date range & status filtering on /api/admin/sellers works
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const filteredList = await request(app)
+      .get('/api/admin/sellers')
+      .query({ status: 'DOCUMENTS_REQUIRED', fromDate: todayIso, toDate: todayIso })
+      .set('Authorization', `Bearer ${verifyAdmin.accessToken}`);
+    assert.equal(filteredList.status, 200);
+    assert.ok(filteredList.body.data.sellers.some((s) => s._id === sellerProfileId));
+
+    const futureList = await request(app)
+      .get('/api/admin/sellers')
+      .query({ status: 'DOCUMENTS_REQUIRED', fromDate: '2099-01-01', toDate: '2099-01-02' })
+      .set('Authorization', `Bearer ${verifyAdmin.accessToken}`);
+    assert.equal(futureList.status, 200);
+    assert.equal(futureList.body.data.sellers.length, 0);
+
+    // Customer submits updated documents while in DOCUMENTS_REQUIRED -> allowed cleanly
+    const resubmitDocRes = await request(app)
+      .post('/api/seller/apply')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .field('fullName', 'Rohan Sharma')
+      .field('mobile', '9826055544')
+      .field('email', 'rohan.reqinfo@example.com')
+      .field('sellerType', 'BUSINESS')
+      .field('businessName', 'Sharma Electronics')
+      .field('address', '21 Freeganj')
+      .field('city', 'Ujjain')
+      .field('state', 'Madhya Pradesh')
+      .field('pincode', '456001')
+      .field('documentType', 'GSTIN')
+      .field('documentNumber', '23ABCDE7788K1Z5')
+      .field('gstNumber', '23ABCDE7788K1Z5')
+      .field('acceptTerms', 'true')
+      .attach('document', TINY_PNG, 'gst.png');
+    assert.equal(resubmitDocRes.status, 201);
+    assert.equal(resubmitDocRes.body.data.seller.verificationStatus, 'PENDING');
+
+    const notif = await Notification.findOne({
+      userId: buyerId,
+      title: /Additional information required/i,
+    });
+    assert.ok(notif);
+  });
+
+  // @desc    Verify old seller-panel JWT blocked after suspension, account-wide BLOCKED invalidates tokenVersion & password reset revokes old JWTs
+  // @layer   Integration Test
+  // @access  Test Suite
+  // Ye test confirm karta hai ki seller-only suspension par buyer access bacha rahe, jabki BLOCKED ya password reset par saare purane JWT turant reject hon.
+  it('blocks stale seller JWT on seller-only SUSPENDED while tokenVersion invalidates old JWTs on BLOCKED and password reset', async () => {
+    const reg = await request(app).post('/api/auth/register').send({
+      name: 'Vikram Joshi',
+      email: 'vikram.token@example.com',
+      phone: '9826077766',
+      password: 'Password123',
+      location: { city: 'Ratlam', state: 'Madhya Pradesh', pincode: '457001' },
+    });
+    assert.equal(reg.status, 201);
+    const oldBuyerToken = reg.body.data.accessToken;
+    const userId = reg.body.data.user.id;
+
+    // Password reset bumps tokenVersion -> pre-existing oldBuyerToken must fail with 401
+    const forgotRes = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: 'vikram.token@example.com' });
+    assert.equal(forgotRes.status, 200);
+    const resetRes = await request(app)
+      .post('/api/auth/reset-password')
+      .send({ token: forgotRes.body.data.resetToken, password: 'NewPassword456' });
+    assert.equal(resetRes.status, 200);
+
+    const staleAfterReset = await request(app)
+      .get('/api/users/buyer-dashboard')
+      .set('Authorization', `Bearer ${oldBuyerToken}`);
+    assert.equal(staleAfterReset.status, 401);
+
+    // Fresh login succeeds -> Become a Seller -> Admin approves -> switch to SELLER panel token
+    const freshLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'vikram.token@example.com', password: 'NewPassword456' });
+    assert.equal(freshLogin.status, 200);
+    const buyerSessionToken = freshLogin.body.data.accessToken;
+
+    const applyRes = await request(app)
+      .post('/api/seller/apply')
+      .set('Authorization', `Bearer ${buyerSessionToken}`)
+      .send({
+        fullName: 'Vikram Joshi',
+        mobile: '9826077766',
+        email: 'vikram.token@example.com',
+        sellerType: 'INDIVIDUAL',
+        address: 'Station Road',
+        city: 'Ratlam',
+        state: 'Madhya Pradesh',
+        pincode: '457001',
+        documentType: 'PAN',
+        documentNumber: 'WXYZP1234L',
+        acceptTerms: true,
+      });
+    assert.equal(applyRes.status, 201);
+    const sellerProfileId = applyRes.body.data.seller.id || applyRes.body.data.seller._id;
+
+    const verifyAdmin = await createAdminUserWithPermissions(
+      'block-admin@example.com',
+      ['VERIFY_SELLERS', 'MANAGE_USERS'],
+      USER_ROLES.ADMIN
+    );
+    const approveRes = await request(app)
+      .patch(`/api/admin/sellers/${sellerProfileId}/approve`)
+      .set('Authorization', `Bearer ${verifyAdmin.accessToken}`)
+      .send({ isVerifiedSeller: true });
+    assert.equal(approveRes.status, 200);
+
+    const switchRes = await request(app)
+      .patch('/api/auth/active-role')
+      .set('Authorization', `Bearer ${buyerSessionToken}`)
+      .send({ activeRole: USER_ROLES.SELLER });
+    assert.equal(switchRes.status, 200);
+    const capturedSellerJwt = switchRes.body.data.accessToken;
+
+    // Seller-only suspension: stale SELLER JWT blocked from ALL seller endpoints (403) while Buyer endpoints still return 200
+    const suspendSellerOnly = await request(app)
+      .patch(`/api/admin/sellers/${sellerProfileId}/suspend`)
+      .set('Authorization', `Bearer ${verifyAdmin.accessToken}`)
+      .send({ suspended: true, blocked: false, reason: 'Seller KYC audit hold' });
+    assert.equal(suspendSellerOnly.status, 200);
+
+    const staleSellerDash = await request(app)
+      .get('/api/seller/dashboard')
+      .set('Authorization', `Bearer ${capturedSellerJwt}`);
+    assert.equal(staleSellerDash.status, 403);
+
+    const staleSellerProfile = await request(app)
+      .get('/api/seller/profile')
+      .set('Authorization', `Bearer ${capturedSellerJwt}`);
+    assert.equal(staleSellerProfile.status, 403);
+
+    const buyerStillOk = await request(app)
+      .get('/api/users/buyer-dashboard')
+      .set('Authorization', `Bearer ${buyerSessionToken}`);
+    assert.equal(buyerStillOk.status, 200);
+
+    // Account-wide BLOCKED: sets isActive=false, sellerStatus=BLOCKED, increments tokenVersion -> old JWT rejected immediately on BOTH Buyer & Seller
+    const blockAccount = await request(app)
+      .patch(`/api/admin/sellers/${sellerProfileId}/suspend`)
+      .set('Authorization', `Bearer ${verifyAdmin.accessToken}`)
+      .send({ suspended: true, blocked: true, reason: 'Severe fraud violation' });
+    assert.equal(blockAccount.status, 200);
+
+    const dbBlocked = await User.findById(userId);
+    assert.equal(dbBlocked.isActive, false);
+    assert.equal(dbBlocked.sellerStatus, SELLER_STATUSES.BLOCKED);
+    assert.ok(dbBlocked.tokenVersion >= 2);
+
+    const blockedBuyerCall = await request(app)
+      .get('/api/users/buyer-dashboard')
+      .set('Authorization', `Bearer ${buyerSessionToken}`);
+    assert.ok([401, 403].includes(blockedBuyerCall.status));
+
+    const blockedRelogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'vikram.token@example.com', password: 'NewPassword456' });
+    assert.equal(blockedRelogin.status, 403);
+
+    // Admin reactivates -> account restores both Buyer + Seller privileges cleanly on fresh login
+    const reactivateRes = await request(app)
+      .patch(`/api/admin/sellers/${sellerProfileId}/reactivate`)
+      .set('Authorization', `Bearer ${verifyAdmin.accessToken}`)
+      .send({ reason: 'Audit cleared' });
+    assert.equal(reactivateRes.status, 200);
+
+    const reloginAfterReactivate = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'vikram.token@example.com', password: 'NewPassword456' });
+    assert.equal(reloginAfterReactivate.status, 200);
+    assert.equal(reloginAfterReactivate.body.data.user.sellerStatus, SELLER_STATUSES.APPROVED);
+  });
 });

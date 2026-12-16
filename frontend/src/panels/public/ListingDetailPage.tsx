@@ -33,6 +33,7 @@ import { ListingDetailSkeleton } from '../../components/common/SkeletonLoader';
 import { openRazorpayCheckout } from '../../utils/razorpayCheckout';
 import { resolveMediaUrl } from '../../utils/mediaUrl';
 import { usePageMeta } from '../../utils/usePageMeta';
+import { prefetchRoute } from '../../utils/routeLoaders';
 import type {
   DeliveryVehicleConfig,
   DeliveryVehicleType,
@@ -90,6 +91,11 @@ export function ListingDetailPage() {
   useEffect(() => {
     setImgFailed(false);
   }, [id, activeImgIdx]);
+
+  useEffect(() => {
+    prefetchRoute('/buyer/messages');
+    prefetchRoute('/buyer/delivery');
+  }, []);
 
   useEffect(() => {
     if (!id) return;
@@ -179,11 +185,7 @@ export function ListingDetailPage() {
       );
       const convId = res.data.data?.conversation?._id;
       setEnquiryText('');
-      setFeedback('Enquiry sent! Opening your Buyer Hub chat...');
-      setTimeout(
-        () => navigate(convId ? `/buyer/messages?conversation=${convId}` : '/buyer/messages'),
-        700
-      );
+      navigate(convId ? `/buyer/messages?conversation=${convId}` : '/buyer/messages');
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -620,10 +622,11 @@ export function ListingDetailPage() {
                     <button
                       type="submit"
                       disabled={sendingEnquiry}
+                      onMouseEnter={() => prefetchRoute('/buyer/messages')}
                       className="btn-primary inline-flex items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold"
                     >
                       <MessageSquare className="h-4 w-4" />
-                      <span>{sendingEnquiry ? 'Sending...' : 'Send Enquiry'}</span>
+                      <span>{sendingEnquiry ? 'Opening Chat...' : 'Chat Now'}</span>
                     </button>
                     {(listing.negotiable || listing.priceType === 'Negotiable') && !isReserved && (
                       <button

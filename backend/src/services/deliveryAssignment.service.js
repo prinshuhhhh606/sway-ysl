@@ -2,11 +2,12 @@ import { Delivery, DELIVERY_STATUSES, DELIVERY_PAYMENT_STATUSES } from '../model
 import { DeliveryBoy, RIDER_VERIFICATION_STATUSES } from '../models/DeliveryBoy.js';
 import { DeliveryPricing } from '../models/DeliveryPricing.js';
 import { Listing } from '../models/Listing.js';
+import { RIDER_STATUSES, User, USER_ROLES } from '../models/User.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { JOB_TYPES } from '../models/ScheduledJob.js';
 import { createNotification } from './notification.service.js';
 import { cancelEntityJobs, enqueueScheduledJob } from './jobQueue.service.js';
-import { emitAdminEvent, emitToUser } from '../socket/index.js';
+import { emitAdminEvent, emitToDelivery, emitToUser } from '../socket/index.js';
 import {
   haversineDistanceKm,
   normalizeCityName,
@@ -23,7 +24,7 @@ export async function findNearestEligibleRider({ delivery, excludeRiderIds = [] 
     DeliveryPricing.findOne({ key: 'GLOBAL' }),
   ]);
 
-  const physicalSpecs = resolveProductPhysicalSpecs(listing || {});
+  const physicalSpecs = resolveProductPhysicalSpecs(listing || {}, 1, delivery.packageSpecs || {});
   const maxRadiusKm = Number(pricingCfg?.riderSearchRadiusKm || 35);
 
   const busyAssignedRiderIds = await Delivery.distinct('riderId', {
@@ -32,6 +33,7 @@ export async function findNearestEligibleRider({ delivery, excludeRiderIds = [] 
       $in: [
         DELIVERY_STATUSES.RIDER_ASSIGNED,
         DELIVERY_STATUSES.RIDER_ACCEPTED,
+        DELIVERY_STATUSES.PICKUP_IN_PROGRESS,
         DELIVERY_STATUSES.REACHED_PICKUP,
         DELIVERY_STATUSES.PICKED_UP,
         DELIVERY_STATUSES.IN_TRANSIT,
@@ -48,6 +50,7 @@ export async function findNearestEligibleRider({ delivery, excludeRiderIds = [] 
 
   const candidates = await DeliveryBoy.find({
     verificationStatus: RIDER_VERIFICATION_STATUSES.APPROVED,
+    userId: { $ne: null },
     vehicleType: delivery.vehicleType,
     isOnline: true,
     isAvailable: true,
@@ -56,12 +59,27 @@ export async function findNearestEligibleRider({ delivery, excludeRiderIds = [] 
     _id: { $nin: excludedIds },
   });
 
+  // Verify User account actually holds active RIDER role and is not pending/rejected/suspended
+  const candidateUserIds = candidates.map((r) => r.userId).filter(Boolean);
+  const eligibleUsers = candidateUserIds.length
+    ? await User.find({
+        _id: { $in: candidateUserIds },
+        isActive: true,
+        riderStatus: { $nin: [RIDER_STATUSES.PENDING, RIDER_STATUSES.REJECTED, RIDER_STATUSES.SUSPENDED] },
+        $or: [{ roles: USER_ROLES.RIDER }, { role: USER_ROLES.RIDER }],
+      }).distinct('_id')
+    : [];
+  const eligibleUserSet = new Set(eligibleUsers.map((id) => id.toString()));
+
   const pickupLat = delivery.pickup?.lat;
   const pickupLng = delivery.pickup?.lng;
   const pickupCityNorm = normalizeCityName(delivery.pickup?.city || '');
 
   const scored = candidates
     .map((rider) => {
+      if (!rider.userId || !eligibleUserSet.has(rider.userId.toString())) {
+        return null;
+      }
       const cap = rider.dimensionsCapacity;
       if (cap) {
         const sortedItemDims = [
@@ -104,10 +122,15 @@ export async function findNearestEligibleRider({ delivery, excludeRiderIds = [] 
         return null;
       }
 
-      return { rider, distanceKm: distKm };
+      const priorityScore = Number(rider.ratingAverage || 5) * 10 + Math.min(50, Number(rider.completedDeliveries || 0));
+      return { rider, distanceKm: distKm, priorityScore };
     })
     .filter(Boolean)
-    .sort((a, b) => a.distanceKm - b.distanceKm);
+    .sort((a, b) => {
+      const distDiff = a.distanceKm - b.distanceKm;
+      if (Math.abs(distDiff) > 0.5) return distDiff;
+      return b.priorityScore - a.priorityScore;
+    });
 
   return scored[0] || null;
 }
@@ -185,6 +208,16 @@ export async function dispatchDeliveryToNextRider(deliveryId, { note = '', exclu
       deliveryId: delivery._id.toString(),
       status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
     });
+    const failedPayload = {
+      deliveryId: delivery._id.toString(),
+      bookingNumber: delivery.bookingNumber,
+      status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+      vehicleType: delivery.vehicleType,
+      reason: 'No matching verified online rider available right now',
+    };
+    emitToDelivery(delivery._id, 'delivery:assignment-failed', failedPayload);
+    emitToUser(delivery.buyerId, 'delivery:assignment-failed', failedPayload);
+    emitToUser(delivery.sellerId, 'delivery:assignment-failed', failedPayload);
     emitAdminEvent('DELIVERY_PENDING_ASSIGNMENT', {
       deliveryId: delivery._id.toString(),
       bookingNumber: delivery.bookingNumber,
@@ -265,6 +298,20 @@ export async function dispatchDeliveryToNextRider(deliveryId, { note = '', exclu
     deliveryId: delivery._id.toString(),
     status: DELIVERY_STATUSES.RIDER_ASSIGNED,
   });
+  const offeredPayload = {
+    deliveryId: delivery._id.toString(),
+    bookingNumber: delivery.bookingNumber,
+    status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+    vehicleType: delivery.vehicleType,
+    riderId: rider._id.toString(),
+    riderUserId: rider.userId.toString(),
+    riderName: rider.fullName,
+    expiresAt,
+  };
+  emitToDelivery(delivery._id, 'delivery:rider-assigned', offeredPayload);
+  emitToUser(delivery.buyerId, 'delivery:rider-assigned', offeredPayload);
+  emitToUser(delivery.sellerId, 'delivery:rider-assigned', offeredPayload);
+  emitToUser(rider.userId, 'delivery:rider-assigned', offeredPayload);
 
   return updated;
 }

@@ -18,6 +18,10 @@ if (process.env.NODE_ENV !== 'production' || process.env.FORCE_PUBLIC_DNS === 't
 // Ye function server module ke 'bootstrap' operation se related hai — MongoDB connect karke Express app, Socket.IO gateway aur background job worker start karta hai.
 async function bootstrap() {
   const bootStart = performance.now();
+  logger.info('Bootstrapping SWAYYSL backend...', {
+    port: env.port,
+    env: env.nodeEnv,
+  });
 
   // Connect to MongoDB in parallel with importing Express routes & services
   const [
@@ -55,6 +59,15 @@ async function bootstrap() {
 
   initSocket(server);
   startJobWorker(30000);
+
+  server.on('error', (err) => {
+    logger.error('HTTP server failed to bind port', {
+      port: env.port,
+      code: err?.code,
+      error: err?.message || String(err),
+    });
+    process.exit(1);
+  });
 
   // @desc    Bind HTTP server to configured port on 0.0.0.0 and log startup latency
   // @layer   Server Lifecycle

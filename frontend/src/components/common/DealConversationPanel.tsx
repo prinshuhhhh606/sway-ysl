@@ -26,12 +26,12 @@ function statusStyle(status: DealStatus) {
     status === 'CONFIRMED' ||
     status === 'COMPLETED'
   ) {
-    return 'bg-emerald-50 text-emerald-700';
+    return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300';
   }
   if (status === 'REJECTED' || status === 'CANCELLED') {
-    return 'bg-slate-100 text-slate-600';
+    return 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-[var(--color-text-muted)]';
   }
-  return 'bg-amber-50 text-amber-700';
+  return 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300';
 }
 
 export function DealConversationPanel({
@@ -243,7 +243,7 @@ export function DealConversationPanel({
       : 0;
 
   return (
-    <section className="border-b border-slate-100 bg-white px-4 py-3">
+    <section className="border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[var(--color-text)]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-bold text-slate-800">Deal confirmation</h3>
@@ -297,7 +297,7 @@ export function DealConversationPanel({
             return (
               <article
                 key={deal._id}
-                className="rounded-xl border border-slate-200 bg-slate-50 p-3"
+                className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/55 p-3 dark:bg-[var(--color-surface-input)]"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -454,7 +454,7 @@ export function DealConversationPanel({
               event.preventDefault();
               void requestConfirmation();
             }}
-            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
+            className="w-full max-w-md rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 text-[var(--color-text)] shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3">
               <div>

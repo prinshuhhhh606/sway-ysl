@@ -110,12 +110,13 @@ export function resolveCoordinates(loc = {}, label = 'Location') {
   throw new ApiError(400, `${label} requires valid GPS coordinates or a recognized serviceable city`);
 }
 
-// @desc    Resolve listing weight and box dimensions from explicit attributes or category/title defaults
+// @desc    Resolve listing weight and box dimensions from explicit attributes or category/title defaults (never allowing client shrink)
 // @layer   Pricing Helper
 // @access  Internal
-// Ye helper product ka weightKg aur length/width/height cm dimensions nikalta hai vehicle capacity validation ke liye.
-export function resolveProductPhysicalSpecs(listing, quantity = 1) {
-  const catDefaults = CATEGORY_DEFAULT_SPECS[listing?.category] || {
+// Ye helper product ka weightKg aur length/width/height cm dimensions nikalta hai taaki vehicle capacity safe validate ho sake.
+export function resolveProductPhysicalSpecs(listing, quantity = 1, declaredSpecs = {}) {
+  const effectiveCategory = listing?.category || declaredSpecs?.category || '';
+  const catDefaults = CATEGORY_DEFAULT_SPECS[effectiveCategory] || {
     weightKg: 5,
     lengthCm: 40,
     widthCm: 30,
@@ -150,13 +151,31 @@ export function resolveProductPhysicalSpecs(listing, quantity = 1) {
     heightCm = Math.max(heightCm, 50);
   }
 
+  // Allow caller to declare heavier/larger custom packaging ONLY upward; never below listing/category defaults
+  const dWeight = Number(declaredSpecs?.weightKg || 0);
+  const dLen = Number(declaredSpecs?.lengthCm || 0);
+  const dWid = Number(declaredSpecs?.widthCm || 0);
+  const dHei = Number(declaredSpecs?.heightCm || 0);
+  if (Number.isFinite(dWeight) && dWeight > 0) weightKg = Math.max(weightKg, dWeight);
+  if (Number.isFinite(dLen) && dLen > 0) lengthCm = Math.max(lengthCm, dLen);
+  if (Number.isFinite(dWid) && dWid > 0) widthCm = Math.max(widthCm, dWid);
+  if (Number.isFinite(dHei) && dHei > 0) heightCm = Math.max(heightCm, dHei);
+
   const safeQty = Math.max(1, Number(quantity || 1));
   weightKg = Number((weightKg * safeQty).toFixed(2));
   if (safeQty > 1) {
     heightCm = Math.round(heightCm * safeQty);
   }
 
-  return { weightKg, lengthCm, widthCm, heightCm, isHeavyKeyword, isMediumKeyword };
+  return {
+    weightKg,
+    lengthCm,
+    widthCm,
+    heightCm,
+    category: effectiveCategory,
+    isHeavyKeyword,
+    isMediumKeyword,
+  };
 }
 
 // @desc    Normalize city name for case-insensitive zone matching (handling Bengaluru/Bangalore & Delhi aliases)
@@ -241,8 +260,11 @@ export function evaluateVehicleEligibility(vehicle, listing, physicalSpecs, dist
     return { eligible: false, reason: `${vehicle.name} does not support ${listing.category} items` };
   }
 
-  if (vehicle.type === VEHICLE_TYPES.TWO_WHEELER && (physicalSpecs.isHeavyKeyword || listing?.category === 'Home Appliances' || listing?.category === 'Furniture')) {
-    return { eligible: false, reason: 'Heavy or oversized appliance/furniture requires Three-Wheeler or larger transport' };
+  if (
+    [VEHICLE_TYPES.BICYCLE, VEHICLE_TYPES.BIKE, VEHICLE_TYPES.SCOOTER, VEHICLE_TYPES.TWO_WHEELER].includes(vehicle.type) &&
+    (physicalSpecs.isHeavyKeyword || listing?.category === 'Home Appliances' || listing?.category === 'Furniture')
+  ) {
+    return { eligible: false, reason: 'Heavy or oversized appliance/furniture requires E-Rickshaw or Mini Truck transport' };
   }
 
   if (physicalSpecs.weightKg > vehicle.maxWeightKg) {
@@ -298,6 +320,7 @@ export async function buildDeliveryQuotations({
   listing,
   productAmount,
   quantity = 1,
+  declaredSpecs = {},
   pickup = {},
   dropoff = {},
   waitingMinutes = 0,
@@ -343,12 +366,13 @@ export async function buildDeliveryQuotations({
     distanceKm,
   });
 
-  const physicalSpecs = resolveProductPhysicalSpecs(listing, quantity);
+  const physicalSpecs = resolveProductPhysicalSpecs(listing, quantity, declaredSpecs);
+  const effectiveListing = listing || { category: physicalSpecs.category || '', title: '' };
   const waitMins = Math.max(0, Math.min(180, Number(waitingMinutes) || 0));
 
   const quotes = vehicles.map((v) => {
     const eligibility = serviceCheck.serviceable
-      ? evaluateVehicleEligibility(v, listing, physicalSpecs, distanceKm, pickupCity, dropoffCity)
+      ? evaluateVehicleEligibility(v, effectiveListing, physicalSpecs, distanceKm, pickupCity, dropoffCity)
       : { eligible: false, reason: serviceCheck.reason };
 
     const speedMode = String(deliverySpeed || 'STANDARD').toUpperCase() === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
@@ -375,6 +399,7 @@ export async function buildDeliveryQuotations({
       tagline: v.tagline,
       description: v.description,
       imageUrl: v.imageUrl,
+      isPrimaryVehicle: v.isPrimaryVehicle !== false,
       maxWeightKg: v.maxWeightKg,
       maxDimensionsCm: v.maxDimensionsCm,
       deliverySpeed: speedMode,
@@ -421,6 +446,7 @@ export async function buildDeliveryQuotations({
       lat: resolvedDropoffCoords.lat,
       lng: resolvedDropoffCoords.lng,
     },
+    eligibleVehicles: quotes.filter((q) => q.eligible),
     quotes,
   };
 }

@@ -19,16 +19,29 @@ export const DELIVERY_METHODS = Object.freeze({
 export const DELIVERY_STATUSES = Object.freeze({
   QUOTATION_PENDING: 'QUOTATION_PENDING',
   QUOTATION_CONFIRMED: 'QUOTATION_CONFIRMED',
+  DELIVERY_REQUESTED: 'DELIVERY_REQUESTED',
+  SELLER_ACCEPTED: 'SELLER_ACCEPTED',
+  SELLER_REJECTED: 'SELLER_REJECTED',
+  AWAITING_CUSTOMER_APPROVAL: 'AWAITING_CUSTOMER_APPROVAL',
   PAYMENT_PENDING: 'PAYMENT_PENDING',
+  PAYMENT_VERIFIED: 'PAYMENT_VERIFIED',
   PAYMENT_COMPLETED: 'PAYMENT_COMPLETED',
   PENDING_ASSIGNMENT: 'PENDING_ASSIGNMENT',
+  DELIVERY_BOY_ASSIGNED: 'DELIVERY_BOY_ASSIGNED',
   RIDER_ASSIGNED: 'RIDER_ASSIGNED',
+  ASSIGNMENT_ACCEPTED: 'ASSIGNMENT_ACCEPTED',
   RIDER_ACCEPTED: 'RIDER_ACCEPTED',
+  ASSIGNMENT_REJECTED: 'ASSIGNMENT_REJECTED',
+  PICKUP_PENDING: 'PICKUP_PENDING',
+  PICKUP_IN_PROGRESS: 'PICKUP_IN_PROGRESS',
   REACHED_PICKUP: 'REACHED_PICKUP',
   PICKED_UP: 'PICKED_UP',
+  OUT_FOR_DELIVERY: 'OUT_FOR_DELIVERY',
   IN_TRANSIT: 'IN_TRANSIT',
+  REACHED_CUSTOMER_LOCATION: 'REACHED_CUSTOMER_LOCATION',
   REACHED_DESTINATION: 'REACHED_DESTINATION',
   DELIVERED: 'DELIVERED',
+  DELIVERY_FAILED: 'DELIVERY_FAILED',
   FAILED: 'FAILED',
   CANCELLED: 'CANCELLED',
   REFUND_PENDING: 'REFUND_PENDING',
@@ -76,7 +89,6 @@ const deliverySchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Order',
       required: true,
-      index: true,
     },
     listingId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -149,6 +161,57 @@ const deliverySchema = new mongoose.Schema(
       lat: { type: Number, required: true },
       lng: { type: Number, required: true },
     },
+    deliveryRequestId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'DeliveryRequest',
+      default: null,
+    },
+    activeAssignmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'DeliveryAssignment',
+      default: null,
+    },
+    preferredVehicle: {
+      type: String,
+      enum: [...Object.values(VEHICLE_TYPES), null],
+      default: null,
+    },
+    approvedVehicle: {
+      type: String,
+      enum: [...Object.values(VEHICLE_TYPES), null],
+      default: null,
+    },
+    proposedAlternativeVehicle: {
+      type: String,
+      enum: [...Object.values(VEHICLE_TYPES), null],
+      default: null,
+    },
+    vehicleProposalNote: { type: String, trim: true, default: '' },
+    vehicleApprovalStatus: {
+      type: String,
+      enum: ['NOT_REQUIRED', 'PENDING_CUSTOMER_APPROVAL', 'APPROVED', 'REJECTED'],
+      default: 'NOT_REQUIRED',
+    },
+    sellerReviewStatus: {
+      type: String,
+      enum: ['PENDING_REVIEW', 'ACCEPTED', 'REJECTED', 'AWAITING_CUSTOMER_APPROVAL'],
+      default: 'PENDING_REVIEW',
+    },
+    sellerAcceptedAt: { type: Date, default: null },
+    sellerRejectedReason: { type: String, trim: true, default: '', maxlength: 400 },
+    assignedBySellerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    packageSpecs: {
+      weightKg: { type: Number, default: 0, min: 0 },
+      lengthCm: { type: Number, default: 0, min: 0 },
+      widthCm: { type: Number, default: 0, min: 0 },
+      heightCm: { type: Number, default: 0, min: 0 },
+      category: { type: String, trim: true, default: '' },
+    },
+    preferredDeliveryTime: { type: String, trim: true, default: '', maxlength: 120 },
     instructions: { type: String, trim: true, default: '', maxlength: 400 },
     paymentStatus: {
       type: String,
@@ -188,6 +251,15 @@ const deliverySchema = new mongoose.Schema(
     assignmentAttempts: { type: Number, default: 0, min: 0 },
     assignmentRequestedAt: { type: Date, default: null },
     assignmentExpiresAt: { type: Date, default: null },
+    assignedAt: { type: Date, default: null },
+    assignedVehicle: {
+      vehicleType: { type: String, trim: true, default: '' },
+      vehicleModel: { type: String, trim: true, default: '' },
+      registrationNumber: { type: String, trim: true, default: '' },
+      maxWeightKg: { type: Number, default: 0 },
+    },
+    sellerReadyAt: { type: Date, default: null },
+    sellerReadyNote: { type: String, trim: true, default: '', maxlength: 300 },
     assignedByAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     manualAssignmentReason: { type: String, trim: true, default: '' },
     estimatedPickupAt: { type: Date, default: null },
@@ -229,6 +301,39 @@ const deliverySchema = new mongoose.Schema(
 deliverySchema.index({ buyerId: 1, createdAt: -1 });
 deliverySchema.index({ sellerId: 1, status: 1, createdAt: -1 });
 deliverySchema.index({ riderUserId: 1, status: 1, createdAt: -1 });
+deliverySchema.index(
+  { orderId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: {
+        $in: [
+          DELIVERY_STATUSES.QUOTATION_PENDING,
+          DELIVERY_STATUSES.QUOTATION_CONFIRMED,
+          DELIVERY_STATUSES.DELIVERY_REQUESTED,
+          DELIVERY_STATUSES.SELLER_ACCEPTED,
+          DELIVERY_STATUSES.AWAITING_CUSTOMER_APPROVAL,
+          DELIVERY_STATUSES.PAYMENT_PENDING,
+          DELIVERY_STATUSES.PAYMENT_VERIFIED,
+          DELIVERY_STATUSES.PAYMENT_COMPLETED,
+          DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+          DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+          DELIVERY_STATUSES.RIDER_ASSIGNED,
+          DELIVERY_STATUSES.ASSIGNMENT_ACCEPTED,
+          DELIVERY_STATUSES.RIDER_ACCEPTED,
+          DELIVERY_STATUSES.PICKUP_PENDING,
+          DELIVERY_STATUSES.PICKUP_IN_PROGRESS,
+          DELIVERY_STATUSES.REACHED_PICKUP,
+          DELIVERY_STATUSES.PICKED_UP,
+          DELIVERY_STATUSES.OUT_FOR_DELIVERY,
+          DELIVERY_STATUSES.IN_TRANSIT,
+          DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
+          DELIVERY_STATUSES.REACHED_DESTINATION,
+        ],
+      },
+    },
+  }
+);
 deliverySchema.index(
   { buyerId: 1, orderId: 1, idempotencyKey: 1 },
   {

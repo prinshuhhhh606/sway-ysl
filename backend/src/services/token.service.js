@@ -24,6 +24,7 @@ export function signAccessToken(user) {
       activeRole: resolveSafeActiveRole(roles, user.activeRole, sellerStatus),
       activePanel: user.activePanel === ACTIVE_PANELS.SELLER ? ACTIVE_PANELS.SELLER : ACTIVE_PANELS.CUSTOMER,
       sellerStatus,
+      tv: Number(user.tokenVersion ?? 0),
     },
     env.jwtSecret,
     { expiresIn: env.jwtExpiresIn }
@@ -34,15 +35,17 @@ export function signAccessToken(user) {
 // @layer   Service
 // @access  Internal
 // Ye function token service ke 'signRefreshToken' operation se related hai — unique jti ke saath long-lived refresh token sign karta hai.
-export function signRefreshToken(user) {
+export function signRefreshToken(user, { rememberMe = false } = {}) {
   return jwt.sign(
     {
       sub: user._id.toString(),
       type: 'refresh',
       jti: crypto.randomUUID(),
+      tv: Number(user.tokenVersion ?? 0),
+      rem: Boolean(rememberMe),
     },
     env.jwtRefreshSecret,
-    { expiresIn: env.jwtRefreshExpiresIn }
+    { expiresIn: rememberMe ? '30d' : env.jwtRefreshExpiresIn }
   );
 }
 

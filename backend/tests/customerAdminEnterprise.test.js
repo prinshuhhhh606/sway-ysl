@@ -168,7 +168,19 @@ describe('SWAYYSL Customer Discovery & Enterprise Admin/Super Admin Workflows', 
         { userId: reg.body.data.user.id },
         { $set: { approvalStatus: 'APPROVED', isActive: true, verificationStatus: 'VERIFIED', kycStatus: 'verified' } }
       );
-      return { user: onboard.body.data.user, token: onboard.body.data.accessToken };
+      await mongoose.model('User').updateOne(
+        { _id: reg.body.data.user.id },
+        { $set: { sellerStatus: 'APPROVED' } }
+      );
+      const switchRes = await request(app)
+        .patch('/api/auth/active-role')
+        .set('Authorization', `Bearer ${onboard.body.data.accessToken}`)
+        .send({ activeRole: 'SELLER' });
+      assert.equal(switchRes.status, 200);
+      return {
+        user: switchRes.body?.data?.user || onboard.body.data.user,
+        token: switchRes.body?.data?.accessToken || onboard.body.data.accessToken,
+      };
     }
     if (role !== USER_ROLES.BUYER) {
       await User.updateOne(

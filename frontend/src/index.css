@@ -1,6 +1,8 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  color-scheme: light;
   --color-bg: #fff3f8;
   --color-surface: #ffffff;
   --color-surface-soft: #ffe6f1;
@@ -8,9 +10,9 @@
   --color-primary: #e91e63;
   --color-primary-hover: #c2185b;
   --color-primary-text: #ffffff;
-  --color-text: #241321;
-  --color-text-muted: #6a4b63;
-  --color-text-subtle: #94748d;
+  --color-text: #000000;
+  --color-text-muted: #111111;
+  --color-text-subtle: #27272a;
   --color-border: #f5d5e3;
   --color-sidebar: #ffffff;
   --color-hero-from: #ffe3ef;
@@ -27,28 +29,29 @@
 }
 
 html.dark {
-  --color-bg: #18131b;
-  --color-surface: #29212d;
-  --color-surface-soft: #362a3c;
-  --color-surface-input: #1f1823;
+  color-scheme: dark;
+  --color-bg: #140f17;
+  --color-surface: #221b27;
+  --color-surface-soft: #2e2436;
+  --color-surface-input: #1a141f;
   --color-primary: #ff5c99;
   --color-primary-hover: #ff3d85;
-  --color-primary-text: #18131b;
-  --color-text: #fff0f6;
-  --color-text-muted: #d8b8ca;
-  --color-text-subtle: #a8899b;
-  --color-border: #453647;
-  --color-sidebar: #211a24;
-  --color-hero-from: #2d1d2f;
-  --color-hero-via: #211825;
-  --color-hero-to: #18131b;
-  --color-danger-bg: rgb(136 19 55 / 0.32);
+  --color-primary-text: #140f17;
+  --color-text: #f9eff5;
+  --color-text-muted: #d6bfd0;
+  --color-text-subtle: #a48a9c;
+  --color-border: #3d3047;
+  --color-sidebar: #1b1520;
+  --color-hero-from: #271a2d;
+  --color-hero-via: #1c1421;
+  --color-hero-to: #140f17;
+  --color-danger-bg: rgb(136 19 55 / 0.34);
   --color-danger-border: rgb(244 63 94 / 0.45);
   --color-danger-text: #fda4af;
-  --color-success-bg: rgb(6 78 59 / 0.35);
+  --color-success-bg: rgb(6 78 59 / 0.36);
   --color-success-border: rgb(16 185 129 / 0.45);
   --color-success-text: #a7f3d0;
-  --shadow-card: 0 10px 28px -8px rgb(0 0 0 / 0.45), 0 2px 6px 0 rgb(255 92 153 / 0.08);
+  --shadow-card: 0 12px 30px -8px rgb(0 0 0 / 0.55), 0 2px 8px 0 rgb(255 92 153 / 0.1);
 }
 
 @layer base {
@@ -198,36 +201,36 @@ html.dark {
   }
 }
 
-/* Scoped Seller Panel Design System: White / Off-white, Charcoal, Orange Accent */
+/* Scoped Seller Panel Design System: Matched with Website UI Blush Silk Backdrop & Pure Black Text */
 .seller-theme {
-  --seller-bg: #f8fafc;
-  --seller-surface: #ffffff;
-  --seller-surface-muted: #f1f5f9;
-  --seller-border: #e2e8f0;
-  --seller-ink: #111827;
-  --seller-ink-muted: #475569;
-  --seller-ink-subtle: #64748b;
+  --seller-bg: var(--color-bg);
+  --seller-surface: var(--color-surface);
+  --seller-surface-muted: var(--color-surface-soft);
+  --seller-border: var(--color-border);
+  --seller-ink: var(--color-text);
+  --seller-ink-muted: var(--color-text-muted);
+  --seller-ink-subtle: var(--color-text-subtle);
   --seller-accent: #f97316;
   --seller-accent-hover: #ea580c;
   --seller-accent-soft: #fff7ed;
   --seller-accent-border: #fed7aa;
-  background-color: var(--seller-bg);
-  color: var(--seller-ink);
+  background-color: transparent;
+  color: var(--color-text);
   font-family: "Plus Jakarta Sans", Inter, system-ui, -apple-system, sans-serif;
 }
 
 .seller-card {
-  background-color: var(--seller-surface);
-  border: 1px solid var(--seller-border);
+  background-color: color-mix(in srgb, var(--color-surface) 96%, transparent);
+  border: 1px solid var(--color-border);
   border-radius: 1rem;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--shadow-card);
   transition: box-shadow 180ms ease, border-color 180ms ease, transform 180ms ease;
 }
 
 .seller-input {
-  background-color: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #111827;
+  background-color: var(--color-surface-input);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
@@ -249,15 +252,102 @@ html.dark {
 }
 
 .seller-btn-secondary {
-  background-color: #ffffff;
-  color: #1e293b;
-  border: 1px solid #cbd5e1;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
   transition: background-color 150ms ease, border-color 150ms ease;
 }
 
 .seller-btn-secondary:hover:not(:disabled) {
-  background-color: #f8fafc;
-  border-color: #94a3b8;
+  background-color: var(--color-surface-soft);
+  border-color: var(--color-primary);
+}
+
+html.dark .seller-theme {
+  --seller-accent-soft: rgb(249 115 22 / 0.16);
+  --seller-accent-border: rgb(249 115 22 / 0.38);
+}
+
+/* Enforce pure #000000 ink for dark text classes in Light Mode across Website, Customer, Seller & Delivery Panels */
+html:not(.dark) :is(.text-slate-900, .text-slate-800, .text-slate-700, .text-gray-900, .text-gray-800, .text-zinc-900, .text-zinc-800) {
+  color: #000000;
+}
+
+/* Ensure crisp dark-mode contrast across Website, Customer, Seller, Rider, Admin & Super Admin panels */
+html.dark :is(.bg-white, .bg-white\/95, .bg-white\/90, .bg-white\/85, .bg-white\/80, .bg-white\/75):not(.promo-light-btn) {
+  background-color: var(--color-surface);
+}
+
+html.dark :is(.bg-slate-50, .bg-slate-50\/90, .bg-slate-50\/80, .bg-slate-50\/70, .bg-slate-50\/60, .bg-slate-50\/50, .bg-slate-100, .bg-gray-50, .bg-gray-100) {
+  background-color: color-mix(in srgb, var(--color-surface-soft) 72%, var(--color-surface));
+}
+
+html.dark :is(.bg-orange-50, .bg-orange-50\/70) {
+  background-color: rgb(249 115 22 / 0.14);
+}
+
+html.dark :is(.bg-rose-50, .bg-rose-50\/80, .bg-pink-50) {
+  background-color: rgb(244 63 94 / 0.14);
+}
+
+html.dark :is(.bg-amber-50, .bg-yellow-50) {
+  background-color: rgb(245 158 11 / 0.14);
+}
+
+html.dark :is(.bg-emerald-50, .bg-green-50) {
+  background-color: rgb(16 185 129 / 0.14);
+}
+
+html.dark .bg-red-50 {
+  background-color: var(--color-danger-bg);
+}
+
+html.dark :is(.text-slate-900, .text-slate-800, .text-gray-900, .text-gray-800, .text-zinc-900, .text-zinc-800) {
+  color: var(--color-text);
+}
+
+html.dark :is(.text-slate-700, .text-slate-600, .text-slate-500, .text-gray-700, .text-gray-600, .text-gray-500) {
+  color: var(--color-text-muted);
+}
+
+html.dark :is(.text-slate-400, .text-gray-400) {
+  color: var(--color-text-subtle);
+}
+
+html.dark :is(.text-orange-900, .text-orange-800) {
+  color: #fdba74;
+}
+
+html.dark :is(.text-amber-900, .text-amber-800, .text-amber-700) {
+  color: #fcd34d;
+}
+
+html.dark :is(.text-emerald-900, .text-emerald-800, .text-emerald-700) {
+  color: #6ee7b7;
+}
+
+html.dark :is(.text-rose-900, .text-rose-800, .text-rose-700, .text-red-700) {
+  color: #fda4af;
+}
+
+html.dark :is(.border-slate-300, .border-slate-200, .border-slate-100, .border-gray-200, .border-gray-100) {
+  border-color: var(--color-border);
+}
+
+html.dark .divide-slate-100 > :not(:last-child),
+html.dark .divide-slate-200 > :not(:last-child) {
+  border-color: var(--color-border);
+}
+
+html.dark :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  background-color: var(--color-surface-input);
+  color: var(--color-text);
+  border-color: var(--color-border);
+}
+
+html.dark option {
+  background-color: var(--color-surface);
+  color: var(--color-text);
 }
 
 /* Scoped Customer Hub Design System: Synchronized with SWAYYSL Website UI (Pink Silk / Rose + Dark Mode) */
@@ -376,7 +466,12 @@ html.dark {
 }
 
 .skeleton-seller {
-  background: linear-gradient(90deg, #e2e8f0 25%, #f8fafc 50%, #e2e8f0 75%);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-surface-soft) 90%, transparent) 25%,
+    color-mix(in srgb, var(--color-surface) 95%, var(--color-surface-soft)) 50%,
+    color-mix(in srgb, var(--color-surface-soft) 90%, transparent) 75%
+  );
   background-size: 200% 100%;
   animation: swayyslShimmer 1.35s ease-in-out infinite;
 }

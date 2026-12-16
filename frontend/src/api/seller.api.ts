@@ -604,14 +604,20 @@ export const sellerApi = {
 
   getConversationMessages: (
     conversationId: string,
-    params?: { page?: number; limit?: number; search?: string }
+    params?: { page?: number; limit?: number; search?: string; before?: string }
   ) =>
     apiClient.get<
       ApiEnvelope<{
         conversation: ConversationItem;
         messages: MessageItem[];
         offers?: OfferItem[];
-        pagination?: { page: number; pages: number; total: number };
+        pagination?: {
+          page: number;
+          pages: number;
+          total: number;
+          hasMore?: boolean;
+          oldestCursor?: string | null;
+        };
       }>
     >(`/messages/${conversationId}`, { params }),
 
@@ -1171,7 +1177,7 @@ export const sellerApi = {
   ) =>
     apiClient.patch<ApiEnvelope<{ listing: ListingItem }>>(`/admin/listings/${id}/moderate`, payload),
 
-  getAdminSellers: (params?: { status?: string; q?: string }) =>
+  getAdminSellers: (params?: { status?: string; q?: string; fromDate?: string; toDate?: string }) =>
     apiClient.get<ApiEnvelope<{ sellers: Array<Record<string, unknown>> }>>('/admin/sellers', {
       params,
     }),
@@ -1196,6 +1202,9 @@ export const sellerApi = {
 
   rejectAdminSeller: (id: string, payload: { reason: string; resubmissionAllowed?: boolean }) =>
     apiClient.patch<ApiEnvelope<Record<string, unknown>>>(`/admin/sellers/${id}/reject`, payload),
+
+  requestSellerInfoAdmin: (id: string, payload: { reason: string }) =>
+    apiClient.patch<ApiEnvelope<Record<string, unknown>>>(`/admin/sellers/${id}/request-info`, payload),
 
   reactivateAdminSeller: (id: string, payload?: { reason?: string }) =>
     apiClient.patch<ApiEnvelope<Record<string, unknown>>>(`/admin/sellers/${id}/reactivate`, payload || {}),
@@ -1222,6 +1231,7 @@ export const sellerApi = {
     userId: string,
     payload: {
       suspended: boolean;
+      blocked?: boolean;
       reason?: string;
       appealDecision?: 'APPROVED' | 'REJECTED';
       appealAdminNote?: string;

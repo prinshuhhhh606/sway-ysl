@@ -1,9 +1,10 @@
 import axios, { type AxiosRequestConfig, type AxiosResponse } from 'axios';
+import type { ApiEnvelope, AuthResponseData, User } from '../types/auth.types';
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(
-  /\/+$/,
-  ''
-);
+const rawApiUrl = (import.meta.env.VITE_API_URL ?? '').trim();
+const API_BASE_URL = (
+  rawApiUrl || (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:5000/api')
+).replace(/\/+$/, '');
 
 let accessTokenMemory: string | null = null;
 const SELLER_TENANT_STORAGE_KEY = 'swayysl_seller_tenant';
@@ -42,17 +43,35 @@ const FAST_CACHEABLE_PREFIXES = [
   '/listings/discover',
   '/listings/compare',
   '/delivery/vehicles',
+  '/delivery/my-bookings',
+  '/delivery-requests/my',
   '/categories',
   '/public/settings',
   '/public/cms',
   '/promotions/plans',
   '/store/',
+  '/users/buyer-dashboard',
+  '/messages/conversations',
+  '/offers/buyer',
+  '/orders/buyer',
+  '/orders/my-orders',
+  '/deals/buyer',
+  '/notifications',
+  '/payments/my',
+  '/reviews/my',
+  '/saved-searches',
+  '/customer/wishlist',
+  '/customer/activity',
+  '/customer/saved-searches',
+  '/customer/price-alerts',
+  '/customer/addresses',
+  '/customer/disputes',
 ];
 
 const frontendGetCache = new Map<string, { response: AxiosResponse; expiresAt: number }>();
 const inflightGetRequests = new Map<string, Promise<AxiosResponse>>();
-const FRONTEND_GET_TTL_MS = 12000;
-const MAX_FRONTEND_CACHE_SIZE = 200;
+const FRONTEND_GET_TTL_MS = 25000;
+const MAX_FRONTEND_CACHE_SIZE = 250;
 
 export function clearFrontendApiCache(prefix?: string) {
   if (!prefix) {
@@ -100,7 +119,127 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-let refreshPromise: Promise<string | null> | null = null;
+let refreshPromise: Promise<{ user: User; accessToken: string } | null> | null = null;
+let lastCrossTabSession: { user: User; accessToken: string; at: number } | null = null;
+
+const AUTH_BROADCAST_CHANNEL = 'swayysl-auth-panel';
+const AUTH_REFRESH_LOCK_NAME = 'swayysl-auth-refresh';
+const AUTH_SKIP_REFRESH_PATHS = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/refresh',
+  '/auth/logout',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/seller/login',
+  '/seller/register',
+  '/seller/logout',
+  '/seller/forgot-password',
+  '/seller/reset-password',
+];
+
+export type AuthBroadcastMessage =
+  | { type: 'session-updated'; user: User; accessToken: string }
+  | { type: 'panel-changed'; user: User; accessToken?: string }
+  | { type: 'logout' };
+
+export function broadcastAuthState(message: AuthBroadcastMessage) {
+  if (message.type === 'logout') {
+    lastCrossTabSession = null;
+  } else if (message.accessToken) {
+    lastCrossTabSession = {
+      user: message.user,
+      accessToken: message.accessToken,
+      at: Date.now(),
+    };
+  }
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel(AUTH_BROADCAST_CHANNEL);
+  channel.postMessage(message);
+  channel.close();
+}
+
+if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
+  const syncChannel = new BroadcastChannel(AUTH_BROADCAST_CHANNEL);
+  syncChannel.onmessage = (event: MessageEvent<AuthBroadcastMessage>) => {
+    const data = event.data;
+    if (!data) return;
+    if (data.type === 'logout') {
+      lastCrossTabSession = null;
+      setAccessToken(null);
+      return;
+    }
+    if ((data.type === 'session-updated' || data.type === 'panel-changed') && data.accessToken) {
+      lastCrossTabSession = {
+        user: data.user,
+        accessToken: data.accessToken,
+        at: Date.now(),
+      };
+      setAccessToken(data.accessToken);
+    }
+  };
+}
+
+async function runWithCrossTabRefreshLock<T>(task: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    return navigator.locks.request(AUTH_REFRESH_LOCK_NAME, task);
+  }
+  return task();
+}
+
+export function refreshAuthSession(options?: {
+  emitExpiredEvent?: boolean;
+}): Promise<{ user: User; accessToken: string } | null> {
+  if (!refreshPromise) {
+    const startedAt = Date.now();
+    refreshPromise = runWithCrossTabRefreshLock(async () => {
+      // If another tab just rotated & broadcast a fresh session while waiting on Web Lock, adopt it cleanly.
+      if (
+        lastCrossTabSession &&
+        lastCrossTabSession.at >= startedAt - 2000 &&
+        lastCrossTabSession.accessToken
+      ) {
+        setAccessToken(lastCrossTabSession.accessToken);
+        return {
+          user: lastCrossTabSession.user,
+          accessToken: lastCrossTabSession.accessToken,
+        };
+      }
+
+      try {
+        const res = await apiClient.post<ApiEnvelope<AuthResponseData>>('/auth/refresh');
+        if (res.status === 204 || !res.data?.data?.accessToken || !res.data?.data?.user) {
+          setAccessToken(null);
+          if (options?.emitExpiredEvent && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('swayysl:session-expired'));
+          }
+          return null;
+        }
+        const session = {
+          user: res.data.data.user,
+          accessToken: res.data.data.accessToken,
+        };
+        setAccessToken(session.accessToken);
+        broadcastAuthState({
+          type: 'session-updated',
+          user: session.user,
+          accessToken: session.accessToken,
+        });
+        return session;
+      } catch {
+        setAccessToken(null);
+        lastCrossTabSession = null;
+        if (options?.emitExpiredEvent && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('swayysl:session-expired'));
+        }
+        return null;
+      }
+    }).finally(() => {
+      refreshPromise = null;
+    });
+  }
+  return refreshPromise;
+}
 
 // Clear cached public reads immediately when user performs any mutation
 apiClient.interceptors.response.use(
@@ -113,39 +252,21 @@ apiClient.interceptors.response.use(
     return response;
   },
   async (error) => {
-    const originalRequest = error.config;
+    const originalRequest = error.config as (AxiosRequestConfig & { _retry?: boolean }) | undefined;
+    const reqUrl = originalRequest?.url || '';
+    const shouldSkipRefresh = AUTH_SKIP_REFRESH_PATHS.some((path) => reqUrl.includes(path));
+
     if (
       error.response?.status === 401 &&
+      originalRequest &&
       !originalRequest._retry &&
-      !originalRequest.url?.includes('/auth/login') &&
-      !originalRequest.url?.includes('/auth/register') &&
-      !originalRequest.url?.includes('/auth/refresh')
+      !shouldSkipRefresh
     ) {
       originalRequest._retry = true;
-
-      if (!refreshPromise) {
-        refreshPromise = apiClient
-          .post('/auth/refresh')
-          .then((res) => {
-            const newToken = res.data?.data?.accessToken ?? null;
-            setAccessToken(newToken);
-            return newToken;
-          })
-          .catch(() => {
-            setAccessToken(null);
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(new CustomEvent('swayysl:session-expired'));
-            }
-            return null;
-          })
-          .finally(() => {
-            refreshPromise = null;
-          });
-      }
-
-      const token = await refreshPromise;
-      if (token) {
-        originalRequest.headers.Authorization = `Bearer ${token}`;
+      const session = await refreshAuthSession({ emitExpiredEvent: true });
+      if (session?.accessToken) {
+        originalRequest.headers = originalRequest.headers || {};
+        (originalRequest.headers as Record<string, string>).Authorization = `Bearer ${session.accessToken}`;
         return apiClient(originalRequest);
       }
     }

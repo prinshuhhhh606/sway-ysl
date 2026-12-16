@@ -3,13 +3,14 @@ import { z } from 'zod';
 import { ApiError } from '../utils/ApiError.js';
 import { authenticate } from '../middleware/auth.middleware.js';
 import { authRateLimiter } from '../middleware/rateLimit.middleware.js';
-import { authorizeRoles, requireApprovedRider } from '../middleware/role.middleware.js';
+import { authorizeRoles, requireApprovedRider, requireApprovedSeller } from '../middleware/role.middleware.js';
 import { requireAdminPermission } from '../middleware/adminPermission.middleware.js';
 import { ADMIN_PERMISSIONS } from '../models/AdminRole.js';
-import { resolveSellerTenant } from '../middleware/sellerTenant.middleware.js';
+import { requireStaffPermission, resolveSellerTenant } from '../middleware/sellerTenant.middleware.js';
 import { uploadOptionalApplicationDocumentMiddleware } from '../middleware/upload.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { DELIVERY_STATUSES } from '../models/Delivery.js';
+import { STAFF_PERMISSIONS } from '../models/SellerStaff.js';
 import { VEHICLE_TYPES } from '../models/Vehicle.js';
 import { USER_ROLES } from '../models/User.js';
 import { fastPublicCache } from '../utils/fastCache.js';
@@ -30,6 +31,12 @@ const addressInputSchema = z.object({
   lng: z.coerce.number().min(-180).max(180).nullable().optional(),
 });
 
+const dimensionsInputSchema = z.object({
+  lengthCm: z.coerce.number().min(1).max(2000).optional(),
+  widthCm: z.coerce.number().min(1).max(2000).optional(),
+  heightCm: z.coerce.number().min(1).max(2000).optional(),
+});
+
 const quoteSchema = z.object({
   body: z
     .object({
@@ -37,10 +44,15 @@ const quoteSchema = z.object({
       listingId: z.string().trim().optional(),
       pickup: addressInputSchema.partial().optional(),
       dropoff: addressInputSchema.partial().optional(),
+      productWeightKg: z.coerce.number().min(0.1).max(10000).optional(),
+      productDimensions: dimensionsInputSchema.optional(),
+      productCategory: z.string().trim().max(80).optional(),
+      preferredDeliveryTime: z.string().trim().max(120).optional(),
+      deliverySpeed: z.enum(['STANDARD', 'EXPRESS']).optional().default('STANDARD'),
       waitingMinutes: z.coerce.number().min(0).max(240).optional().default(0),
     })
-    .refine((b) => Boolean(b.orderId || b.listingId), {
-      message: 'orderId or listingId is required to quote delivery',
+    .refine((b) => Boolean(b.orderId || b.listingId || b.productCategory || b.productWeightKg), {
+      message: 'orderId, listingId, or product physical specs are required to quote delivery',
     }),
 });
 
@@ -52,9 +64,15 @@ const bookDeliverySchema = z.object({
     dropoff: addressInputSchema.extend({
       addressLine: z.string().trim().min(4, 'Complete drop-off address is required').max(260),
     }),
+    productWeightKg: z.coerce.number().min(0.1).max(10000).optional(),
+    productDimensions: dimensionsInputSchema.optional(),
+    productCategory: z.string().trim().max(80).optional(),
+    preferredDeliveryTime: z.string().trim().max(120).optional().default(''),
+    deliverySpeed: z.enum(['STANDARD', 'EXPRESS']).optional().default('STANDARD'),
     waitingMinutes: z.coerce.number().min(0).max(240).optional().default(0),
     paymentMethod: z.enum(['RAZORPAY', 'COD_DELIVERY']).optional().default('RAZORPAY'),
     instructions: z.string().trim().max(500).optional().default(''),
+    specialHandlingInstructions: z.string().trim().max(500).optional().default(''),
     idempotencyKey: z.string().trim().max(120).optional(),
   }),
 });
@@ -134,8 +152,11 @@ const locationUpdateSchema = z.object({
     speedKmH: z.coerce.number().min(0).max(200).optional(),
     status: z
       .enum([
+        DELIVERY_STATUSES.PICKUP_PENDING,
         DELIVERY_STATUSES.REACHED_PICKUP,
+        DELIVERY_STATUSES.OUT_FOR_DELIVERY,
         DELIVERY_STATUSES.IN_TRANSIT,
+        DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION,
         DELIVERY_STATUSES.REACHED_DESTINATION,
       ])
       .optional(),
@@ -191,6 +212,7 @@ router.post(
 // Ye middleware delivery ke sabhi quotation, booking, tracking aur rider endpoints ko authenticate karta hai.
 router.use(authenticate);
 
+router.post('/eligible-vehicles', validate(quoteSchema), deliveryController.getEligibleVehicles);
 router.post('/quote', validate(quoteSchema), deliveryController.quoteDelivery);
 router.post('/book', validate(bookDeliverySchema), deliveryController.bookDelivery);
 router.get('/my-bookings', deliveryController.getMyDeliveryBookings);
@@ -232,12 +254,92 @@ router.post('/:id/payment/fail', deliveryController.failPayment);
 router.post('/:id/cancel', deliveryController.cancelBooking);
 
 router.post('/:id/accept', requireApprovedRider, deliveryController.acceptRequest);
-router.post('/:id/reject', requireApprovedRider, deliveryController.rejectRequest);
+router.post('/:id/reject', requireApprovedRider, validate(reasonSchema), deliveryController.rejectRequest);
 router.post('/:id/reached-pickup', requireApprovedRider, deliveryController.markReachedPickup);
 router.post('/:id/pickup', requireApprovedRider, validate(otpSchema), deliveryController.confirmPickup);
 router.post('/:id/transit', requireApprovedRider, deliveryController.markInTransit);
+router.post('/:id/reached-customer', requireApprovedRider, (req, _res, next) => {
+  req.body = { ...(req.body || {}), status: DELIVERY_STATUSES.REACHED_CUSTOMER_LOCATION };
+  next();
+}, deliveryController.markInTransit);
 router.post('/:id/location', requireApprovedRider, validate(locationUpdateSchema), deliveryController.updateLocation);
 router.post('/:id/verify-otp', requireApprovedRider, validate(otpSchema), deliveryController.verifyOtpComplete);
+
+const requireSellerDeliveryControl = [
+  resolveSellerTenant,
+  (req, res, next) => {
+    if (req.user?.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN)) {
+      return requireAdminPermission(
+        ADMIN_PERMISSIONS.MANAGE_DELIVERIES,
+        ADMIN_PERMISSIONS.MANAGE_ORDERS_REFUNDS,
+        ADMIN_PERMISSIONS.MANAGE_USERS
+      )(req, res, next);
+    }
+    if (req.isStaffMember || req.user?.hasRole(USER_ROLES.SELLER)) {
+      return requireApprovedSeller(req, res, (err) => {
+        if (err) return next(err);
+        return requireStaffPermission(STAFF_PERMISSIONS.MANAGE_ORDERS)(req, res, next);
+      });
+    }
+    return next(
+      new ApiError(403, 'Approved Seller or Admin access is required to manage delivery assignments')
+    );
+  },
+];
+
+router.post('/:id/seller-accept', ...requireSellerDeliveryControl, deliveryController.sellerAcceptDelivery);
+router.post(
+  '/:id/seller-reject',
+  ...requireSellerDeliveryControl,
+  validate(reasonSchema),
+  deliveryController.sellerRejectDelivery
+);
+router.get('/:id/eligible-riders', ...requireSellerDeliveryControl, deliveryController.getEligibleRidersForDelivery);
+router.post(
+  '/:id/propose-vehicle',
+  ...requireSellerDeliveryControl,
+  validate(
+    z.object({
+      body: z.object({
+        alternativeVehicleType: z.enum(Object.values(VEHICLE_TYPES)),
+        note: z.string().trim().max(300).optional(),
+      }),
+    })
+  ),
+  deliveryController.proposeAlternativeVehicle
+);
+router.post(
+  '/:id/approve-vehicle',
+  validate(
+    z.object({
+      body: z.object({
+        approved: z.boolean(),
+        reason: z.string().trim().max(300).optional(),
+      }),
+    })
+  ),
+  deliveryController.respondVehicleProposal
+);
+
+router.post(
+  '/:id/ready-for-pickup',
+  ...requireSellerDeliveryControl,
+  deliveryController.markSellerReadyForPickup
+);
+
+router.post(
+  '/:id/assign',
+  ...requireSellerDeliveryControl,
+  validate(z.object({ body: z.object({ riderId: z.string().trim().min(1), reason: z.string().trim().max(300).optional() }) })),
+  deliveryController.adminAssignFallback
+);
+router.patch(
+  '/:id/assign',
+  ...requireSellerDeliveryControl,
+  validate(z.object({ body: z.object({ riderId: z.string().trim().min(1), reason: z.string().trim().max(300).optional() }) })),
+  deliveryController.adminAssignFallback
+);
+
 const requireApprovedRiderOrPermittedAdmin = (req, res, next) => {
   if (req.user?.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN)) {
     return requireAdminPermission(

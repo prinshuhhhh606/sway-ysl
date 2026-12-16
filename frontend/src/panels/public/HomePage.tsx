@@ -308,9 +308,11 @@ export function HomePage() {
   useEffect(() => {
     if (location.hash) {
       const targetId = location.hash.slice(1);
-      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      window.setTimeout(() => {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
     }
-  }, [location.hash]);
+  }, [location.hash, location.search]);
   const { isAuthenticated } = useAuth();
   const { compareIds, clearCompare } = useCompare();
 
@@ -323,6 +325,10 @@ export function HomePage() {
   const [aiCondition, setAiCondition] = useState('Good');
   const [publicListings, setPublicListings] = useState<Array<ListingItem & { distanceKm?: number }>>([]);
   const [loadingListings, setLoadingListings] = useState(true);
+  const [listingsError, setListingsError] = useState('');
+  const [loadingDiscovery, setLoadingDiscovery] = useState(true);
+  const [discoveryError, setDiscoveryError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
   const [discovery, setDiscovery] = useState<{
     engine: string;
     trending: ListingItem[];
@@ -404,11 +410,21 @@ export function HomePage() {
   const [selectedCatCard, setSelectedCatCard] = useState<string>('');
   const categoryTrackRef = useRef<HTMLDivElement | null>(null);
 
-  const [condition, setCondition] = useState('ALL');
-  const [sort, setSort] = useState('featured');
-  const [minPrice, setMinPrice] = useState('');
+  const [condition, setCondition] = useState(searchParams.get('condition') || 'ALL');
+  const [sort, setSort] = useState(searchParams.get('sort') || 'featured');
+  const [minPrice, setMinPrice] = useState(searchParams.get('minPrice') || '');
   const [maxPrice, setMaxPrice] = useState(searchParams.get('maxPrice') || '');
   const [includeSold, setIncludeSold] = useState(false);
+
+  // Keep sort / maxPrice / minPrice / condition synchronized whenever Navbar links update URL params
+  useEffect(() => {
+    setSort(searchParams.get('sort') || 'featured');
+    setMaxPrice(searchParams.get('maxPrice') || '');
+    setMinPrice(searchParams.get('minPrice') || '');
+    setCondition(searchParams.get('condition') || 'ALL');
+    const urlCat = searchParams.get('category') || '';
+    if (!urlCat) setSelectedCatCard('');
+  }, [searchParams]);
 
   const updateSearchParam = (updates: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams);
@@ -459,9 +475,11 @@ export function HomePage() {
   const radiusFilter = searchParams.get('radiusKm') || '';
 
   useEffect(() => {
+    let active = true;
     setLoadingListings(true);
-    Promise.all([
-      marketplaceApi.searchPublicListings({
+    setListingsError('');
+    marketplaceApi
+      .searchPublicListings({
         q: queryTerm || undefined,
         category: categoryFilter || undefined,
         city: cityFilter || undefined,
@@ -475,24 +493,50 @@ export function HomePage() {
         includeSold: includeSold ? 'true' : undefined,
         sort,
         limit: 12,
-      }),
-      marketplaceApi.discover({
+      })
+      .then((listRes) => {
+        if (!active) return;
+        setPublicListings(listRes.data.data.items || []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setPublicListings([]);
+        setListingsError('Unable to load marketplace listings. Check that the backend server is running on port 5000 and retry.');
+      })
+      .finally(() => {
+        if (active) setLoadingListings(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [queryTerm, categoryFilter, cityFilter, pincodeFilter, latFilter, lngFilter, radiusFilter, condition, minPrice, maxPrice, includeSold, sort, reloadTick]);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingDiscovery(true);
+    setDiscoveryError('');
+    marketplaceApi
+      .discover({
         lat: latFilter ? Number(latFilter) : undefined,
         lng: lngFilter ? Number(lngFilter) : undefined,
         radiusKm: radiusFilter ? Number(radiusFilter) : undefined,
         city: cityFilter || undefined,
-      }),
-    ])
-      .then(([listRes, discRes]) => {
-        setPublicListings(listRes.data.data.items || []);
+      })
+      .then((discRes) => {
+        if (!active) return;
         setDiscovery(discRes.data.data);
       })
       .catch(() => {
-        setPublicListings([]);
-        setSavedNotice('Could not refresh marketplace listings right now. Try reloading.');
+        if (!active) return;
+        setDiscoveryError('Curated discovery feeds are temporarily unavailable.');
       })
-      .finally(() => setLoadingListings(false));
-  }, [queryTerm, categoryFilter, cityFilter, pincodeFilter, latFilter, lngFilter, radiusFilter, condition, minPrice, maxPrice, includeSold, sort]);
+      .finally(() => {
+        if (active) setLoadingDiscovery(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [cityFilter, latFilter, lngFilter, radiusFilter, reloadTick]);
 
   const handleSaveCurrentSearch = async () => {
     if (!isAuthenticated) {
@@ -1010,6 +1054,22 @@ export function HomePage() {
           </div>
         )}
 
+        {listingsError && (
+          <div
+            role="alert"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/35 dark:text-rose-200"
+          >
+            <span>{listingsError}</span>
+            <button
+              type="button"
+              onClick={() => setReloadTick((n) => n + 1)}
+              className="rounded-full bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-rose-700"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         {loadingListings ? (
           <div className="mt-6">
             <ListingGridSkeleton count={8} />
@@ -1060,7 +1120,7 @@ export function HomePage() {
         )}
 
         {/* Personalized & Rule-Based Discovery Tabs */}
-        {hasAnyDiscoverySource && (
+        {(loadingDiscovery || hasAnyDiscoverySource || Boolean(discoveryError)) && (
           <div className="mt-12 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1097,8 +1157,22 @@ export function HomePage() {
               </div>
             </div>
 
-            {loadingListings ? (
+            {loadingListings || loadingDiscovery ? (
               <ListingGridSkeleton count={4} />
+            ) : discoveryError && !hasAnyDiscoverySource ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200"
+              >
+                <span>{discoveryError}</span>
+                <button
+                  type="button"
+                  onClick={() => setReloadTick((n) => n + 1)}
+                  className="rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-amber-700"
+                >
+                  Retry
+                </button>
+              </div>
             ) : activeDiscoveryItems.length === 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-[var(--color-border)] bg-[var(--color-surface)]/98 px-5 py-4 shadow-[0_10px_28px_-12px_rgba(233,30,99,0.12)]">
                 <div className="flex items-center gap-3.5">

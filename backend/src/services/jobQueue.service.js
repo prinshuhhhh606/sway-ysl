@@ -619,14 +619,19 @@ export function stopJobWorker() {
 // @access  Internal
 // Ye job handler rider response timeout hone par agle nearest available rider ko delivery request bhejta hai.
 async function processExpireRiderAssignmentJob(job) {
-  const [{ Delivery, DELIVERY_STATUSES }, { dispatchDeliveryToNextRider }] = await Promise.all([
+  const [{ Delivery, DELIVERY_STATUSES }, { DeliveryBoy }, { DeliveryAssignment, DELIVERY_ASSIGNMENT_STATUSES }] = await Promise.all([
     import('../models/Delivery.js'),
-    import('./deliveryAssignment.service.js'),
+    import('../models/DeliveryBoy.js'),
+    import('../models/DeliveryAssignment.js'),
   ]);
 
+  const assignablePending = [
+    DELIVERY_STATUSES.RIDER_ASSIGNED,
+    DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED,
+  ];
   const current = await Delivery.findOne({
     _id: job.entityId,
-    status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+    status: { $in: assignablePending },
   });
   if (!current) return { skipped: true };
 
@@ -643,15 +648,16 @@ async function processExpireRiderAssignmentJob(job) {
 
   const timedOutRiderId = current.riderId;
   const timedOutRiderUserId = current.riderUserId;
+  const now = new Date();
   const reset = await Delivery.findOneAndUpdate(
     {
       _id: current._id,
-      status: DELIVERY_STATUSES.RIDER_ASSIGNED,
+      status: { $in: assignablePending },
       riderId: timedOutRiderId,
     },
     {
       $set: {
-        status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+        status: DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
         riderId: null,
         riderUserId: null,
         assignmentExpiresAt: null,
@@ -659,10 +665,10 @@ async function processExpireRiderAssignmentJob(job) {
       ...(timedOutRiderId ? { $addToSet: { rejectedRiderIds: timedOutRiderId } } : {}),
       $push: {
         statusHistory: {
-          status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
-          note: 'Rider assignment request timed out; searching next eligible rider',
+          status: DELIVERY_STATUSES.ASSIGNMENT_REJECTED,
+          note: 'Assigned delivery boy did not respond before timeout; Seller must assign another verified rider',
           actorRole: 'SYSTEM',
-          createdAt: new Date(),
+          createdAt: now,
         },
       },
     },
@@ -671,18 +677,51 @@ async function processExpireRiderAssignmentJob(job) {
 
   if (!reset) return { skipped: true };
 
+  if (timedOutRiderId) {
+    await DeliveryBoy.updateOne(
+      { _id: timedOutRiderId, activeDeliveryId: current._id },
+      { $set: { activeDeliveryId: null, isAvailable: true } }
+    );
+  }
+  await DeliveryAssignment.updateMany(
+    {
+      deliveryId: current._id,
+      deliveryBoyId: timedOutRiderId,
+      assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.DELIVERY_BOY_ASSIGNED,
+    },
+    {
+      $set: {
+        assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.ASSIGNMENT_REJECTED,
+        rejectedAt: now,
+        rejectionReason: 'Assignment request timed out without rider acceptance',
+      },
+      $push: {
+        statusHistory: {
+          status: DELIVERY_ASSIGNMENT_STATUSES.ASSIGNMENT_REJECTED,
+          role: 'SYSTEM',
+          note: 'Assignment timed out',
+          timestamp: now,
+        },
+      },
+    }
+  );
+
   if (timedOutRiderUserId) {
+    const rejectPayload = {
+      deliveryId: reset._id.toString(),
+      bookingNumber: reset.bookingNumber,
+      rejectedByRiderId: timedOutRiderId?.toString() || '',
+      reason: 'Rider assignment timed out — awaiting Seller reassignment',
+      timedOut: true,
+    };
     emitToUser(timedOutRiderUserId, 'delivery:updated', {
       deliveryId: reset._id.toString(),
-      status: DELIVERY_STATUSES.PENDING_ASSIGNMENT,
+      status: 'ASSIGNMENT_REJECTED',
       timedOut: true,
     });
+    emitToUser(reset.buyerId, 'delivery:rider-rejected', rejectPayload);
+    emitToUser(reset.sellerId, 'delivery:rider-rejected', rejectPayload);
   }
 
-  await dispatchDeliveryToNextRider(reset._id, {
-    note: 'Auto-reassigned after previous rider timeout',
-    excludeRiderId: timedOutRiderId,
-  });
-
-  return { reassigned: true };
+  return { reassigned: false, awaitingSellerAssignment: true };
 }
