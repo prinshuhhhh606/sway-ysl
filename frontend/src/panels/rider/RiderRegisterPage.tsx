@@ -36,6 +36,20 @@ const DEFAULT_FLEET_CARDS: Array<{
     desc: 'Small and medium items',
   },
   {
+    type: 'CAR',
+    name: 'Car / Hatchback',
+    maxWeightKg: 120,
+    img: '/images/vehicles/three-wheeler.svg',
+    desc: 'Electronics, boxes & fragile items',
+  },
+  {
+    type: 'PICKUP',
+    name: 'Pickup Loader',
+    maxWeightKg: 650,
+    img: '/images/vehicles/mini-pickup.svg',
+    desc: 'Appliances, washers & bulky orders',
+  },
+  {
     type: 'E_RICKSHAW',
     name: 'E-Rickshaw',
     maxWeightKg: 140,

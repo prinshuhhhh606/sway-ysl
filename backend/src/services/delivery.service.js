@@ -32,6 +32,7 @@ import {
   getDeliveryConfiguration,
   haversineDistanceKm,
   normalizeCityName,
+  resolveCoordinates,
   resolveProductPhysicalSpecs,
 } from './deliveryPricing.service.js';
 
@@ -1607,17 +1608,19 @@ export async function getRiderApplicationStatusByEmail(email) {
 export async function getRiderDashboard(riderUserId) {
   const rider = await DeliveryBoy.findOne({ userId: riderUserId });
   if (!rider) {
-    return { rider: null, incomingRequests: [], activeDelivery: null, history: [] };
+    return { rider: null, incomingRequests: [], activeDelivery: null, history: [], rejectedAssignments: [] };
   }
 
-  const [incomingRequests, activeDelivery, history] = await Promise.all([
+  const [incomingRequests, activeDelivery, history, rejectedAssignmentDocs] = await Promise.all([
     Delivery.find({
       riderId: rider._id,
       status: { $in: [DELIVERY_STATUSES.DELIVERY_BOY_ASSIGNED, DELIVERY_STATUSES.RIDER_ASSIGNED] },
     })
       .sort({ assignmentRequestedAt: -1 })
       .populate('listingId', 'title images price')
-      .populate('orderId', 'orderNumber'),
+      .populate('orderId', 'orderNumber')
+      .populate('sellerId', 'name location.city')
+      .populate('buyerId', 'name location.city'),
     rider.activeDeliveryId
       ? Delivery.findOne({
           _id: rider.activeDeliveryId,
@@ -1636,6 +1639,8 @@ export async function getRiderDashboard(riderUserId) {
         })
           .populate('listingId', 'title images price')
           .populate('orderId', 'orderNumber')
+          .populate('sellerId', 'name location.city')
+          .populate('buyerId', 'name location.city')
       : Promise.resolve(null),
     Delivery.find({
       riderId: rider._id,
@@ -1651,14 +1656,50 @@ export async function getRiderDashboard(riderUserId) {
       .sort({ updatedAt: -1 })
       .limit(30)
       .populate('listingId', 'title price')
-      .populate('orderId', 'orderNumber'),
+      .populate('orderId', 'orderNumber')
+      .populate('sellerId', 'name location.city')
+      .populate('buyerId', 'name location.city'),
+    DeliveryAssignment.find({
+      deliveryBoyUserId: riderUserId,
+      assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.ASSIGNMENT_REJECTED,
+    })
+      .sort({ rejectedAt: -1, updatedAt: -1 })
+      .limit(30)
+      .populate('orderId', 'orderNumber itemPrice totalAmount')
+      .populate('sellerId', 'name location.city')
+      .populate('buyerId', 'name location.city')
+      .populate({
+        path: 'deliveryId',
+        select: 'bookingNumber vehicleType approvedVehicle pickup dropoff quotation listingId',
+        populate: { path: 'listingId', select: 'title price images' },
+      }),
   ]);
+
+  const rejectedAssignments = rejectedAssignmentDocs.map((a) => ({
+    _id: a._id,
+    deliveryId: a.deliveryId?._id || a.deliveryId || null,
+    bookingNumber: a.deliveryId?.bookingNumber || a.orderId?.orderNumber || 'DELIVERY',
+    orderNumber: a.orderId?.orderNumber || '',
+    listingTitle: a.deliveryId?.listingId?.title || 'Marketplace Product',
+    sellerName: a.sellerId?.name || a.deliveryId?.pickup?.contactName || 'Seller',
+    buyerName: a.buyerId?.name || a.deliveryId?.dropoff?.fullName || 'Customer',
+    pickupCity: a.deliveryId?.pickup?.city || a.sellerId?.location?.city || '',
+    pickupAddress: a.deliveryId?.pickup?.addressLine || '',
+    dropoffCity: a.deliveryId?.dropoff?.city || a.buyerId?.location?.city || '',
+    dropoffAddress: a.deliveryId?.dropoff?.addressLine || '',
+    vehicleType: a.assignedVehicle?.vehicleType || a.deliveryId?.approvedVehicle || rider.vehicleType,
+    registrationNumber: a.assignedVehicle?.registrationNumber || rider.registrationNumber,
+    rejectionReason: a.rejectionReason || '',
+    assignedAt: a.assignedAt,
+    rejectedAt: a.rejectedAt || a.updatedAt,
+  }));
 
   return {
     rider,
     incomingRequests: incomingRequests.map((d) => serializeDeliveryForActor(d, 'RIDER')),
     activeDelivery: activeDelivery ? serializeDeliveryForActor(activeDelivery, 'RIDER') : null,
     history: history.map((d) => serializeDeliveryForActor(d, 'RIDER')),
+    rejectedAssignments,
   };
 }
 
@@ -1928,8 +1969,19 @@ export async function rejectDeliveryRequest(deliveryId, riderUser, reason = '') 
     actorRole: 'RIDER',
     note: `Delivery Boy declined: ${rejectReason}`,
     assignmentSet: { rejectedAt: now, rejectionReason: rejectReason },
-    requestSet: { assignedDeliveryPartnerId: null, assignedDeliveryBoyUserId: null },
+    requestSet: {
+      assignedDeliveryPartnerId: null,
+      assignedDeliveryBoyUserId: null,
+      activeAssignmentId: null,
+    },
   });
+
+  if (updated.activeAssignmentId) {
+    await Delivery.updateOne(
+      { _id: updated._id, activeAssignmentId: updated.activeAssignmentId },
+      { $set: { activeAssignmentId: null } }
+    );
+  }
 
   await Promise.all([
     createNotification({
@@ -3492,7 +3544,16 @@ async function assignVerifiedRiderInternal({ delivery, rider, actorUser, actorRo
   }
   if (previousAssignmentId) {
     await DeliveryAssignment.updateOne(
-      { _id: previousAssignmentId },
+      {
+        _id: previousAssignmentId,
+        assignmentStatus: {
+          $in: [
+            DELIVERY_ASSIGNMENT_STATUSES.DELIVERY_BOY_ASSIGNED,
+            DELIVERY_ASSIGNMENT_STATUSES.ASSIGNMENT_ACCEPTED,
+            DELIVERY_ASSIGNMENT_STATUSES.PICKUP_PENDING,
+          ],
+        },
+      },
       { $set: { assignmentStatus: DELIVERY_ASSIGNMENT_STATUSES.CANCELLED } }
     );
   }
@@ -3618,6 +3679,255 @@ export async function sellerAssignRider(deliveryId, sellerTenantId, actorUser, {
   }
 
   return assignVerifiedRiderInternal({ delivery, rider, actorUser, actorRole: 'SELLER', reason });
+}
+
+// @desc    Prepare linked Delivery booking attributes from a SELLER_DELIVERY DeliveryRequest
+// @layer   Helper (DeliveryRequest <-> Delivery Bridge)
+// @access  Internal
+// Ye shared helper DeliveryRequest se valid vehicle, pickup/dropoff coordinates aur package specs nikalta hai bina duplicate logic banaye.
+async function buildBridgeContextFromDeliveryRequest(reqDoc) {
+  if (![DELIVERY_METHODS.SELLER_DELIVERY, DELIVERY_METHODS.SWAYYSL_DELIVERY].includes(reqDoc.deliveryMethod)) {
+    throw new ApiError(400, `Delivery boy assignment is not applicable for ${reqDoc.deliveryMethod}`);
+  }
+  const targetVehicle = reqDoc.approvedVehicle || reqDoc.vehicleCategory || reqDoc.preferredVehicle;
+  if (!targetVehicle) {
+    throw new ApiError(400, 'Customer must select a delivery vehicle before a delivery boy can be assigned');
+  }
+
+  const [order, listing, sellerProfile] = await Promise.all([
+    Order.findById(reqDoc.orderId),
+    Listing.findById(reqDoc.listingId),
+    Seller.findOne({ userId: reqDoc.sellerId }).select(
+      'displayName businessName businessAddress address city state pincode phone businessPhone'
+    ),
+  ]);
+  if (!order) throw new ApiError(404, 'Associated order not found');
+  if (!listing) throw new ApiError(404, 'Associated listing not found');
+
+  const pickupBase = {
+    contactName:
+      reqDoc.pickupAddress?.fullName || sellerProfile?.displayName || sellerProfile?.businessName || 'Seller',
+    phone: reqDoc.pickupAddress?.phone || sellerProfile?.businessPhone || sellerProfile?.phone || '',
+    addressLine:
+      reqDoc.pickupAddress?.addressLine ||
+      sellerProfile?.businessAddress?.line1 ||
+      sellerProfile?.address ||
+      listing.location?.area ||
+      listing.location?.city ||
+      'Seller Pickup Point',
+    area: listing.location?.area || '',
+    city: reqDoc.pickupAddress?.city || listing.location?.city || sellerProfile?.city || 'Indore',
+    state: reqDoc.pickupAddress?.state || listing.location?.state || sellerProfile?.state || '',
+    pincode: reqDoc.pickupAddress?.postalCode || listing.location?.pincode || sellerProfile?.pincode || '',
+    lat: reqDoc.pickupCoordinates?.lat ?? listing.location?.lat,
+    lng: reqDoc.pickupCoordinates?.lng ?? listing.location?.lng,
+  };
+  const dropoffBase = {
+    fullName: reqDoc.deliveryAddress?.fullName || order.shippingAddress?.fullName || 'Customer',
+    phone: reqDoc.deliveryAddress?.phone || '',
+    addressLine: reqDoc.deliveryAddress?.addressLine || order.shippingAddress?.line1 || 'Customer Address',
+    city: reqDoc.deliveryAddress?.city || order.shippingAddress?.city || pickupBase.city,
+    state: reqDoc.deliveryAddress?.state || order.shippingAddress?.state || pickupBase.state,
+    pincode: reqDoc.deliveryAddress?.postalCode || order.shippingAddress?.pincode || '',
+    lat: reqDoc.deliveryCoordinates?.lat,
+    lng: reqDoc.deliveryCoordinates?.lng,
+  };
+
+  const pickupCoords = resolveCoordinates(pickupBase, 'Pickup');
+  const dropoffCoords = resolveCoordinates(dropoffBase, 'Delivery');
+  const physicalSpecs = resolveProductPhysicalSpecs(listing, order.quantity || 1, {});
+
+  return {
+    order,
+    listing,
+    targetVehicle,
+    physicalSpecs,
+    pickup: { ...pickupBase, maskedPhone: maskPhone(pickupBase.phone), lat: pickupCoords.lat, lng: pickupCoords.lng },
+    dropoff: { ...dropoffBase, maskedPhone: maskPhone(dropoffBase.phone), lat: dropoffCoords.lat, lng: dropoffCoords.lng },
+  };
+}
+
+// @desc    Lazily link or create a Delivery booking record for a DeliveryRequest when Seller assigns a rider
+// @layer   Service Helper (Seller)
+// @access  Internal
+// Ye helper SELLER_DELIVERY request ko lazy Delivery doc se link karta hai jab Seller manually Delivery Boy assign karta hai.
+export async function ensureLinkedDeliveryBookingForRequest(reqDoc, actorUser) {
+  if (reqDoc.deliveryBookingId) {
+    const existing = await Delivery.findById(reqDoc.deliveryBookingId);
+    if (existing) return existing;
+  }
+
+  const existingByOrder = await Delivery.findOne({ orderId: reqDoc.orderId });
+  if (existingByOrder) {
+    if (!existingByOrder.deliveryRequestId) {
+      await Delivery.updateOne({ _id: existingByOrder._id }, { $set: { deliveryRequestId: reqDoc._id } });
+    }
+    if (!reqDoc.deliveryBookingId) {
+      reqDoc.deliveryBookingId = existingByOrder._id;
+      await reqDoc.save();
+    }
+    return existingByOrder;
+  }
+
+  const ctx = await buildBridgeContextFromDeliveryRequest(reqDoc);
+  const now = new Date();
+  const distanceKm =
+    Number(reqDoc.distanceKm || 0) ||
+    haversineDistanceKm(ctx.pickup.lat, ctx.pickup.lng, ctx.dropoff.lat, ctx.dropoff.lng);
+  const deliveryTotal = Number(reqDoc.deliveryCharge || 0);
+  const productAmount = Number(ctx.order.itemPrice || ctx.listing.price || 0);
+  const estimatedMinutes = Math.max(25, Math.round(distanceKm * 4 + 20));
+
+  const created = await Delivery.create({
+    bookingNumber: generateBookingNumber(),
+    idempotencyKey: `dr-${reqDoc._id.toString()}`,
+    orderId: reqDoc.orderId,
+    listingId: reqDoc.listingId,
+    offerId: ctx.order.offerId || null,
+    buyerId: reqDoc.buyerId,
+    sellerId: reqDoc.sellerId,
+    deliveryRequestId: reqDoc._id,
+    deliveryMethod: reqDoc.deliveryMethod,
+    vehicleType: ctx.targetVehicle,
+    preferredVehicle: reqDoc.preferredVehicle || ctx.targetVehicle,
+    approvedVehicle: ctx.targetVehicle,
+    sellerReviewStatus: 'ACCEPTED',
+    sellerAcceptedAt: reqDoc.sellerConfirmation?.confirmedAt || now,
+    packageSpecs: {
+      weightKg: ctx.physicalSpecs.weightKg || 0,
+      lengthCm: ctx.physicalSpecs.lengthCm || 0,
+      widthCm: ctx.physicalSpecs.widthCm || 0,
+      heightCm: ctx.physicalSpecs.heightCm || 0,
+      category: ctx.physicalSpecs.category || ctx.listing.category || '',
+    },
+    preferredDeliveryTime: reqDoc.preferredDeliveryTime || '',
+    quotation: {
+      distanceKm,
+      estimatedMinutes,
+      baseFare: deliveryTotal,
+      distanceCharge: 0,
+      handlingCharge: Number(reqDoc.handlingFee || 0),
+      waitingCharge: 0,
+      taxAmount: Number(reqDoc.taxAmount || 0),
+      deliveryTotal,
+      productAmount,
+      grandTotal: productAmount + deliveryTotal + Number(reqDoc.taxAmount || 0),
+      quotedAt: now,
+    },
+    pickup: ctx.pickup,
+    dropoff: ctx.dropoff,
+    instructions: reqDoc.deliveryInstructions || '',
+    paymentMethod: 'COD_DELIVERY',
+    paymentStatus: DELIVERY_PAYMENT_STATUSES.PENDING,
+    status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+    statusHistory: [
+      {
+        status: DELIVERY_STATUSES.SELLER_ACCEPTED,
+        note: `Seller initiated ${ctx.targetVehicle} delivery assignment from request ${reqDoc.orderReference}`,
+        actorId: actorUser?._id || reqDoc.sellerId,
+        actorRole: 'SELLER',
+        createdAt: now,
+      },
+    ],
+  });
+
+  reqDoc.deliveryBookingId = created._id;
+  await Promise.all([
+    reqDoc.save(),
+    Order.updateOne({ _id: ctx.order._id, deliveryId: null }, { $set: { deliveryId: created._id } }),
+  ]);
+
+  return created;
+}
+
+// @desc    Fetch eligible verified online Delivery Boys for a DeliveryRequest without mutating DB state
+// @layer   Service (Seller / Admin)
+// @access  Private (Order Seller / Admin)
+// Ye function DeliveryRequest ke chosen vehicle ke hisaab se eligible verified riders bina extra DB booking create kiye return karta hai.
+export async function getEligibleRidersForDeliveryRequest(requestId, actorUser, sellerTenantId = null) {
+  if (!mongoose.Types.ObjectId.isValid(requestId)) {
+    throw new ApiError(400, 'Invalid delivery request ID');
+  }
+  const reqDoc = await DeliveryRequest.findById(requestId);
+  if (!reqDoc) throw new ApiError(404, 'Delivery request not found');
+
+  const isAdmin = actorUser.hasAnyRole(USER_ROLES.ADMIN, USER_ROLES.SUPER_ADMIN);
+  const effectiveSellerId = sellerTenantId ? sellerTenantId.toString() : actorUser._id.toString();
+  if (!isAdmin && reqDoc.sellerId.toString() !== effectiveSellerId) {
+    throw new ApiError(403, 'Not authorized to inspect riders for another seller’s delivery request');
+  }
+
+  if (reqDoc.deliveryBookingId) {
+    const existing = await Delivery.findById(reqDoc.deliveryBookingId);
+    if (existing) {
+      return evaluateEligibleRidersForDeliveryRecord(existing);
+    }
+  }
+
+  const ctx = await buildBridgeContextFromDeliveryRequest(reqDoc);
+  return evaluateEligibleRidersForDeliveryRecord({
+    _id: new mongoose.Types.ObjectId(),
+    listingId: reqDoc.listingId,
+    vehicleType: ctx.targetVehicle,
+    approvedVehicle: ctx.targetVehicle,
+    packageSpecs: ctx.physicalSpecs,
+    pickup: ctx.pickup,
+  });
+}
+
+// @desc    Manually assign a verified online Delivery Boy from a Seller's DeliveryRequest card
+// @layer   Service (Seller)
+// @access  Private (Approved Order Seller)
+// Ye function Seller ko DeliveryRequest se sidha eligible Delivery Boy assign karne deta hai aur linked Delivery + Assignment create karta hai.
+export async function sellerAssignRiderForDeliveryRequest(
+  requestId,
+  sellerTenantId,
+  actorUser,
+  { riderId, reason = '' }
+) {
+  if (!mongoose.Types.ObjectId.isValid(requestId)) {
+    throw new ApiError(400, 'Invalid delivery request ID');
+  }
+  const reqDoc = await DeliveryRequest.findById(requestId);
+  if (!reqDoc) throw new ApiError(404, 'Delivery request not found');
+
+  if (reqDoc.sellerId.toString() !== sellerTenantId.toString()) {
+    throw new ApiError(403, 'Only the seller of this product can assign a delivery boy');
+  }
+  if (
+    [
+      DELIVERY_REQUEST_STATUSES.SELLER_REJECTED,
+      DELIVERY_REQUEST_STATUSES.REJECTED,
+      DELIVERY_REQUEST_STATUSES.CANCELLED,
+      DELIVERY_REQUEST_STATUSES.DELIVERED,
+    ].includes(reqDoc.deliveryStatus)
+  ) {
+    throw new ApiError(409, `Cannot assign delivery boy while delivery request is ${reqDoc.deliveryStatus}`);
+  }
+
+  if (!reqDoc.sellerConfirmation?.confirmed) {
+    reqDoc.sellerConfirmation = {
+      confirmed: true,
+      confirmedBy: actorUser._id,
+      confirmedAt: new Date(),
+      note: 'Seller accepted request for delivery boy assignment',
+    };
+    await reqDoc.save();
+  }
+
+  const delivery = await ensureLinkedDeliveryBookingForRequest(reqDoc, actorUser);
+  const assignedDelivery = await sellerAssignRider(delivery._id, sellerTenantId, actorUser, { riderId, reason });
+  const updatedRequest = await DeliveryRequest.findById(reqDoc._id)
+    .populate('orderId', 'orderNumber status paymentStatus totalAmount itemPrice')
+    .populate('listingId', 'title price images category location')
+    .populate('buyerId', 'name location.city')
+    .populate(
+      'assignedDeliveryPartnerId',
+      'fullName vehicleType vehicleModel registrationNumber verificationStatus isOnline isAvailable ratingAverage'
+    )
+    .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId statusHistory');
+
+  return { delivery: assignedDelivery, deliveryRequest: updatedRequest };
 }
 
 // @desc    Admin manual rider assignment or reassignment override with audit logging

@@ -224,6 +224,7 @@ export const getRiderProfile = asyncHandler(async (req, res) => {
         pendingRequests: data.incomingRequests || [],
         activeDeliveries,
         history: data.history || [],
+        rejectedAssignments: data.rejectedAssignments || [],
       },
       'Rider profile and dashboard fetched'
     )
@@ -245,6 +246,7 @@ export const getRiderRequests = asyncHandler(async (req, res) => {
         requests: data.incomingRequests || [],
         activeDeliveries,
         history: data.history || [],
+        rejectedAssignments: data.rejectedAssignments || [],
       },
       'Rider delivery requests fetched'
     )

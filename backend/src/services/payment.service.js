@@ -1202,7 +1202,9 @@ async function ensureAndDispatchSwayyslDeliveryForPaidOrder(order, razorpayOrder
       buyerId: order.buyerId,
       sellerId: order.sellerId,
       deliveryMethod: DELIVERY_METHODS.SWAYYSL_DELIVERY,
-      vehicleType: reqDoc.vehicleCategory,
+      vehicleType: reqDoc.preferredVehicle || reqDoc.vehicleCategory,
+      preferredVehicle: reqDoc.preferredVehicle || reqDoc.vehicleCategory,
+      approvedVehicle: reqDoc.approvedVehicle || reqDoc.vehicleCategory,
       quotation: {
         distanceKm: Number(chosenQuote?.distanceKm ?? reqDoc.distanceKm ?? 5),
         estimatedMinutes: Math.max(10, Number(chosenQuote?.estimatedMinutes ?? 45)),

@@ -417,6 +417,18 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
                   <div>
                     <p className="font-bold text-slate-900">
                       Order #{req.orderReference} · {req.deliveryMethod.replace(/_/g, ' ')}
+                      {(req.vehicleCategory || req.preferredVehicle || req.vehicleType) && (
+                        <span className="ml-2 rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-bold text-orange-800">
+                          Vehicle:{' '}
+                          {req.vehicleDetails?.name ||
+                            (
+                              req.vehicleCategory ||
+                              req.preferredVehicle ||
+                              req.vehicleType ||
+                              ''
+                            ).replace(/_/g, ' ')}
+                        </span>
+                      )}
                     </p>
                     <p className="text-slate-500">
                       Item: {typeof req.listingId === 'object' ? req.listingId?.title : 'Product'} · Fee: ₹

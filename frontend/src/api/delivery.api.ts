@@ -13,6 +13,7 @@ import type {
   EligibleRiderSummary,
   OrderItem,
   OrderTrackingResponse,
+  RejectedAssignmentItem,
 } from '../types/seller.types';
 
 export interface AddressLocationPayload {
@@ -67,6 +68,8 @@ export const deliveryApi = {
     deliveryMethod: DeliveryMethodType;
     deliverySpeed?: 'STANDARD' | 'EXPRESS';
     vehicleCategory?: DeliveryVehicleType | null;
+    vehicleType?: DeliveryVehicleType | null;
+    preferredVehicle?: DeliveryVehicleType | null;
     deliveryAddress?: Partial<AddressLocationPayload>;
     pickupAddress?: Partial<AddressLocationPayload>;
     deliveryCoordinates?: { lat?: number; lng?: number };
@@ -132,6 +135,21 @@ export const deliveryApi = {
     apiClient.patch<
       ApiEnvelope<{ verified?: boolean; alreadyVerified?: boolean; deliveryRequest: DeliveryRequestItem; order?: OrderItem }>
     >(`/delivery-requests/${requestId}/verify-otp`, { otp }),
+
+  getEligibleRidersForRequest: (requestId: string) =>
+    apiClient.get<
+      ApiEnvelope<{
+        targetVehicleType: DeliveryVehicleType;
+        eligibleRiders: EligibleRiderSummary[];
+        compatibleAlternativeVehicles: AlternativeVehicleSuggestion[];
+      }>
+    >(`/delivery-requests/${requestId}/eligible-riders`),
+
+  assignRiderToRequest: (requestId: string, payload: { riderId: string; reason?: string }) =>
+    apiClient.post<ApiEnvelope<{ delivery: DeliveryBookingItem; deliveryRequest: DeliveryRequestItem }>>(
+      `/delivery-requests/${requestId}/assign-rider`,
+      payload
+    ),
 
   getOrderTracking: (orderId: string) =>
     apiClient.get<ApiEnvelope<OrderTrackingResponse>>(`/orders/${orderId}/tracking`),
@@ -313,6 +331,7 @@ export const deliveryApi = {
         pendingRequests: DeliveryBookingItem[];
         activeDeliveries: DeliveryBookingItem[];
         history: DeliveryBookingItem[];
+        rejectedAssignments?: RejectedAssignmentItem[];
       }>
     >('/delivery/rider/profile'),
 
@@ -323,6 +342,7 @@ export const deliveryApi = {
         requests: DeliveryBookingItem[];
         activeDeliveries: DeliveryBookingItem[];
         history: DeliveryBookingItem[];
+        rejectedAssignments?: RejectedAssignmentItem[];
       }>
     >('/delivery/rider/requests'),
 

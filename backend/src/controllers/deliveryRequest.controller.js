@@ -1,6 +1,7 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import * as deliveryRequestService from '../services/deliveryRequest.service.js';
+import * as deliveryService from '../services/delivery.service.js';
 
 // @desc    Create a DeliveryRequest for an Order (SWAYYSL Delivery, Seller Delivery, Self Pickup, Mutual Arrangement)
 // @route   POST /api/delivery-requests
@@ -114,4 +115,41 @@ export const verifyHandoverOtp = asyncHandler(async (req, res) => {
   res
     .status(200)
     .json(new ApiResponse(200, data, 'Handover OTP verified and order completed'));
+});
+
+// @desc    Fetch eligible verified Delivery Boys matching DeliveryRequest vehicle & pickup city
+// @route   GET /api/delivery-requests/:id/eligible-riders
+// @access  Private (Approved Seller / Staff / Admin)
+// Ye controller Seller Delivery request ke customer-selected vehicle ke mutabik verified eligible Delivery Boys list karta hai.
+export const getEligibleRidersForRequest = asyncHandler(async (req, res) => {
+  const data = await deliveryService.getEligibleRidersForDeliveryRequest(
+    req.params.id,
+    req.user,
+    req.sellerTenantId || null
+  );
+  res
+    .status(200)
+    .json(new ApiResponse(200, data, 'Eligible delivery boys fetched for delivery request'));
+});
+
+// @desc    Manually assign an eligible verified Delivery Boy to a DeliveryRequest
+// @route   POST /api/delivery-requests/:id/assign-rider
+// @access  Private (Approved Seller / Staff)
+// Ye controller Seller dwara selected Delivery Boy ko delivery request par manually assign karta hai.
+export const assignRiderToRequest = asyncHandler(async (req, res) => {
+  const data = await deliveryService.sellerAssignRiderForDeliveryRequest(
+    req.params.id,
+    req.sellerTenantId,
+    req.user,
+    req.body || {}
+  );
+  res
+    .status(200)
+    .json(
+      new ApiResponse(
+        200,
+        data,
+        'Delivery boy assigned manually. Waiting for delivery boy acceptance.'
+      )
+    );
 });

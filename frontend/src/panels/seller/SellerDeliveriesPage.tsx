@@ -76,6 +76,19 @@ export function SellerDeliveriesPage() {
   const [selectedRiderByDelivery, setSelectedRiderByDelivery] = useState<
     Record<string, EligibleRiderSummary | null>
   >({});
+  const [eligibleRidersByRequest, setEligibleRidersByRequest] = useState<
+    Record<
+      string,
+      {
+        loading?: boolean;
+        eligibleRiders: EligibleRiderSummary[];
+        compatibleAlternativeVehicles: AlternativeVehicleSuggestion[];
+      }
+    >
+  >({});
+  const [selectedRiderByRequest, setSelectedRiderByRequest] = useState<
+    Record<string, EligibleRiderSummary | null>
+  >({});
   const [busyReqId, setBusyReqId] = useState('');
 
   const loadData = useCallback(async () => {
@@ -279,6 +292,65 @@ export function SellerDeliveriesPage() {
     }
   };
 
+  const handleLoadEligibleRidersForRequest = async (requestId: string) => {
+    setEligibleRidersByRequest((prev) => ({
+      ...prev,
+      [requestId]: {
+        ...(prev[requestId] || { eligibleRiders: [], compatibleAlternativeVehicles: [] }),
+        loading: true,
+      },
+    }));
+    setError('');
+    try {
+      const res = await deliveryApi.getEligibleRidersForRequest(requestId);
+      const d = res.data.data;
+      setEligibleRidersByRequest((prev) => ({
+        ...prev,
+        [requestId]: {
+          loading: false,
+          eligibleRiders: d.eligibleRiders || [],
+          compatibleAlternativeVehicles: d.compatibleAlternativeVehicles || [],
+        },
+      }));
+    } catch (err: unknown) {
+      setEligibleRidersByRequest((prev) => ({
+        ...prev,
+        [requestId]: { eligibleRiders: [], compatibleAlternativeVehicles: [], loading: false },
+      }));
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not load eligible delivery boys for this request.'
+      );
+    }
+  };
+
+  const handleConfirmAssignRiderForRequest = async (
+    requestId: string,
+    rider: EligibleRiderSummary
+  ) => {
+    setBusyReqId(requestId);
+    setError('');
+    setFeedback('');
+    try {
+      await deliveryApi.assignRiderToRequest(requestId, {
+        riderId: rider._id,
+        reason: `Assigned by Seller to ${rider.fullName}`,
+      });
+      setSelectedRiderByRequest((prev) => ({ ...prev, [requestId]: null }));
+      setFeedback(
+        `Assigned ${rider.fullName} (${rider.registrationNumber})! Waiting for Delivery Boy Acceptance.`
+      );
+      await loadData();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Could not assign delivery boy to this request.'
+      );
+    } finally {
+      setBusyReqId('');
+    }
+  };
+
   const handleProposeAlternativeVehicle = async (
     deliveryId: string,
     alternativeVehicleType: DeliveryVehicleType
@@ -328,9 +400,16 @@ export function SellerDeliveriesPage() {
   );
   const pendingConfirmRequests = useMemo(
     () =>
-      deliveryRequests.filter(
-        (r) => r.deliveryMethod !== 'SWAYYSL_DELIVERY' && !['REJECTED', 'CANCELLED', 'SELLER_REJECTED'].includes(r.deliveryStatus)
-      ),
+      deliveryRequests.filter((r) => {
+        if (r.deliveryMethod === 'SWAYYSL_DELIVERY') return false;
+        if (['REJECTED', 'CANCELLED', 'SELLER_REJECTED'].includes(r.deliveryStatus)) return false;
+        if (r.deliveryMethod === 'SELLER_DELIVERY') {
+          return Boolean(
+            r.vehicleCategory || r.preferredVehicle || r.approvedVehicle || r.vehicleType
+          );
+        }
+        return true;
+      }),
     [deliveryRequests]
   );
   const completedDeliveries = useMemo(
@@ -469,10 +548,226 @@ export function SellerDeliveriesPage() {
 
                   {req.deliveryMethod === 'SELLER_DELIVERY' && (
                     <div className="rounded-2xl bg-slate-50 p-3 space-y-2">
+                      {(req.vehicleCategory || req.preferredVehicle || req.vehicleType) && (
+                        <div className="rounded-xl border border-orange-200 bg-orange-50/70 px-3 py-2 text-xs">
+                          <p className="font-bold text-slate-900">
+                            Selected Delivery Vehicle:{' '}
+                            <span className="text-orange-700">
+                              {req.vehicleDetails?.name ||
+                                (
+                                  req.approvedVehicle ||
+                                  req.preferredVehicle ||
+                                  req.vehicleCategory ||
+                                  req.vehicleType ||
+                                  ''
+                                ).replace(/_/g, ' ')}
+                            </span>
+                          </p>
+                          {req.vehicleDetails && (
+                            <p className="mt-0.5 text-[11px] text-slate-600">
+                              {req.vehicleDetails.tagline ? `${req.vehicleDetails.tagline} · ` : ''}
+                              Max {req.vehicleDetails.maxWeightKg} kg
+                              {req.vehicleDetails.maxDimensionsCm
+                                ? ` · ${req.vehicleDetails.maxDimensionsCm.length}×${req.vehicleDetails.maxDimensionsCm.width}×${req.vehicleDetails.maxDimensionsCm.height} cm`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <p>
                         <strong>Drop-off:</strong> {req.deliveryAddress?.fullName} — {req.deliveryAddress?.addressLine},{' '}
                         {req.deliveryAddress?.city} {req.deliveryAddress?.postalCode}
                       </p>
+                      {req.pickupAddress?.addressLine && (
+                        <p>
+                          <strong>Pickup:</strong> {req.pickupAddress.addressLine}, {req.pickupAddress.city}
+                        </p>
+                      )}
+                      {req.deliveryStatus === 'DELIVERY_BOY_ASSIGNED' &&
+                        req.assignedDeliveryPartnerId &&
+                        typeof req.assignedDeliveryPartnerId === 'object' && (
+                          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-black">
+                            <p className="font-extrabold">
+                              Waiting for Delivery Boy Acceptance
+                            </p>
+                            <p className="mt-0.5">
+                              Assigned to <strong>{req.assignedDeliveryPartnerId.fullName}</strong> (
+                              {req.assignedDeliveryPartnerId.vehicleType.replace(/_/g, ' ')} ·{' '}
+                              <span className="font-mono font-bold">
+                                {req.assignedDeliveryPartnerId.registrationNumber}
+                              </span>
+                              )
+                            </p>
+                          </div>
+                        )}
+                      {req.deliveryStatus === 'ASSIGNMENT_REJECTED' && (
+                        <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
+                          <strong>Previous Delivery Boy Rejected:</strong> Manually select another eligible verified Delivery Boy below.
+                        </div>
+                      )}
+                      {req.assignedDeliveryPartnerId &&
+                        typeof req.assignedDeliveryPartnerId === 'object' &&
+                        [
+                          'ASSIGNMENT_ACCEPTED',
+                          'PICKUP_PENDING',
+                          'PICKED_UP',
+                          'OUT_FOR_DELIVERY',
+                          'REACHED_CUSTOMER_LOCATION',
+                          'DELIVERED',
+                        ].includes(req.deliveryStatus) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-black">
+                            <div>
+                              <p className="font-extrabold text-emerald-900">
+                                Delivery Boy Assigned: {req.assignedDeliveryPartnerId.fullName}
+                              </p>
+                              <p>
+                                {req.assignedDeliveryPartnerId.vehicleType.replace(/_/g, ' ')} ·{' '}
+                                <span className="font-mono font-bold">
+                                  {req.assignedDeliveryPartnerId.registrationNumber}
+                                </span>
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setTab('ACTIVE')}
+                              className="rounded-full bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800"
+                            >
+                              Manage Active Pickup &amp; OTP -&gt;
+                            </button>
+                          </div>
+                        )}
+
+                      {/* Seller Manual Delivery Boy Selection for matching Customer-selected Vehicle */}
+                      {!['ASSIGNMENT_ACCEPTED', 'PICKUP_PENDING', 'PICKED_UP', 'OUT_FOR_DELIVERY', 'REACHED_CUSTOMER_LOCATION', 'DELIVERED'].includes(
+                        req.deliveryStatus
+                      ) &&
+                        Boolean(
+                          req.approvedVehicle ||
+                            req.preferredVehicle ||
+                            req.vehicleCategory ||
+                            req.vehicleType
+                        ) && (
+                          <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="font-extrabold text-black">
+                                  Manual Delivery Boy Assignment
+                                </p>
+                                <p className="text-[11px] text-slate-600">
+                                  Filters verified online riders matching{' '}
+                                  <strong>
+                                    {(
+                                      req.approvedVehicle ||
+                                      req.preferredVehicle ||
+                                      req.vehicleCategory ||
+                                      req.vehicleType ||
+                                      ''
+                                    ).replace(/_/g, ' ')}
+                                  </strong>
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleLoadEligibleRidersForRequest(req._id)}
+                                className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-bold text-white hover:bg-black"
+                              >
+                                {eligibleRidersByRequest[req._id]?.loading
+                                  ? 'Loading Riders...'
+                                  : req.deliveryStatus === 'DELIVERY_BOY_ASSIGNED'
+                                    ? 'Reassign Delivery Boy'
+                                    : 'Assign Delivery Boy'}
+                              </button>
+                            </div>
+
+                            {eligibleRidersByRequest[req._id] &&
+                              !eligibleRidersByRequest[req._id].loading && (
+                                eligibleRidersByRequest[req._id].eligibleRiders.length > 0 ? (
+                                  <div className="space-y-2.5">
+                                    <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
+                                      {eligibleRidersByRequest[req._id].eligibleRiders.map((cand) => {
+                                        const picked =
+                                          selectedRiderByRequest[req._id]?._id === cand._id;
+                                        return (
+                                          <button
+                                            key={cand._id}
+                                            type="button"
+                                            onClick={() =>
+                                              setSelectedRiderByRequest((prev) => ({
+                                                ...prev,
+                                                [req._id]: cand,
+                                              }))
+                                            }
+                                            className={`rounded-xl border p-2.5 text-left transition ${
+                                              picked
+                                                ? 'border-orange-600 bg-orange-50 ring-2 ring-orange-500/20'
+                                                : 'border-slate-200 hover:border-orange-300'
+                                            }`}
+                                          >
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span className="font-bold text-black">
+                                                {cand.fullName}
+                                              </span>
+                                              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                                Available · {cand.distanceKm} km
+                                              </span>
+                                            </div>
+                                            <p className="mt-1 text-black">
+                                              {cand.vehicleType.replace(/_/g, ' ')} ·{' '}
+                                              <span className="font-mono font-bold">
+                                                {cand.registrationNumber}
+                                              </span>
+                                            </p>
+                                            <p className="text-[11px] text-slate-600">
+                                              Verified · ★ {cand.ratingAverage.toFixed(1)} (
+                                              {cand.completedDeliveries} trips)
+                                            </p>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    {selectedRiderByRequest[req._id] && (
+                                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3">
+                                        <p className="text-xs text-black">
+                                          Assign{' '}
+                                          <strong>
+                                            {selectedRiderByRequest[req._id]!.fullName}
+                                          </strong>{' '}
+                                          (
+                                          {selectedRiderByRequest[req._id]!.registrationNumber}
+                                          ) to Order #{req.orderReference}
+                                        </p>
+                                        <button
+                                          type="button"
+                                          disabled={busyReqId === req._id}
+                                          onClick={() =>
+                                            handleConfirmAssignRiderForRequest(
+                                              req._id,
+                                              selectedRiderByRequest[req._id]!
+                                            )
+                                          }
+                                          className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                        >
+                                          Confirm &amp; Assign Delivery Boy
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-black">
+                                    No online verified Delivery Boys available right now matching{' '}
+                                    {(
+                                      req.approvedVehicle ||
+                                      req.preferredVehicle ||
+                                      req.vehicleCategory ||
+                                      req.vehicleType ||
+                                      ''
+                                    ).replace(/_/g, ' ')}
+                                    .
+                                  </p>
+                                )
+                              )}
+                          </div>
+                        )}
                       {req.deliveryStatus === 'PENDING_SELLER_CONFIRMATION' && (
                         <div className="flex flex-wrap items-center gap-2 pt-1">
                           <input
@@ -804,15 +1099,25 @@ export function SellerDeliveriesPage() {
                           {riderObj.vehicleModel || riderObj.vehicleType.replace(/_/g, ' ')} ·{' '}
                           <span className="font-mono font-bold">{riderObj.registrationNumber}</span>
                         </p>
-                        <p className="text-black">Est. Pickup ETA: ~{Math.min(45, d.quotation.estimatedMinutes)} mins</p>
+                        {['DELIVERY_BOY_ASSIGNED', 'RIDER_ASSIGNED'].includes(d.status) ? (
+                          <p className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                            <Clock className="h-3 w-3" /> Waiting for Delivery Boy Acceptance
+                          </p>
+                        ) : (
+                          <p className="text-black">
+                            Est. Pickup ETA: ~{Math.min(45, d.quotation.estimatedMinutes)} mins
+                          </p>
+                        )}
                       </div>
                     ) : (
                       <p className="mt-2 text-black">
                         {d.status === 'DELIVERY_REQUESTED'
                           ? 'Review & accept request to select a verified Delivery Boy.'
-                          : d.status === 'AWAITING_CUSTOMER_APPROVAL'
-                            ? `Waiting for customer approval of ${d.proposedAlternativeVehicle || 'alternative vehicle'}.`
-                            : 'Select a verified Delivery Boy from your Seller assignment console below.'}
+                          : d.status === 'ASSIGNMENT_REJECTED'
+                            ? 'Previous Delivery Boy declined. Select another eligible verified Delivery Boy below.'
+                            : d.status === 'AWAITING_CUSTOMER_APPROVAL'
+                              ? `Waiting for customer approval of ${d.proposedAlternativeVehicle || 'alternative vehicle'}.`
+                              : 'Select a verified Delivery Boy from your Seller assignment console below.'}
                       </p>
                     )}
                   </div>
@@ -916,7 +1221,11 @@ export function SellerDeliveriesPage() {
                         onClick={() => handleLoadEligibleRiders(d._id)}
                         className="rounded-full bg-slate-900 px-4 py-1.5 font-bold text-white hover:bg-black"
                       >
-                        {eligibleRidersMap[d._id]?.loading ? 'Loading Riders...' : 'Find Eligible Delivery Boys'}
+                        {eligibleRidersMap[d._id]?.loading
+                          ? 'Loading Riders...'
+                          : riderObj
+                            ? 'Reassign Delivery Boy'
+                            : 'Assign Delivery Boy'}
                       </button>
                     </div>
 

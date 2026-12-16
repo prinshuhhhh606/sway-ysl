@@ -348,13 +348,14 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
     assert.equal(ptb.status, 201);
     const orderId = ptb.body.data.order._id;
 
-    // Step 2/3: Buyer creates SELLER_DELIVERY request
+    // Step 2/3: Buyer creates SELLER_DELIVERY request with mandatory vehicle selection
     const reqCreate = await request(app)
       .post('/api/delivery-requests')
       .set('Authorization', `Bearer ${buyer.token}`)
       .send({
         orderId,
         deliveryMethod: 'SELLER_DELIVERY',
+        vehicleCategory: 'BIKE',
         deliveryAddress: {
           fullName: 'Seller Delivery Buyer',
           phone: '9826033311',
@@ -365,6 +366,8 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
         },
       });
     assert.equal(reqCreate.status, 201);
+    assert.equal(reqCreate.body.data.deliveryRequest.vehicleCategory, 'BIKE');
+    assert.equal(reqCreate.body.data.deliveryRequest.vehicleType, 'BIKE');
     const drId = reqCreate.body.data.deliveryRequest._id;
     assert.equal(reqCreate.body.data.deliveryRequest.deliveryStatus, DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION);
     assert.equal(reqCreate.body.data.deliveryRequest.assignedDeliveryPartnerId, null);
@@ -481,8 +484,10 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
       .send({
         orderId: ptb2.body.data.order._id,
         deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'BIKE',
         deliveryAddress: { addressLine: '99 Street', city: 'Indore', postalCode: '452001' },
       });
+    assert.equal(dr2.status, 201);
     const rejRes = await request(app)
       .patch(`/api/delivery-requests/${dr2.body.data.deliveryRequest._id}/reject`)
       .set('Authorization', `Bearer ${order2Seller.sellerToken}`)
@@ -834,5 +839,163 @@ describe('SWAYYSL Complete Buy -> 4 Delivery Methods -> Checkout -> Razorpay Tes
     } finally {
       restoreFetch();
     }
+  });
+
+  it('enforces mandatory delivery vehicle selection across POST /api/delivery-requests, ownership, duplicates, and Seller panel display', async () => {
+    const { Notification } = await import('../src/models/Notification.js');
+    const { Vehicle } = await import('../src/models/Vehicle.js');
+    const { sellerToken, sellerUser, listing } = await setupSellerAndListing({
+      email: 'vehicle.req.seller@swayysl.in',
+      phone: '+919826077711',
+      title: 'Sony WH-1000XM5 Headphones',
+      price: 18500,
+    });
+    const buyer = await registerUser({
+      name: 'Vehicle Gate Buyer',
+      email: 'vehicle.req.buyer@swayysl.in',
+      phone: '+919826077722',
+    });
+    const otherBuyer = await registerUser({
+      name: 'Other Unauthorized Buyer',
+      email: 'other.req.buyer@swayysl.in',
+      phone: '+919826077733',
+    });
+
+    const ptb = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: listing._id });
+    assert.equal(ptb.status, 201);
+    const orderId = ptb.body.data.order._id;
+
+    // 1. Missing vehicle -> HTTP 400, zero DB writes, zero Seller notification
+    const missingRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId,
+        deliveryMethod: 'SELLER_DELIVERY',
+        deliveryAddress: '14 Palasia Square, Indore 452001',
+      });
+    assert.equal(missingRes.status, 400);
+    assert.equal(
+      missingRes.body.message,
+      'Please select a delivery vehicle before submitting your delivery request.'
+    );
+    assert.equal(await DeliveryRequest.countDocuments({ orderId }), 0);
+    assert.equal(await Notification.countDocuments({ userId: sellerUser.id, category: 'DELIVERY' }), 0);
+
+    // 4 & 5. Empty, whitespace, null, and invalid vehicle types (e.g. HELICOPTER, empty '') -> HTTP 400
+    for (const badPayload of [
+      { vehicleCategory: '' },
+      { vehicleType: '   ' },
+      { vehicleCategory: null },
+      { vehicleType: 'HELICOPTER' },
+    ]) {
+      const badRes = await request(app)
+        .post('/api/delivery-requests')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          orderId,
+          deliveryMethod: 'SELLER_DELIVERY',
+          deliveryAddress: { addressLine: '14 Palasia Square', city: 'Indore', postalCode: '452001' },
+          ...badPayload,
+        });
+      assert.equal(badRes.status, 400);
+    }
+    assert.equal(await DeliveryRequest.countDocuments({ orderId }), 0);
+    assert.equal(await Notification.countDocuments({ userId: sellerUser.id, category: 'DELIVERY' }), 0);
+
+    // 3. Selecting 'CAR' when CAR is a supported active vehicle in Vehicle catalog -> HTTP 201 on an eligible order
+    const activeCarVehicle = await Vehicle.findOne({ type: 'CAR', isActive: true });
+    assert.ok(activeCarVehicle, 'CAR vehicle category should be active in Vehicle catalog');
+    const { listing: carListing } = await setupSellerAndListing({
+      email: 'vehicle.car.seller@swayysl.in',
+      phone: '+919826077799',
+      title: 'Sony PlayStation 5 Console',
+      price: 44000,
+    });
+    const carPtb = await request(app)
+      .post('/api/orders/process-to-buy')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({ listingId: carListing._id });
+    assert.equal(carPtb.status, 201);
+    const carRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId: carPtb.body.data.order._id,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'CAR',
+        deliveryAddress: '14 Palasia Square, Indore 452001',
+      });
+    assert.equal(carRes.status, 201);
+    assert.equal(carRes.body.data.deliveryRequest.vehicleType, 'CAR');
+
+    // 6. Unauthorized buyer submitting another customer's order -> HTTP 403
+    const otherBuyerRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${otherBuyer.token}`)
+      .send({
+        orderId,
+        vehicleType: 'BIKE',
+        deliveryAddress: '99 Hijack Rd, Indore 452001',
+      });
+    assert.equal(otherBuyerRes.status, 403);
+    assert.equal(await DeliveryRequest.countDocuments({ orderId }), 0);
+
+    // Seller panel sees zero pending delivery requests before valid submission
+    const sellerBefore = await request(app)
+      .get('/api/delivery-requests/seller')
+      .set('Authorization', `Bearer ${sellerToken}`);
+    assert.equal(sellerBefore.status, 200);
+    assert.equal(sellerBefore.body.data.deliveryRequests.length, 0);
+
+    // 2. Customer selects BIKE (with string deliveryAddress as in API example) -> HTTP 201 & saved properly
+    const validRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId,
+        vehicleType: 'BIKE',
+        deliveryAddress: '14 Palasia Square, Indore 452001',
+      });
+    assert.equal(validRes.status, 201);
+    const createdReq = validRes.body.data.deliveryRequest;
+    assert.equal(createdReq.vehicleCategory, 'BIKE');
+    assert.equal(createdReq.preferredVehicle, 'BIKE');
+    assert.equal(createdReq.vehicleType, 'BIKE');
+    assert.equal(createdReq.vehicleDetails?.name, 'Bike');
+    assert.equal(createdReq.deliveryStatus, DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION);
+
+    // 7. Duplicate active submission for the same order, method, and vehicle -> HTTP 409
+    const dupRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyer.token}`)
+      .send({
+        orderId,
+        deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'BIKE',
+        deliveryAddress: '14 Palasia Square, Indore 452001',
+      });
+    assert.equal(dupRes.status, 409);
+    assert.equal(await DeliveryRequest.countDocuments({ orderId }), 1);
+
+    // 8 & 9. Seller receives valid request with BIKE + details preserved across Seller dashboard refreshes
+    const [sellerFetch1, sellerFetch2] = await Promise.all([
+      request(app).get('/api/delivery-requests/seller').set('Authorization', `Bearer ${sellerToken}`),
+      request(app).get('/api/delivery-requests/seller').set('Authorization', `Bearer ${sellerToken}`),
+    ]);
+    assert.equal(sellerFetch1.status, 200);
+    assert.equal(sellerFetch1.body.data.deliveryRequests.length, 1);
+    assert.equal(sellerFetch1.body.data.deliveryRequests[0].vehicleCategory, 'BIKE');
+    assert.equal(sellerFetch1.body.data.deliveryRequests[0].vehicleType, 'BIKE');
+    assert.equal(sellerFetch1.body.data.deliveryRequests[0].vehicleDetails?.name, 'Bike');
+
+    assert.equal(sellerFetch2.status, 200);
+    assert.equal(sellerFetch2.body.data.deliveryRequests.length, 1);
+    assert.equal(sellerFetch2.body.data.deliveryRequests[0].vehicleType, 'BIKE');
+    assert.equal(sellerFetch2.body.data.deliveryRequests[0].vehicleDetails?.name, 'Bike');
+    assert.ok((await Notification.countDocuments({ userId: sellerUser.id, category: 'DELIVERY' })) >= 1);
   });
 });

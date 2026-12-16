@@ -6,7 +6,7 @@ import {
   CHARGE_APPROVAL_STATUSES,
 } from '../models/DeliveryRequest.js';
 import { DELIVERY_METHODS, Delivery } from '../models/Delivery.js';
-import { VEHICLE_TYPES } from '../models/Vehicle.js';
+import { VEHICLE_TYPES, Vehicle } from '../models/Vehicle.js';
 import { Order, ORDER_STATUSES, PAYMENT_STATUSES } from '../models/Order.js';
 import { Listing, INVENTORY_STATUSES, LISTING_STATUSES } from '../models/Listing.js';
 import { Seller } from '../models/Seller.js';
@@ -14,9 +14,15 @@ import { Deal, DEAL_COMPLETION_STATUSES, DEAL_STATUSES } from '../models/Deal.js
 import { Transaction, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../models/Transaction.js';
 import { NOTIFICATION_TYPES } from '../models/Notification.js';
 import { ApiError } from '../utils/ApiError.js';
+import { ensureDefaultCatalog } from '../config/seedDefaults.js';
 import { createNotification } from './notification.service.js';
 import { emitAdminEvent, emitToUser } from '../socket/index.js';
-import { buildDeliveryQuotations, resolveCoordinates } from './deliveryPricing.service.js';
+import {
+  buildDeliveryQuotations,
+  evaluateVehicleEligibility,
+  resolveCoordinates,
+  resolveProductPhysicalSpecs,
+} from './deliveryPricing.service.js';
 import { recordAnalyticsEvent } from './analyticsRecorder.service.js';
 import {
   generateNumericOtp,
@@ -37,7 +43,7 @@ function resolveActorSellerId(actorUser, sellerTenantId = null) {
   return sellerTenantId ? sellerTenantId.toString() : actorUser._id.toString();
 }
 
-function sanitizeDeliveryRequestForViewer(doc, viewerUserId, viewerRole = '') {
+function sanitizeDeliveryRequestForViewer(doc, viewerUserId, viewerRole = '', vehicleMap = null) {
   if (!doc) return null;
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
   const isBuyer =
@@ -55,10 +61,76 @@ function sanitizeDeliveryRequestForViewer(doc, viewerUserId, viewerRole = '') {
   }
   delete obj.pickupOtpHash;
   delete obj.pickupOtpEncrypted;
+  const resolvedVehicleType = obj.approvedVehicle || obj.preferredVehicle || obj.vehicleCategory || null;
+  const vehicleDetails =
+    resolvedVehicleType && vehicleMap instanceof Map ? vehicleMap.get(resolvedVehicleType) || null : null;
   return {
     ...obj,
+    vehicleType: resolvedVehicleType,
+    ...(vehicleDetails ? { vehicleDetails } : {}),
     ...(pickupOtp ? { pickupOtp } : {}),
   };
+}
+
+// @desc    Batch load vehicle catalog specs so delivery request cards display full vehicle details
+// @layer   Service Helper
+// @access  Internal
+// Ye helper delivery requests ke vehicle keys ke liye ek single query me Vehicle specs load karta hai.
+async function loadVehicleDetailsMap(docs = []) {
+  const types = Array.from(
+    new Set(
+      docs
+        .map((d) => d?.approvedVehicle || d?.preferredVehicle || d?.vehicleCategory)
+        .filter(Boolean)
+    )
+  );
+  if (types.length === 0) return new Map();
+  const vehicles = await Vehicle.find({ type: { $in: types } })
+    .select('type name tagline description imageUrl maxWeightKg maxDimensionsCm')
+    .lean();
+  return new Map(vehicles.map((v) => [v.type, v]));
+}
+
+// @desc    Normalize and extract customer-selected vehicle type from vehicleCategory/vehicleType/preferredVehicle
+// @layer   Service Helper
+// @access  Internal
+// Ye helper request payload se delivery vehicle key extract karta hai aur conflicting values rokta hai.
+function extractRequestedVehicleKey(payload = {}) {
+  const candidates = [payload.vehicleCategory, payload.vehicleType, payload.preferredVehicle];
+  const provided = [];
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null) continue;
+    if (typeof candidate !== 'string') {
+      throw new ApiError(
+        400,
+        'Please select a valid delivery vehicle before submitting your delivery request.'
+      );
+    }
+    const cleaned = candidate.trim().toUpperCase();
+    if (cleaned) provided.push(cleaned);
+  }
+  if (provided.length === 0) return '';
+  const unique = Array.from(new Set(provided));
+  if (unique.length > 1) {
+    throw new ApiError(400, 'Conflicting delivery vehicle values provided in request payload.');
+  }
+  return unique[0];
+}
+
+// @desc    Parse object or plain-string address input consistently
+// @layer   Service Helper
+// @access  Internal
+// Ye helper string ya object address input ko structured fields me normalize karta hai.
+function normalizeAddressInput(rawInput) {
+  if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim();
+    const pinMatch = trimmed.match(/\b([0-9]{6})\b/);
+    return {
+      addressLine: trimmed,
+      postalCode: pinMatch ? pinMatch[1] : '',
+    };
+  }
+  return rawInput && typeof rawInput === 'object' ? rawInput : {};
 }
 
 // @desc    Create or update a DeliveryRequest for an Order across SWAYYSL, Seller Delivery, Self Pickup, or Mutual Arrangement
@@ -107,34 +179,38 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
     'displayName businessName businessAddress address city state pincode phone businessPhone'
   );
 
+  const rawDeliveryAddress = normalizeAddressInput(payload.deliveryAddress);
+  const rawPickupAddress = normalizeAddressInput(payload.pickupAddress);
+
   const pickupCoords = resolveCoordinates(
     {
       lat: payload.pickupCoordinates?.lat ?? listing.location?.lat,
       lng: payload.pickupCoordinates?.lng ?? listing.location?.lng,
-      city: payload.pickupAddress?.city || listing.location?.city || sellerProfile?.city,
+      city: rawPickupAddress.city || listing.location?.city || sellerProfile?.city,
     },
     'Pickup location'
   );
 
   const pickupAddress = {
     fullName:
-      payload.pickupAddress?.fullName ||
+      rawPickupAddress.fullName ||
+      rawPickupAddress.contactName ||
       sellerProfile?.businessName ||
       sellerProfile?.displayName ||
       'SWAYYSL Seller',
     phone: maskPhone(sellerProfile?.businessPhone || sellerProfile?.phone || ''),
     addressLine:
-      payload.pickupAddress?.addressLine ||
+      rawPickupAddress.addressLine ||
       sellerProfile?.businessAddress?.line1 ||
       sellerProfile?.address ||
       listing.location?.area ||
       listing.location?.city ||
       'Verified Seller Location',
-    city: payload.pickupAddress?.city || listing.location?.city || sellerProfile?.city || '',
-    state: payload.pickupAddress?.state || listing.location?.state || sellerProfile?.state || '',
+    city: rawPickupAddress.city || listing.location?.city || sellerProfile?.city || '',
+    state: rawPickupAddress.state || listing.location?.state || sellerProfile?.state || '',
     postalCode:
-      payload.pickupAddress?.postalCode ||
-      payload.pickupAddress?.pincode ||
+      rawPickupAddress.postalCode ||
+      rawPickupAddress.pincode ||
       listing.location?.pincode ||
       sellerProfile?.pincode ||
       '',
@@ -142,27 +218,28 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
 
   let deliveryAddress = {
     fullName:
-      payload.deliveryAddress?.fullName ||
+      rawDeliveryAddress.fullName ||
       order.shippingAddress?.fullName ||
       buyerUser.name ||
       '',
     phone:
-      payload.deliveryAddress?.phone ||
+      rawDeliveryAddress.phone ||
       order.shippingAddress?.maskedPhone ||
       maskPhone(buyerUser.phone || ''),
     addressLine:
-      payload.deliveryAddress?.addressLine ||
-      payload.deliveryAddress?.line1 ||
+      rawDeliveryAddress.addressLine ||
+      rawDeliveryAddress.line1 ||
       order.shippingAddress?.line1 ||
       '',
-    city: payload.deliveryAddress?.city || order.shippingAddress?.city || '',
-    state: payload.deliveryAddress?.state || order.shippingAddress?.state || '',
+    city: rawDeliveryAddress.city || order.shippingAddress?.city || buyerUser.location?.city || '',
+    state: rawDeliveryAddress.state || order.shippingAddress?.state || buyerUser.location?.state || '',
     postalCode:
-      payload.deliveryAddress?.postalCode ||
-      payload.deliveryAddress?.pincode ||
+      rawDeliveryAddress.postalCode ||
+      rawDeliveryAddress.pincode ||
       order.shippingAddress?.pincode ||
+      buyerUser.location?.pincode ||
       '',
-    landmark: payload.deliveryAddress?.landmark || '',
+    landmark: rawDeliveryAddress.landmark || '',
   };
 
   let deliveryCoords = { lat: null, lng: null };
@@ -170,7 +247,8 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
     String(payload.deliverySpeed || DELIVERY_SPEEDS.STANDARD).toUpperCase() === DELIVERY_SPEEDS.EXPRESS
       ? DELIVERY_SPEEDS.EXPRESS
       : DELIVERY_SPEEDS.STANDARD;
-  let vehicleCategory = payload.vehicleCategory ? String(payload.vehicleCategory).toUpperCase() : null;
+  let vehicleCategory = extractRequestedVehicleKey(payload) || null;
+  let selectedVehicleDoc = null;
   let distanceKm = 0;
   let serviceable = true;
   let deliveryCharge = 0;
@@ -193,7 +271,7 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
     const rawLine = deliveryAddress.addressLine;
     const rawCity = deliveryAddress.city;
     const rawPin = deliveryAddress.postalCode;
-    const rawPhone = payload.deliveryAddress?.phone || buyerUser.phone || '';
+    const rawPhone = rawDeliveryAddress.phone || buyerUser.phone || '';
     if (!deliveryAddress.fullName || !rawLine || !rawCity || !rawPin || !rawPhone) {
       throw new ApiError(
         400,
@@ -203,14 +281,28 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
     if (!/^[0-9]{6}$/.test(String(rawPin).trim())) {
       throw new ApiError(400, 'Enter a valid 6-digit delivery PIN code');
     }
-    if (!vehicleCategory || !Object.values(VEHICLE_TYPES).includes(vehicleCategory)) {
-      throw new ApiError(400, 'Select a valid SWAYYSL delivery vehicle category');
+    if (!vehicleCategory) {
+      throw new ApiError(400, 'Please select a delivery vehicle before submitting your delivery request.');
+    }
+    if (!Object.values(VEHICLE_TYPES).includes(vehicleCategory)) {
+      throw new ApiError(
+        400,
+        `Selected delivery vehicle "${vehicleCategory}" is not supported or currently unavailable.`
+      );
+    }
+    await ensureDefaultCatalog();
+    selectedVehicleDoc = await Vehicle.findOne({ type: vehicleCategory, isActive: true }).lean();
+    if (!selectedVehicleDoc) {
+      throw new ApiError(
+        400,
+        `Selected delivery vehicle "${vehicleCategory}" is not supported or currently unavailable.`
+      );
     }
 
     deliveryCoords = resolveCoordinates(
       {
-        lat: payload.deliveryCoordinates?.lat ?? payload.deliveryAddress?.lat,
-        lng: payload.deliveryCoordinates?.lng ?? payload.deliveryAddress?.lng,
+        lat: payload.deliveryCoordinates?.lat ?? rawDeliveryAddress.lat,
+        lng: payload.deliveryCoordinates?.lng ?? rawDeliveryAddress.lng,
         city: rawCity,
       },
       'Drop-off location'
@@ -264,10 +356,42 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
       note: 'Platform SWAYYSL Delivery auto-confirmed for eligible listing',
     };
   } else if (method === DELIVERY_METHODS.SELLER_DELIVERY) {
-    if (!deliveryAddress.addressLine || !deliveryAddress.city || !deliveryAddress.postalCode) {
-      throw new ApiError(400, 'Delivery address, city, and PIN code are required for Seller Delivery');
+    if (!vehicleCategory) {
+      throw new ApiError(400, 'Please select a delivery vehicle before submitting your delivery request.');
     }
-    vehicleCategory = null;
+    if (!Object.values(VEHICLE_TYPES).includes(vehicleCategory)) {
+      throw new ApiError(
+        400,
+        `Selected delivery vehicle "${vehicleCategory}" is not supported or currently unavailable.`
+      );
+    }
+    await ensureDefaultCatalog();
+    selectedVehicleDoc = await Vehicle.findOne({ type: vehicleCategory, isActive: true }).lean();
+    if (!selectedVehicleDoc) {
+      throw new ApiError(
+        400,
+        `Selected delivery vehicle "${vehicleCategory}" is not supported or currently unavailable.`
+      );
+    }
+    const physicalSpecs = resolveProductPhysicalSpecs(listing, order.quantity || 1);
+    const fitCheck = evaluateVehicleEligibility(
+      selectedVehicleDoc,
+      listing,
+      physicalSpecs,
+      0,
+      pickupAddress.city,
+      deliveryAddress.city || pickupAddress.city
+    );
+    if (!fitCheck.eligible) {
+      throw new ApiError(
+        400,
+        fitCheck.reason || `Selected vehicle ${selectedVehicleDoc.name} cannot safely carry this item`
+      );
+    }
+
+    if (!deliveryAddress.addressLine || !deliveryAddress.city) {
+      throw new ApiError(400, 'Delivery address and city are required for delivery request');
+    }
     deliverySpeed = DELIVERY_SPEEDS.STANDARD;
     deliveryStatus = DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION;
     deliveryCharge = 0;
@@ -308,25 +432,59 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
     deliveryStatus = DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION;
   }
 
-  // Supersede previous active pending request if customer switches method cleanly
-  await DeliveryRequest.updateMany(
-    {
-      orderId: order._id,
-      deliveryStatus: {
-        $in: [
-          DELIVERY_REQUEST_STATUSES.REQUESTED,
-          DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
-          DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
-        ],
-      },
+  // Reject exact duplicate active delivery requests; allow deliberate method/vehicle switch while still unconfirmed
+  const existingActiveRequest = await DeliveryRequest.findOne({
+    orderId: order._id,
+    deliveryStatus: {
+      $in: [
+        DELIVERY_REQUEST_STATUSES.REQUESTED,
+        DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
+        DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
+        DELIVERY_REQUEST_STATUSES.DELIVERY_REQUESTED,
+        DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED,
+        DELIVERY_REQUEST_STATUSES.ACCEPTED,
+      ],
     },
-    {
-      $set: {
-        deliveryStatus: DELIVERY_REQUEST_STATUSES.CANCELLED,
-        cancellationReason: 'Replaced by new customer delivery selection',
-      },
+  });
+
+  if (existingActiveRequest) {
+    const sameMethod = existingActiveRequest.deliveryMethod === method;
+    const sameVehicle = (existingActiveRequest.vehicleCategory || '') === (vehicleCategory || '');
+    if (sameMethod && sameVehicle) {
+      throw new ApiError(
+        409,
+        'A delivery request for this order is already active. Wait for Seller review or select a different option.'
+      );
     }
-  );
+    if (
+      [DELIVERY_REQUEST_STATUSES.SELLER_ACCEPTED, DELIVERY_REQUEST_STATUSES.ACCEPTED].includes(
+        existingActiveRequest.deliveryStatus
+      )
+    ) {
+      throw new ApiError(
+        409,
+        'Your delivery request has already been accepted and cannot be duplicated.'
+      );
+    }
+    await DeliveryRequest.updateMany(
+      {
+        orderId: order._id,
+        deliveryStatus: {
+          $in: [
+            DELIVERY_REQUEST_STATUSES.REQUESTED,
+            DELIVERY_REQUEST_STATUSES.PENDING_SELLER_CONFIRMATION,
+            DELIVERY_REQUEST_STATUSES.PENDING_ASSIGNMENT,
+          ],
+        },
+      },
+      {
+        $set: {
+          deliveryStatus: DELIVERY_REQUEST_STATUSES.CANCELLED,
+          cancellationReason: 'Replaced by new customer delivery selection',
+        },
+      }
+    );
+  }
 
   const requestDoc = await DeliveryRequest.create({
     orderReference: order.orderNumber,
@@ -339,10 +497,12 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
     deliveryMethod: method,
     deliverySpeed,
     vehicleCategory,
+    preferredVehicle: vehicleCategory,
+    approvedVehicle: vehicleCategory,
     pickupAddress,
     deliveryAddress: {
       ...deliveryAddress,
-      phone: maskPhone(payload.deliveryAddress?.phone || deliveryAddress.phone),
+      phone: maskPhone(rawDeliveryAddress.phone || deliveryAddress.phone),
     },
     pickupCoordinates: { lat: pickupCoords.lat, lng: pickupCoords.lng },
     deliveryCoordinates: deliveryCoords,
@@ -364,7 +524,9 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
         status: deliveryStatus,
         changedBy: buyerUser._id,
         role: 'BUYER',
-        note: `Created delivery request via ${method.replace(/_/g, ' ')}`,
+        note: `Created delivery request via ${method.replace(/_/g, ' ')}${
+          selectedVehicleDoc ? ` (${selectedVehicleDoc.name})` : ''
+        }`,
       },
     ],
   });
@@ -386,17 +548,20 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
       city: deliveryAddress.city,
       state: deliveryAddress.state,
       pincode: deliveryAddress.postalCode,
-      maskedPhone: maskPhone(payload.deliveryAddress?.phone || buyerUser.phone || ''),
+      maskedPhone: maskPhone(rawDeliveryAddress.phone || buyerUser.phone || ''),
     };
   }
   order.statusHistory.push({
     status: order.status,
-    note: `Delivery request created (${method.replace(/_/g, ' ')})`,
+    note: `Delivery request created (${method.replace(/_/g, ' ')}${
+      selectedVehicleDoc ? ` - ${selectedVehicleDoc.name}` : ''
+    })`,
     actorId: buyerUser._id,
     updatedAt: new Date(),
   });
   await order.save();
 
+  const vehicleDisplay = selectedVehicleDoc?.name || vehicleCategory?.replace(/_/g, ' ') || '';
   await createNotification({
     userId: order.sellerId,
     type: NOTIFICATION_TYPES.NEW_ORDER,
@@ -407,23 +572,32 @@ export async function createDeliveryRequest(buyerUser, payload = {}) {
         : `Action required: ${method.replace(/_/g, ' ')} request (${order.orderNumber})`,
     body:
       method === DELIVERY_METHODS.SWAYYSL_DELIVERY
-        ? `${buyerUser.name} selected ${vehicleCategory?.replace(/_/g, ' ')} delivery.`
-        : `${buyerUser.name} requested ${method.replace(/_/g, ' ')}. Review and confirm in Seller Deliveries.`,
+        ? `${buyerUser.name} selected ${vehicleDisplay} delivery.`
+        : method === DELIVERY_METHODS.SELLER_DELIVERY
+          ? `${buyerUser.name} requested Seller Delivery via ${vehicleDisplay}. Review and confirm in Seller Deliveries.`
+          : `${buyerUser.name} requested ${method.replace(/_/g, ' ')}. Review and confirm in Seller Deliveries.`,
     link: '/seller/deliveries',
-    metadata: { orderId: order._id, deliveryRequestId: requestDoc._id, deliveryMethod: method },
+    metadata: {
+      orderId: order._id,
+      deliveryRequestId: requestDoc._id,
+      deliveryMethod: method,
+      vehicleType: vehicleCategory,
+    },
   });
 
   const payloadSocket = {
     deliveryRequestId: requestDoc._id.toString(),
     orderId: order._id.toString(),
     deliveryMethod: method,
+    vehicleType: vehicleCategory,
     deliveryStatus,
   };
   emitToUser(order.sellerId, 'delivery:updated', payloadSocket);
   emitToUser(order.buyerId, 'delivery:updated', payloadSocket);
   emitAdminEvent('delivery:request_created', payloadSocket);
 
-  return sanitizeDeliveryRequestForViewer(requestDoc, buyerUser._id, buyerUser.role);
+  const vehicleMap = selectedVehicleDoc ? new Map([[selectedVehicleDoc.type, selectedVehicleDoc]]) : null;
+  return sanitizeDeliveryRequestForViewer(requestDoc, buyerUser._id, buyerUser.role, vehicleMap);
 }
 
 // @desc    Fetch single DeliveryRequest strictly for authorized Buyer, Seller, or Admin
@@ -451,7 +625,8 @@ export async function getDeliveryRequestById(requestId, actorUser, sellerTenantI
   if (!isBuyer && !isSeller && !isAdmin) {
     throw new ApiError(403, 'Not authorized to view this delivery request');
   }
-  return sanitizeDeliveryRequestForViewer(reqDoc, actorUser._id, actorUser.role);
+  const vehicleMap = await loadVehicleDetailsMap([reqDoc]);
+  return sanitizeDeliveryRequestForViewer(reqDoc, actorUser._id, actorUser.role, vehicleMap);
 }
 
 // @desc    List buyer's delivery requests
@@ -464,8 +639,14 @@ export async function listBuyerDeliveryRequests(buyerId) {
     .sort({ createdAt: -1 })
     .populate('orderId', 'orderNumber status paymentStatus totalAmount itemPrice')
     .populate('listingId', 'title price images category')
-    .populate('sellerId', 'name location.city');
-  return docs.map((d) => sanitizeDeliveryRequestForViewer(d, buyerId, 'BUYER'));
+    .populate('sellerId', 'name location.city')
+    .populate(
+      'assignedDeliveryPartnerId',
+      'fullName vehicleType vehicleModel registrationNumber verificationStatus isOnline isAvailable ratingAverage'
+    )
+    .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId statusHistory');
+  const vehicleMap = await loadVehicleDetailsMap(docs);
+  return docs.map((d) => sanitizeDeliveryRequestForViewer(d, buyerId, 'BUYER', vehicleMap));
 }
 
 // @desc    List incoming delivery requests assigned to seller
@@ -473,12 +654,29 @@ export async function listBuyerDeliveryRequests(buyerId) {
 // @access  Private (Seller)
 // Ye function seller ko aane waale Seller Delivery, Self Pickup aur Mutual Arrangement requests list karta hai.
 export async function listSellerDeliveryRequests(sellerId) {
-  const docs = await DeliveryRequest.find({ sellerId })
+  const docs = await DeliveryRequest.find({
+    sellerId,
+    $or: [
+      {
+        deliveryMethod: {
+          $nin: [DELIVERY_METHODS.SWAYYSL_DELIVERY, DELIVERY_METHODS.SELLER_DELIVERY],
+        },
+      },
+      { vehicleCategory: { $in: Object.values(VEHICLE_TYPES) } },
+      { preferredVehicle: { $in: Object.values(VEHICLE_TYPES) } },
+    ],
+  })
     .sort({ createdAt: -1 })
     .populate('orderId', 'orderNumber status paymentStatus totalAmount itemPrice')
     .populate('listingId', 'title price images category location')
-    .populate('buyerId', 'name location.city');
-  return docs.map((d) => sanitizeDeliveryRequestForViewer(d, sellerId, 'SELLER'));
+    .populate('buyerId', 'name location.city')
+    .populate(
+      'assignedDeliveryPartnerId',
+      'fullName vehicleType vehicleModel registrationNumber verificationStatus isOnline isAvailable ratingAverage'
+    )
+    .populate('deliveryBookingId', 'bookingNumber status approvedVehicle vehicleType riderId statusHistory');
+  const vehicleMap = await loadVehicleDetailsMap(docs);
+  return docs.map((d) => sanitizeDeliveryRequestForViewer(d, sellerId, 'SELLER', vehicleMap));
 }
 
 // @desc    Accept Seller Delivery (setting optional charge/ETA), confirm Self Pickup slot (+ OTP), or accept/counter Mutual Arrangement

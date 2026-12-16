@@ -3,11 +3,13 @@ import mongoose from 'mongoose';
 // @desc    Supported Delivery Vehicle Category Keys Enum
 // @layer   Model / Constants
 // @access  Internal (Delivery Catalog)
-// Ye constants Vehicle model ke 'vehicle type catalog' operation se related hai — customer-selectable vehicles (Bicycle, Bike, Scooter, E-Rickshaw, Mini Truck) aur compatible aliases define karta hai.
+// Ye constants Vehicle model ke 'vehicle type catalog' operation se related hai — customer-selectable vehicles (Bicycle, Bike, Scooter, Car, Pickup, E-Rickshaw, Mini Truck) aur compatible aliases define karta hai.
 export const VEHICLE_TYPES = Object.freeze({
   BICYCLE: 'BICYCLE',
   BIKE: 'BIKE',
   SCOOTER: 'SCOOTER',
+  CAR: 'CAR',
+  PICKUP: 'PICKUP',
   E_RICKSHAW: 'E_RICKSHAW',
   MINI_TRUCK: 'MINI_TRUCK',
   TWO_WHEELER: 'TWO_WHEELER',
@@ -15,6 +17,16 @@ export const VEHICLE_TYPES = Object.freeze({
   MINI_PICKUP: 'MINI_PICKUP',
   LARGE_TRANSPORT: 'LARGE_TRANSPORT',
 });
+
+export const PRIMARY_VEHICLE_TYPES = Object.freeze([
+  VEHICLE_TYPES.BICYCLE,
+  VEHICLE_TYPES.BIKE,
+  VEHICLE_TYPES.SCOOTER,
+  VEHICLE_TYPES.CAR,
+  VEHICLE_TYPES.PICKUP,
+  VEHICLE_TYPES.E_RICKSHAW,
+  VEHICLE_TYPES.MINI_TRUCK,
+]);
 
 // @desc    Map requested vehicle type to eligible DeliveryBoy vehicle classes without downgrading capacity
 // @layer   Model Helper
@@ -24,12 +36,14 @@ export const VEHICLE_COMPATIBILITY_MAP = Object.freeze({
   BICYCLE: ['BICYCLE'],
   BIKE: ['BIKE', 'TWO_WHEELER'],
   SCOOTER: ['SCOOTER', 'TWO_WHEELER', 'BIKE'],
+  CAR: ['CAR'],
+  PICKUP: ['PICKUP', 'MINI_PICKUP', 'MINI_TRUCK'],
   E_RICKSHAW: ['E_RICKSHAW', 'THREE_WHEELER'],
-  MINI_TRUCK: ['MINI_TRUCK', 'MINI_PICKUP', 'LARGE_TRANSPORT'],
+  MINI_TRUCK: ['MINI_TRUCK', 'PICKUP', 'MINI_PICKUP', 'LARGE_TRANSPORT'],
   TWO_WHEELER: ['TWO_WHEELER', 'BIKE', 'SCOOTER'],
   THREE_WHEELER: ['THREE_WHEELER', 'E_RICKSHAW'],
-  MINI_PICKUP: ['MINI_PICKUP', 'MINI_TRUCK'],
-  LARGE_TRANSPORT: ['LARGE_TRANSPORT', 'MINI_TRUCK'],
+  MINI_PICKUP: ['MINI_PICKUP', 'PICKUP', 'MINI_TRUCK'],
+  LARGE_TRANSPORT: ['LARGE_TRANSPORT', 'MINI_TRUCK', 'PICKUP'],
 });
 
 export function getCompatibleRiderVehicleTypes(requestedType) {

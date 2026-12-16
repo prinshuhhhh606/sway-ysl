@@ -126,6 +126,8 @@ const VEHICLE_FALLBACK_IMG: Record<DeliveryVehicleType, string> = {
   BICYCLE: '/images/vehicles/two-wheeler.svg',
   BIKE: '/images/vehicles/two-wheeler.svg',
   SCOOTER: '/images/vehicles/two-wheeler.svg',
+  CAR: '/images/vehicles/three-wheeler.svg',
+  PICKUP: '/images/vehicles/mini-pickup.svg',
   E_RICKSHAW: '/images/vehicles/three-wheeler.svg',
   MINI_TRUCK: '/images/vehicles/mini-pickup.svg',
   TWO_WHEELER: '/images/vehicles/two-wheeler.svg',
@@ -136,6 +138,51 @@ const VEHICLE_FALLBACK_IMG: Record<DeliveryVehicleType, string> = {
 
 function getOrderIdFromBooking(booking: DeliveryBookingItem): string {
   return typeof booking.orderId === 'object' && booking.orderId ? booking.orderId._id : String(booking.orderId || '');
+}
+
+function evaluateVehicleForSellerDelivery(
+  vehicle: DeliveryVehicleConfig,
+  listing: ListingItem | null,
+  order: OrderItem | null
+): { eligible: boolean; reason?: string } {
+  if (vehicle.isActive === false) {
+    return { eligible: false, reason: `${vehicle.name} is currently unavailable` };
+  }
+  const category = listing?.category || order?.productSnapshot?.category || order?.listingId?.category || '';
+  const eligibleCats = (vehicle.eligibleCategories || []).map((c) => c.toLowerCase()).filter(Boolean);
+  if (eligibleCats.length > 0 && category && !eligibleCats.includes(category.toLowerCase())) {
+    return { eligible: false, reason: `${vehicle.name} does not support ${category}` };
+  }
+  const restricted = (vehicle.restrictedCategories || []).map((c) => c.toLowerCase()).filter(Boolean);
+  if (category && restricted.includes(category.toLowerCase())) {
+    return { eligible: false, reason: `${vehicle.name} is restricted for ${category}` };
+  }
+  if (
+    ['BICYCLE', 'BIKE', 'SCOOTER', 'TWO_WHEELER'].includes(vehicle.type) &&
+    (category === 'Home Appliances' || category === 'Furniture')
+  ) {
+    return { eligible: false, reason: 'Heavy appliance/furniture requires E-Rickshaw or Mini Truck' };
+  }
+  const weightKg = Number(listing?.shippingWeightKg || 0);
+  if (weightKg > 0 && weightKg > vehicle.maxWeightKg) {
+    return {
+      eligible: false,
+      reason: `Product (${weightKg} kg) exceeds ${vehicle.name} max (${vehicle.maxWeightKg} kg)`,
+    };
+  }
+  const dims = listing?.dimensions;
+  if (dims && (dims.lengthCm || dims.widthCm || dims.heightCm)) {
+    const itemDims = [dims.lengthCm || 0, dims.widthCm || 0, dims.heightCm || 0].sort((a, b) => b - a);
+    const maxDims = [
+      vehicle.maxDimensionsCm?.length || 0,
+      vehicle.maxDimensionsCm?.width || 0,
+      vehicle.maxDimensionsCm?.height || 0,
+    ].sort((a, b) => b - a);
+    if (itemDims[0] > maxDims[0] || itemDims[1] > maxDims[1] || itemDims[2] > maxDims[2]) {
+      return { eligible: false, reason: `Dimensions exceed ${vehicle.name} bay` };
+    }
+  }
+  return { eligible: true };
 }
 
 function getToneForStatus(status: string): 'neutral' | 'success' | 'warning' | 'danger' | 'rose' {
@@ -236,6 +283,7 @@ export function CustomerDeliveryPage() {
   const [quoting, setQuoting] = useState(false);
   const [quoteData, setQuoteData] = useState<DeliveryQuotationResponse | null>(null);
   const [selectedVehicleType, setSelectedVehicleType] = useState<DeliveryVehicleType | ''>('');
+  const [vehicleValidationError, setVehicleValidationError] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'RAZORPAY' | 'COD_DELIVERY'>('RAZORPAY');
   const [bookingBusy, setBookingBusy] = useState(false);
 
@@ -252,6 +300,26 @@ export function CustomerDeliveryPage() {
   selectedBookingIdRef.current = selectedBookingId;
   const selectedOrderIdRef = useRef(selectedOrderId);
   selectedOrderIdRef.current = selectedOrderId;
+  const prevActiveOrderIdRef = useRef('');
+
+  const handleSelectVehicle = useCallback(
+    (vehicleType: DeliveryVehicleType | '') => {
+      setSelectedVehicleType(vehicleType);
+      if (vehicleType) {
+        setVehicleValidationError('');
+      }
+      if (selectedOrderIdRef.current) {
+        try {
+          const storageKey = `swayysl_del_veh_${selectedOrderIdRef.current}`;
+          if (vehicleType) sessionStorage.setItem(storageKey, vehicleType);
+          else sessionStorage.removeItem(storageKey);
+        } catch {
+          // Ignore storage unavailability
+        }
+      }
+    },
+    []
+  );
 
   const loadAll = useCallback(async () => {
     setError('');
@@ -378,9 +446,11 @@ export function CustomerDeliveryPage() {
     );
   }, [bookings, orders]);
 
-  // Populate pickup/dropoff forms whenever activeOrder changes
+  // Populate pickup/dropoff forms only when switching to a different activeOrder (preserve vehicle choice across reloads)
   useEffect(() => {
     if (!activeOrder) return;
+    const isOrderSwitch = prevActiveOrderIdRef.current !== activeOrder._id;
+    prevActiveOrderIdRef.current = activeOrder._id;
     const listingId = activeOrder.listingId?._id;
     setPickupForm((prev) => ({
       ...prev,
@@ -399,13 +469,38 @@ export function CustomerDeliveryPage() {
       pincode: activeOrder.shippingAddress?.pincode || user?.location?.pincode || prev.pincode || '452001',
       phone: user?.phone || prev.phone || '',
     }));
-    if (activeOrder.deliveryMethod) {
-      setSelectedMethod(activeOrder.deliveryMethod as DeliveryMethodType);
-    } else {
-      setSelectedMethod('SWAYYSL_DELIVERY');
+
+    if (isOrderSwitch) {
+      if (activeOrder.deliveryMethod) {
+        setSelectedMethod(activeOrder.deliveryMethod as DeliveryMethodType);
+      } else {
+        setSelectedMethod('SWAYYSL_DELIVERY');
+      }
+      setQuoteData(null);
+      setVehicleValidationError('');
+
+      let restoredVehicle: DeliveryVehicleType | '' = '';
+      if (paramVehicle) {
+        restoredVehicle = paramVehicle;
+      } else if (
+        activeOrderDeliveryRequest &&
+        (activeOrderDeliveryRequest.vehicleCategory ||
+          activeOrderDeliveryRequest.preferredVehicle ||
+          activeOrderDeliveryRequest.vehicleType)
+      ) {
+        restoredVehicle = (activeOrderDeliveryRequest.vehicleCategory ||
+          activeOrderDeliveryRequest.preferredVehicle ||
+          activeOrderDeliveryRequest.vehicleType) as DeliveryVehicleType;
+      } else {
+        try {
+          restoredVehicle =
+            (sessionStorage.getItem(`swayysl_del_veh_${activeOrder._id}`) as DeliveryVehicleType | null) || '';
+        } catch {
+          restoredVehicle = '';
+        }
+      }
+      setSelectedVehicleType(restoredVehicle);
     }
-    setQuoteData(null);
-    setSelectedVehicleType('');
 
     if (listingId) {
       sellerApi
@@ -446,6 +541,19 @@ export function CustomerDeliveryPage() {
       socket.emit('delivery:leave', selectedBooking._id);
     };
   }, [selectedBooking?._id, socket]);
+
+  // Real-time fallback polling when viewing active deliveries without an active Socket.IO link
+  useEffect(() => {
+    if (activeTab !== 'ACTIVE' || socket?.connected) return;
+    if (!trackingOrderId && !selectedBooking?._id) return;
+    const timer = window.setInterval(() => {
+      loadAll();
+      if (trackingOrderId) {
+        loadOrderTrackingDetail(trackingOrderId);
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, socket?.connected, trackingOrderId, selectedBooking?._id, loadAll, loadOrderTrackingDetail]);
 
   // Listen to real-time GPS & status events
   useEffect(() => {
@@ -497,12 +605,24 @@ export function CustomerDeliveryPage() {
     );
   };
 
+  const primaryVehiclesList = useMemo(() => {
+    const active = vehicles.filter((v) => v.isActive !== false);
+    const primary = active.filter((v) => v.isPrimaryVehicle !== false);
+    return primary.length > 0 ? primary : active;
+  }, [vehicles]);
+
+  const selectedSellerVehicleObj = useMemo(
+    () => vehicles.find((v) => v.type === selectedVehicleType) || null,
+    [vehicles, selectedVehicleType]
+  );
+
   const handleSaveDeliveryMethod = async (method: DeliveryMethodType) => {
     if (!activeOrder) return;
     setSelectedMethod(method);
     setOrderSuccessData(null);
     setPaymentFailureMsg('');
     setCheckoutSummary(null);
+    setVehicleValidationError('');
     setSavingMethod(true);
     try {
       await sellerApi.selectDeliveryMethod(activeOrder._id, {
@@ -518,6 +638,8 @@ export function CustomerDeliveryPage() {
       });
       if (method === 'SWAYYSL_DELIVERY') {
         pushToast('SWAYYSL Delivery selected! Enter delivery address, choose speed & compare vehicles below.');
+      } else if (method === 'SELLER_DELIVERY') {
+        pushToast('Request Delivery selected — choose a delivery vehicle & enter delivery address below.');
       } else {
         pushToast(`${method.replace(/_/g, ' ')} selected — complete details below & submit for Seller confirmation.`);
       }
@@ -531,6 +653,26 @@ export function CustomerDeliveryPage() {
   const handleSubmitNonSwayyslRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeOrder) return;
+    setVehicleValidationError('');
+
+    if (selectedMethod === 'SELLER_DELIVERY') {
+      if (!selectedVehicleType) {
+        const msg = 'Please select a delivery vehicle before submitting your delivery request.';
+        setVehicleValidationError(msg);
+        pushToast(msg, 'error');
+        return;
+      }
+      if (selectedSellerVehicleObj) {
+        const fit = evaluateVehicleForSellerDelivery(selectedSellerVehicleObj, selectedListingDetail, activeOrder);
+        if (!fit.eligible) {
+          const msg = fit.reason || 'Selected vehicle cannot safely carry this item.';
+          setVehicleValidationError(msg);
+          pushToast(msg, 'error');
+          return;
+        }
+      }
+    }
+
     setSavingMethod(true);
     setPaymentFailureMsg('');
     try {
@@ -539,6 +681,8 @@ export function CustomerDeliveryPage() {
         deliveryMethod: selectedMethod,
         ...(selectedMethod === 'SELLER_DELIVERY'
           ? {
+              vehicleCategory: selectedVehicleType as DeliveryVehicleType,
+              vehicleType: selectedVehicleType as DeliveryVehicleType,
               deliveryAddress: {
                 fullName: dropoffForm.fullName || user?.name || 'Customer',
                 phone: dropoffForm.phone || user?.phone || '',
@@ -553,7 +697,9 @@ export function CustomerDeliveryPage() {
         ...(selectedMethod === 'MUTUAL_ARRANGEMENT' ? { mutualArrangement: mutualForm } : {}),
       });
       pushToast(
-        `${selectedMethod.replace(/_/g, ' ')} request sent to Seller for confirmation.`
+        selectedMethod === 'SELLER_DELIVERY'
+          ? `Delivery request with ${(selectedSellerVehicleObj?.name || selectedVehicleType).replace(/_/g, ' ')} sent to Seller for confirmation.`
+          : `${selectedMethod.replace(/_/g, ' ')} request sent to Seller for confirmation.`
       );
       await loadAll();
     } catch (err) {
@@ -602,40 +748,60 @@ export function CustomerDeliveryPage() {
 
   const handlePrepareCheckoutAndPay = async (confirmUpdatedCharges = false) => {
     if (!activeOrder) return;
+    if (selectedMethod === 'SWAYYSL_DELIVERY' && (!selectedQuote || !selectedQuote.eligible)) {
+      const msg = 'Please select a delivery vehicle before submitting your delivery request.';
+      setVehicleValidationError(msg);
+      pushToast(msg, 'error');
+      return;
+    }
     setPayingOrder(true);
     setPaymentFailureMsg('');
+    setVehicleValidationError('');
     try {
       // Save SWAYYSL DeliveryRequest first if user chose SWAYYSL_DELIVERY and hasn't saved request for this vehicle yet
       if (selectedMethod === 'SWAYYSL_DELIVERY' && selectedQuote && selectedQuote.eligible) {
-        await deliveryApi.createDeliveryRequest({
-          orderId: activeOrder._id,
-          deliveryMethod: 'SWAYYSL_DELIVERY',
-          deliverySpeed,
-          vehicleCategory: selectedQuote.vehicleType,
-          pickupAddress: {
-            contactName: pickupForm.contactName,
-            addressLine: pickupForm.addressLine || pickupForm.city,
-            city: pickupForm.city,
-            state: pickupForm.state,
-            pincode: pickupForm.pincode,
-          },
-          deliveryAddress: {
-            fullName: dropoffForm.fullName || user?.name || 'Customer',
-            phone: dropoffForm.phone || user?.phone || '',
-            addressLine: dropoffForm.addressLine,
-            city: dropoffForm.city,
-            state: dropoffForm.state,
-            pincode: dropoffForm.pincode,
-          },
-          pickupCoordinates: {
-            lat: pickupForm.lat ? Number(pickupForm.lat) : undefined,
-            lng: pickupForm.lng ? Number(pickupForm.lng) : undefined,
-          },
-          deliveryCoordinates: {
-            lat: dropoffForm.lat ? Number(dropoffForm.lat) : undefined,
-            lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
-          },
-        });
+        const existingVehicle =
+          activeOrderDeliveryRequest?.vehicleCategory ||
+          activeOrderDeliveryRequest?.preferredVehicle ||
+          activeOrderDeliveryRequest?.vehicleType;
+        const alreadySavedSameRequest =
+          activeOrderDeliveryRequest &&
+          activeOrderDeliveryRequest.deliveryMethod === 'SWAYYSL_DELIVERY' &&
+          existingVehicle === selectedQuote.vehicleType &&
+          !['REJECTED', 'CANCELLED'].includes(activeOrderDeliveryRequest.deliveryStatus);
+
+        if (!alreadySavedSameRequest) {
+          await deliveryApi.createDeliveryRequest({
+            orderId: activeOrder._id,
+            deliveryMethod: 'SWAYYSL_DELIVERY',
+            deliverySpeed,
+            vehicleCategory: selectedQuote.vehicleType,
+            vehicleType: selectedQuote.vehicleType,
+            pickupAddress: {
+              contactName: pickupForm.contactName,
+              addressLine: pickupForm.addressLine || pickupForm.city,
+              city: pickupForm.city,
+              state: pickupForm.state,
+              pincode: pickupForm.pincode,
+            },
+            deliveryAddress: {
+              fullName: dropoffForm.fullName || user?.name || 'Customer',
+              phone: dropoffForm.phone || user?.phone || '',
+              addressLine: dropoffForm.addressLine,
+              city: dropoffForm.city,
+              state: dropoffForm.state,
+              pincode: dropoffForm.pincode,
+            },
+            pickupCoordinates: {
+              lat: pickupForm.lat ? Number(pickupForm.lat) : undefined,
+              lng: pickupForm.lng ? Number(pickupForm.lng) : undefined,
+            },
+            deliveryCoordinates: {
+              lat: dropoffForm.lat ? Number(dropoffForm.lat) : undefined,
+              lng: dropoffForm.lng ? Number(dropoffForm.lng) : undefined,
+            },
+          });
+        }
       }
 
       const coRes = await sellerApi.checkoutOrder({
@@ -774,9 +940,10 @@ export function CustomerDeliveryPage() {
       const q = res.data.data;
       setQuoteData(q);
       const preferredEligible =
-        paramVehicle && q.quotes.find((item) => item.vehicleType === paramVehicle && item.eligible);
-      const firstEligible = preferredEligible || q.quotes.find((item) => item.eligible);
-      setSelectedVehicleType(firstEligible ? firstEligible.vehicleType : '');
+        (paramVehicle && q.quotes.find((item) => item.vehicleType === paramVehicle && item.eligible)) ||
+        (selectedVehicleType &&
+          q.quotes.find((item) => item.vehicleType === selectedVehicleType && item.eligible));
+      handleSelectVehicle(preferredEligible ? preferredEligible.vehicleType : '');
       if (!q.serviceable) {
         pushToast(q.serviceabilityError || 'Route outside serviceable delivery zone.', 'error');
       } else {
@@ -855,7 +1022,9 @@ export function CustomerDeliveryPage() {
 
   const handleConfirmAndBookDelivery = async () => {
     if (!activeOrder || !selectedQuote || !selectedQuote.eligible) {
-      pushToast('Select an eligible delivery vehicle first.', 'error');
+      const msg = 'Please select a delivery vehicle before submitting your delivery request.';
+      setVehicleValidationError(msg);
+      pushToast(msg, 'error');
       return;
     }
     setBookingBusy(true);
@@ -1399,12 +1568,12 @@ export function CustomerDeliveryPage() {
                                     key={q.vehicleType}
                                     type="button"
                                     disabled={!q.eligible}
-                                    onClick={() => setSelectedVehicleType(q.vehicleType)}
+                                    onClick={() => handleSelectVehicle(q.vehicleType)}
                                     className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
                                       !q.eligible
                                         ? 'cursor-not-allowed border-slate-200 bg-slate-50/70 opacity-65'
                                         : isSelected
-                                          ? 'border-orange-600 bg-orange-50/80 ring-2 ring-orange-500/20'
+                                          ? 'border-orange-600 bg-orange-50/90 ring-2 ring-orange-500/30 shadow-sm'
                                           : 'border-[var(--color-border)] hover:border-orange-400'
                                     }`}
                                   >
@@ -1413,7 +1582,11 @@ export function CustomerDeliveryPage() {
                                         <span className="text-xs font-extrabold text-[var(--color-text)]">
                                           {q.name}
                                         </span>
-                                        {q.eligible ? (
+                                        {isSelected ? (
+                                          <span className="inline-flex items-center gap-1 rounded-full bg-orange-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                            <CheckCircle2 className="h-3 w-3" /> Selected
+                                          </span>
+                                        ) : q.eligible ? (
                                           <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                                             Eligible
                                           </span>
@@ -1464,97 +1637,143 @@ export function CustomerDeliveryPage() {
                               })}
                             </div>
 
-                            {/* Step 5: Transparent Payment Summary & Booking */}
-                            {selectedQuote && (
-                              <div className="rounded-2xl border border-orange-200 bg-orange-50/40 p-5">
-                                <div className="grid gap-5 lg:grid-cols-12">
-                                  <div className="space-y-2 lg:col-span-7 text-xs">
-                                    <h3 className="text-sm font-bold text-[var(--color-text)]">
-                                      5. Complete Payment Summary
-                                    </h3>
-                                    <div className="flex justify-between">
-                                      <span>Agreed Product Price ({activeOrder.productSnapshot?.title})</span>
-                                      <span className="font-semibold">
-                                        {activeOrder.paymentStatus === 'PAID'
-                                          ? 'Already Paid'
-                                          : `₹${(quoteData?.productAmount ?? activeOrder.itemPrice).toLocaleString('en-IN')}`}
-                                      </span>
+                            {/* Step 5: Selected Vehicle Verification, Payment Summary & Booking */}
+                            <div className="rounded-2xl border border-orange-200 bg-orange-50/40 p-5 space-y-4">
+                              {vehicleValidationError && (
+                                <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-700">
+                                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                                  <span>{vehicleValidationError}</span>
+                                </div>
+                              )}
+
+                              {!selectedQuote ? (
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs">
+                                  <div>
+                                    <p className="font-bold text-amber-900">
+                                      Delivery Vehicle Selection Required
+                                    </p>
+                                    <p className="text-amber-800">
+                                      Please select a delivery vehicle above to inspect final pricing and enable confirmation.
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="cursor-not-allowed rounded-full bg-slate-300 px-5 py-2.5 text-xs font-extrabold text-slate-600"
+                                  >
+                                    Confirm Delivery Request
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-white px-4 py-3 text-xs">
+                                    <div>
+                                      <p className="text-[11px] font-bold uppercase tracking-wider text-orange-700">
+                                        Selected Vehicle
+                                      </p>
+                                      <p className="text-sm font-extrabold text-slate-900">
+                                        {selectedQuote.name} ({selectedQuote.vehicleType.replace(/_/g, ' ')})
+                                      </p>
+                                      <p className="text-[11px] text-slate-600">
+                                        Max {selectedQuote.maxWeightKg} kg · {selectedQuote.maxDimensionsCm.length}×
+                                        {selectedQuote.maxDimensionsCm.width}×{selectedQuote.maxDimensionsCm.height} cm · ETA ~
+                                        {selectedQuote.estimatedMinutes} mins
+                                      </p>
                                     </div>
-                                    <div className="flex justify-between">
-                                      <span>Base Fare ({selectedQuote.name})</span>
-                                      <span>₹{selectedQuote.baseFare.toLocaleString('en-IN')}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                      <span>Distance Charge ({selectedQuote.distanceKm} km)</span>
-                                      <span>₹{selectedQuote.distanceCharge.toLocaleString('en-IN')}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                      <span>Handling &amp; Waiting Charges</span>
-                                      <span>
-                                        ₹{(selectedQuote.handlingCharge + selectedQuote.waitingCharge).toLocaleString('en-IN')}
-                                      </span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                      <span>Applicable Delivery Taxes</span>
-                                      <span>₹{selectedQuote.taxAmount.toLocaleString('en-IN')}</span>
-                                    </div>
-                                    <div className="flex justify-between border-t border-orange-200 pt-2 text-base font-extrabold text-slate-900">
-                                      <span>Total Payable Now</span>
-                                      <span className="text-orange-700">
-                                        ₹
-                                        {(activeOrder.paymentStatus === 'PAID'
-                                          ? selectedQuote.deliveryTotal
-                                          : selectedQuote.grandTotal
-                                        ).toLocaleString('en-IN')}
-                                      </span>
-                                    </div>
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 font-bold text-emerald-700">
+                                      <CheckCircle2 className="h-3.5 w-3.5" /> Ready to Confirm
+                                    </span>
                                   </div>
 
-                                  <div className="flex flex-col justify-between gap-3 rounded-2xl bg-white p-4 shadow-xs lg:col-span-5">
-                                    <div className="space-y-2">
-                                      <p className="text-xs font-bold text-slate-800">Payment Method</p>
-                                      <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 p-2.5 text-xs">
-                                        <input
-                                          type="radio"
-                                          checked={paymentMethod === 'RAZORPAY'}
-                                          onChange={() => setPaymentMethod('RAZORPAY')}
-                                          className="accent-orange-600"
-                                        />
-                                        <CreditCard className="h-4 w-4 text-orange-600" />
-                                        <span className="font-semibold">Online via Razorpay (UPI / Card / NetBanking)</span>
-                                      </label>
-                                      {pricingConfig?.allowCodDelivery && (
+                                  <div className="grid gap-5 lg:grid-cols-12">
+                                    <div className="space-y-2 lg:col-span-7 text-xs">
+                                      <h3 className="text-sm font-bold text-[var(--color-text)]">
+                                        5. Complete Payment Summary
+                                      </h3>
+                                      <div className="flex justify-between">
+                                        <span>Agreed Product Price ({activeOrder.productSnapshot?.title})</span>
+                                        <span className="font-semibold">
+                                          {activeOrder.paymentStatus === 'PAID'
+                                            ? 'Already Paid'
+                                            : `₹${(quoteData?.productAmount ?? activeOrder.itemPrice).toLocaleString('en-IN')}`}
+                                        </span>
+                                      </div>
+                                      <div className="flex justify-between">
+                                        <span>Base Fare ({selectedQuote.name})</span>
+                                        <span>₹{selectedQuote.baseFare.toLocaleString('en-IN')}</span>
+                                      </div>
+                                      <div className="flex justify-between">
+                                        <span>Distance Charge ({selectedQuote.distanceKm} km)</span>
+                                        <span>₹{selectedQuote.distanceCharge.toLocaleString('en-IN')}</span>
+                                      </div>
+                                      <div className="flex justify-between">
+                                        <span>Handling &amp; Waiting Charges</span>
+                                        <span>
+                                          ₹{(selectedQuote.handlingCharge + selectedQuote.waitingCharge).toLocaleString('en-IN')}
+                                        </span>
+                                      </div>
+                                      <div className="flex justify-between">
+                                        <span>Applicable Delivery Taxes</span>
+                                        <span>₹{selectedQuote.taxAmount.toLocaleString('en-IN')}</span>
+                                      </div>
+                                      <div className="flex justify-between border-t border-orange-200 pt-2 text-base font-extrabold text-slate-900">
+                                        <span>Total Payable Now</span>
+                                        <span className="text-orange-700">
+                                          ₹
+                                          {(activeOrder.paymentStatus === 'PAID'
+                                            ? selectedQuote.deliveryTotal
+                                            : selectedQuote.grandTotal
+                                          ).toLocaleString('en-IN')}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex flex-col justify-between gap-3 rounded-2xl bg-white p-4 shadow-xs lg:col-span-5">
+                                      <div className="space-y-2">
+                                        <p className="text-xs font-bold text-slate-800">Payment Method</p>
                                         <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 p-2.5 text-xs">
                                           <input
                                             type="radio"
-                                            checked={paymentMethod === 'COD_DELIVERY'}
-                                            onChange={() => setPaymentMethod('COD_DELIVERY')}
+                                            checked={paymentMethod === 'RAZORPAY'}
+                                            onChange={() => setPaymentMethod('RAZORPAY')}
                                             className="accent-orange-600"
                                           />
-                                          <span className="font-semibold">Cash on Delivery (COD Delivery)</span>
+                                          <CreditCard className="h-4 w-4 text-orange-600" />
+                                          <span className="font-semibold">Online via Razorpay (UPI / Card / NetBanking)</span>
                                         </label>
-                                      )}
+                                        {pricingConfig?.allowCodDelivery && (
+                                          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 p-2.5 text-xs">
+                                            <input
+                                              type="radio"
+                                              checked={paymentMethod === 'COD_DELIVERY'}
+                                              onChange={() => setPaymentMethod('COD_DELIVERY')}
+                                              className="accent-orange-600"
+                                            />
+                                            <span className="font-semibold">Cash on Delivery (COD Delivery)</span>
+                                          </label>
+                                        )}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={!selectedQuote || !selectedQuote.eligible || bookingBusy || payingOrder}
+                                        onClick={() =>
+                                          paymentMethod === 'COD_DELIVERY' || activeOrder.paymentStatus === 'PAID'
+                                            ? handleConfirmAndBookDelivery()
+                                            : handlePrepareCheckoutAndPay(true)
+                                        }
+                                        className="w-full rounded-full bg-orange-600 px-5 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                      >
+                                        {bookingBusy || payingOrder
+                                          ? 'Processing Checkout...'
+                                          : paymentMethod === 'COD_DELIVERY'
+                                            ? 'Confirm Delivery Request (COD)'
+                                            : 'Confirm Delivery Request & Pay (Razorpay)'}
+                                      </button>
                                     </div>
-                                    <button
-                                      type="button"
-                                      disabled={bookingBusy || payingOrder}
-                                      onClick={() =>
-                                        paymentMethod === 'COD_DELIVERY' || activeOrder.paymentStatus === 'PAID'
-                                          ? handleConfirmAndBookDelivery()
-                                          : handlePrepareCheckoutAndPay(true)
-                                      }
-                                      className="w-full rounded-full bg-orange-600 px-5 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-orange-700 disabled:opacity-60"
-                                    >
-                                      {bookingBusy || payingOrder
-                                        ? 'Processing Checkout...'
-                                        : paymentMethod === 'COD_DELIVERY'
-                                          ? 'Confirm Vehicle & Book COD Delivery'
-                                          : 'Confirm Vehicle & Pay Now (Razorpay)'}
-                                    </button>
                                   </div>
-                                </div>
-                              </div>
-                            )}
+                                </>
+                              )}
+                            </div>
                           </>
                         )}
                       </div>
@@ -1600,43 +1819,160 @@ export function CustomerDeliveryPage() {
 
                     <form onSubmit={handleSubmitNonSwayyslRequest} className="space-y-4">
                       {selectedMethod === 'SELLER_DELIVERY' && (
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <input
-                            required
-                            value={dropoffForm.fullName}
-                            onChange={(e) => setDropoffForm((p) => ({ ...p, fullName: e.target.value }))}
-                            placeholder="Receiver Full Name"
-                            className="customer-input rounded-xl px-3 py-2 text-xs"
-                          />
-                          <input
-                            required
-                            value={dropoffForm.phone}
-                            onChange={(e) => setDropoffForm((p) => ({ ...p, phone: e.target.value }))}
-                            placeholder="Receiver Phone"
-                            className="customer-input rounded-xl px-3 py-2 text-xs"
-                          />
-                          <input
-                            required
-                            value={dropoffForm.addressLine}
-                            onChange={(e) => setDropoffForm((p) => ({ ...p, addressLine: e.target.value }))}
-                            placeholder="Full Delivery Address"
-                            className="customer-input sm:col-span-2 rounded-xl px-3 py-2 text-xs"
-                          />
-                          <input
-                            required
-                            value={dropoffForm.city}
-                            onChange={(e) => setDropoffForm((p) => ({ ...p, city: e.target.value }))}
-                            placeholder="City"
-                            className="customer-input rounded-xl px-3 py-2 text-xs"
-                          />
-                          <input
-                            required
-                            value={dropoffForm.pincode}
-                            onChange={(e) => setDropoffForm((p) => ({ ...p, pincode: e.target.value }))}
-                            placeholder="6-digit PIN Code"
-                            className="customer-input rounded-xl px-3 py-2 text-xs"
-                          />
-                        </div>
+                        <>
+                          {/* Mandatory Delivery Vehicle Selection Interface */}
+                          <div className="space-y-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-soft)]/50 p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="flex items-center gap-1.5 text-xs font-bold text-[var(--color-text)]">
+                                  <Truck className="h-4 w-4 text-orange-600" />
+                                  Select Delivery Vehicle (Mandatory)
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
+                                  Choose an eligible delivery vehicle below before confirming your request to the seller.
+                                </p>
+                              </div>
+                              {selectedVehicleType ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-700">
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  {selectedSellerVehicleObj?.name || selectedVehicleType.replace(/_/g, ' ')} Selected
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-800">
+                                  Selection Required
+                                </span>
+                              )}
+                            </div>
+
+                            {vehicleValidationError && (
+                              <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                                <AlertTriangle className="h-4 w-4 shrink-0" />
+                                <span>{vehicleValidationError}</span>
+                              </div>
+                            )}
+
+                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                              {primaryVehiclesList.map((v) => {
+                                const fit = evaluateVehicleForSellerDelivery(v, selectedListingDetail, activeOrder);
+                                const isSelected = selectedVehicleType === v.type;
+                                return (
+                                  <button
+                                    key={v.type}
+                                    type="button"
+                                    disabled={!fit.eligible}
+                                    onClick={() => handleSelectVehicle(v.type)}
+                                    className={`flex flex-col justify-between rounded-2xl border p-3.5 text-left transition ${
+                                      !fit.eligible
+                                        ? 'cursor-not-allowed border-slate-200 bg-slate-50/70 opacity-65'
+                                        : isSelected
+                                          ? 'border-orange-600 bg-orange-50/90 ring-2 ring-orange-500/30 shadow-sm'
+                                          : 'border-[var(--color-border)] bg-white hover:border-orange-400'
+                                    }`}
+                                  >
+                                    <div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-extrabold text-[var(--color-text)]">
+                                          {v.name}
+                                        </span>
+                                        {isSelected ? (
+                                          <span className="inline-flex items-center gap-1 rounded-full bg-orange-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                            <CheckCircle2 className="h-3 w-3" /> Selected
+                                          </span>
+                                        ) : fit.eligible ? (
+                                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                            Available
+                                          </span>
+                                        ) : (
+                                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                                            Restricted
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <img
+                                        src={v.imageUrl || VEHICLE_FALLBACK_IMG[v.type]}
+                                        alt={v.name}
+                                        className="my-2 h-16 w-full rounded-xl bg-white object-contain p-1"
+                                      />
+
+                                      <p className="text-[11px] text-[var(--color-text-muted)]">
+                                        {v.tagline || v.description}
+                                      </p>
+                                      <p className="mt-1.5 text-[11px] font-semibold text-slate-700">
+                                        Max: {v.maxWeightKg} kg · {v.maxDimensionsCm.length}×{v.maxDimensionsCm.width}×
+                                        {v.maxDimensionsCm.height} cm
+                                      </p>
+                                      {!fit.eligible && fit.reason && (
+                                        <p className="mt-1.5 rounded-lg bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700">
+                                          {fit.reason}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {selectedSellerVehicleObj ? (
+                              <div className="rounded-xl border border-orange-200 bg-white px-3.5 py-2.5 text-xs">
+                                <p className="font-bold text-slate-900">
+                                  Selected Vehicle Details:{' '}
+                                  <span className="text-orange-700">
+                                    {selectedSellerVehicleObj.name} ({selectedSellerVehicleObj.type.replace(/_/g, ' ')})
+                                  </span>
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-slate-600">
+                                  {selectedSellerVehicleObj.description} · Max Load: {selectedSellerVehicleObj.maxWeightKg} kg
+                                  ({selectedSellerVehicleObj.maxDimensionsCm.length}×
+                                  {selectedSellerVehicleObj.maxDimensionsCm.width}×
+                                  {selectedSellerVehicleObj.maxDimensionsCm.height} cm)
+                                </p>
+                              </div>
+                            ) : (
+                              <p className="text-[11px] font-semibold text-amber-800">
+                                Select a delivery vehicle above before submitting your delivery request.
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <input
+                              required
+                              value={dropoffForm.fullName}
+                              onChange={(e) => setDropoffForm((p) => ({ ...p, fullName: e.target.value }))}
+                              placeholder="Receiver Full Name"
+                              className="customer-input rounded-xl px-3 py-2 text-xs"
+                            />
+                            <input
+                              required
+                              value={dropoffForm.phone}
+                              onChange={(e) => setDropoffForm((p) => ({ ...p, phone: e.target.value }))}
+                              placeholder="Receiver Phone"
+                              className="customer-input rounded-xl px-3 py-2 text-xs"
+                            />
+                            <input
+                              required
+                              value={dropoffForm.addressLine}
+                              onChange={(e) => setDropoffForm((p) => ({ ...p, addressLine: e.target.value }))}
+                              placeholder="Full Delivery Address"
+                              className="customer-input sm:col-span-2 rounded-xl px-3 py-2 text-xs"
+                            />
+                            <input
+                              required
+                              value={dropoffForm.city}
+                              onChange={(e) => setDropoffForm((p) => ({ ...p, city: e.target.value }))}
+                              placeholder="City"
+                              className="customer-input rounded-xl px-3 py-2 text-xs"
+                            />
+                            <input
+                              required
+                              value={dropoffForm.pincode}
+                              onChange={(e) => setDropoffForm((p) => ({ ...p, pincode: e.target.value }))}
+                              placeholder="6-digit PIN Code"
+                              className="customer-input rounded-xl px-3 py-2 text-xs"
+                            />
+                          </div>
+                        </>
                       )}
 
                       {selectedMethod === 'SELF_PICKUP' && (
@@ -1714,10 +2050,14 @@ export function CustomerDeliveryPage() {
 
                       <button
                         type="submit"
-                        disabled={savingMethod}
-                        className="customer-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold disabled:opacity-60"
+                        disabled={savingMethod || (selectedMethod === 'SELLER_DELIVERY' && !selectedVehicleType)}
+                        className="customer-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        {savingMethod ? 'Submitting Request...' : 'Send Delivery Request to Seller'}
+                        {savingMethod
+                          ? 'Submitting Request...'
+                          : selectedMethod === 'SELLER_DELIVERY'
+                            ? 'Confirm Delivery Request'
+                            : 'Send Delivery Request to Seller'}
                       </button>
                     </form>
 
@@ -1728,6 +2068,20 @@ export function CustomerDeliveryPage() {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-bold text-[var(--color-text)]">
                               Request Status: {activeOrderDeliveryRequest.deliveryStatus.replace(/_/g, ' ')}
+                              {(activeOrderDeliveryRequest.vehicleCategory ||
+                                activeOrderDeliveryRequest.preferredVehicle ||
+                                activeOrderDeliveryRequest.vehicleType) && (
+                                <span className="ml-2 rounded-full bg-orange-100 px-2.5 py-0.5 text-[11px] font-bold text-orange-800">
+                                  Vehicle:{' '}
+                                  {activeOrderDeliveryRequest.vehicleDetails?.name ||
+                                    (
+                                      activeOrderDeliveryRequest.vehicleCategory ||
+                                      activeOrderDeliveryRequest.preferredVehicle ||
+                                      activeOrderDeliveryRequest.vehicleType ||
+                                      ''
+                                    ).replace(/_/g, ' ')}
+                                </span>
+                              )}
                             </span>
                             {activeOrderDeliveryRequest.pickupOtp && (
                               <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1 font-mono font-black text-emerald-700">
@@ -2135,7 +2489,7 @@ export function CustomerDeliveryPage() {
                   )}
 
                 {/* Seller Review / Manual Assignment Wait Notice */}
-                {['DELIVERY_REQUESTED', 'SELLER_ACCEPTED', 'ASSIGNMENT_REJECTED', 'PENDING_ASSIGNMENT'].includes(
+                {['DELIVERY_REQUESTED', 'SELLER_ACCEPTED', 'ASSIGNMENT_REJECTED', 'PENDING_ASSIGNMENT', 'DELIVERY_BOY_ASSIGNED', 'RIDER_ASSIGNED'].includes(
                   current.status
                 ) && (
                   <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-black">
@@ -2144,9 +2498,11 @@ export function CustomerDeliveryPage() {
                       <p className="font-bold">
                         {current.status === 'DELIVERY_REQUESTED'
                           ? 'Sent to Seller for Review'
-                          : current.status === 'ASSIGNMENT_REJECTED'
-                            ? 'Seller Reassigning Another Verified Delivery Boy'
-                            : 'Seller Selecting Verified Delivery Boy'}
+                          : ['DELIVERY_BOY_ASSIGNED', 'RIDER_ASSIGNED'].includes(current.status)
+                            ? 'Delivery Boy Assigned — Waiting for Acceptance'
+                            : current.status === 'ASSIGNMENT_REJECTED'
+                              ? 'Seller Reassigning Another Verified Delivery Boy'
+                              : 'Seller Selecting Verified Delivery Boy'}
                       </p>
                       <p className="mt-0.5">
                         Your preferred vehicle ({current.vehicleType.replace(/_/g, ' ')}) is locked. The seller reviews your request and manually assigns a verified Delivery Boy.
@@ -2259,11 +2615,33 @@ export function CustomerDeliveryPage() {
                   </div>
 
                   <div className="rounded-2xl border border-[var(--color-border)] p-4 text-xs">
-                    <p className="mb-2 font-bold text-[var(--color-text)]">Status Timeline</p>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-[var(--color-text)]">Status Timeline</p>
+                      <div className="flex flex-wrap gap-2 text-[11px] text-[var(--color-text-muted)]">
+                        {current.pickedUpAt && (
+                          <span>Picked up: {new Date(current.pickedUpAt).toLocaleString('en-IN')}</span>
+                        )}
+                        {current.deliveredAt && (
+                          <span className="font-semibold text-emerald-700">
+                            Delivered: {new Date(current.deliveredAt).toLocaleString('en-IN')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                     <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
                       {(current.statusHistory || []).slice().reverse().map((h, idx) => (
                         <div key={idx} className="border-l-2 border-orange-300 pl-2.5">
-                          <p className="font-semibold text-[var(--color-text)]">{h.status.replace(/_/g, ' ')}</p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-semibold text-[var(--color-text)]">{h.status.replace(/_/g, ' ')}</p>
+                            {h.createdAt && (
+                              <span className="text-[10px] text-[var(--color-text-muted)]">
+                                {new Date(h.createdAt).toLocaleTimeString('en-IN', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-[var(--color-text-muted)]">{h.note}</p>
                         </div>
                       ))}

@@ -1958,6 +1958,7 @@ describe('Delivery Endpoints Auth & Ownership Verification', () => {
       .send({
         orderId: reqOrderId,
         deliveryMethod: 'SELLER_DELIVERY',
+        vehicleType: 'E_RICKSHAW',
         deliveryAddress: {
           fullName: 'Buyer Alpha',
           phone: '9826100001',
@@ -1968,6 +1969,8 @@ describe('Delivery Endpoints Auth & Ownership Verification', () => {
         },
       });
     assert.equal(drRes.status, 201);
+    assert.equal(drRes.body.data.deliveryRequest.vehicleCategory, 'E_RICKSHAW');
+    assert.equal(drRes.body.data.deliveryRequest.vehicleType, 'E_RICKSHAW');
 
     const [aBookings, aRequests, bBookings, bRequests] = await Promise.all([
       request(app).get('/api/delivery/my-bookings').set('Authorization', `Bearer ${buyerA.token}`),

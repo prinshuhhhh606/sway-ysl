@@ -10,26 +10,19 @@ import { clearRefreshCookie, setRefreshCookie } from '../utils/cookies.js';
 // @access  Public
 // Ye function auth controller ke 'register' operation se related hai — naya unified user account (default BUYER role) banata hai, refresh cookie set karta hai aur JWT access token bhejta hai.
 
-export const register = asyncHandler(async (req, res) => {
-  const {
-    name,
-    email,
-    phone,
-    password,
-    confirmPassword,
-  } = req.body;
 
-  // Required field validation
-  if (!name || !email || !password) {
+export const register = asyncHandler(async (req, res) => {
+  const { name, email, phone, password, confirmPassword, location } = req.body || {};
+
+  if (!name?.trim() || !email?.trim() || !password) {
     return res.status(400).json({
       success: false,
       statusCode: 400,
-      message: 'Name, email and password are required',
+      message: 'Name, email, and password are required',
     });
   }
 
-  // Password confirmation
-  if (confirmPassword && password !== confirmPassword) {
+  if (confirmPassword !== undefined && password !== confirmPassword) {
     return res.status(400).json({
       success: false,
       statusCode: 400,
@@ -37,18 +30,16 @@ export const register = asyncHandler(async (req, res) => {
     });
   }
 
-  // Register user through service
   const result = await authService.registerUser({
     name: name.trim(),
     email: email.trim().toLowerCase(),
-    phone: phone?.trim(),
+    phone: phone?.trim() || undefined,
     password,
+    location: location || {},
   });
 
-  // Set secure refresh token cookie
   setRefreshCookie(res, result.refreshToken);
 
-  // Send successful response
   return res.status(201).json(
     new ApiResponse(
       201,
@@ -60,6 +51,7 @@ export const register = asyncHandler(async (req, res) => {
     )
   );
 });
+
 
 
 // @desc    Authenticate Existing User (Buyer / Seller / Admin / Super Admin)

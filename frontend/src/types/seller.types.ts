@@ -736,6 +736,8 @@ export type DeliveryVehicleType =
   | 'BICYCLE'
   | 'BIKE'
   | 'SCOOTER'
+  | 'CAR'
+  | 'PICKUP'
   | 'E_RICKSHAW'
   | 'MINI_TRUCK'
   | 'TWO_WHEELER'
@@ -1003,6 +1005,9 @@ export interface DeliveryBookingItem {
   deliveryOtp?: string;
   riderEarning?: number;
   platformDeliveryFee?: number;
+  pickedUpAt?: string | null;
+  deliveredAt?: string | null;
+  deliveryRequestId?: string | null;
   liveLocation?: {
     lat?: number | null;
     lng?: number | null;
@@ -1016,6 +1021,25 @@ export interface DeliveryBookingItem {
   proofNote?: string;
   statusHistory: Array<{ status: string; note: string; actorRole?: string; createdAt: string }>;
   createdAt: string;
+}
+
+export interface RejectedAssignmentItem {
+  _id: string;
+  deliveryId?: string | null;
+  bookingNumber: string;
+  orderNumber?: string;
+  listingTitle: string;
+  sellerName: string;
+  buyerName: string;
+  pickupCity?: string;
+  pickupAddress?: string;
+  dropoffCity?: string;
+  dropoffAddress?: string;
+  vehicleType: string;
+  registrationNumber?: string;
+  rejectionReason: string;
+  assignedAt?: string | null;
+  rejectedAt?: string | null;
 }
 
 export interface OrderItem {
@@ -1101,6 +1125,19 @@ export interface CheckoutSummaryData {
 }
 
 export type DeliveryRequestStatusType =
+  | 'DELIVERY_REQUESTED'
+  | 'SELLER_ACCEPTED'
+  | 'SELLER_REJECTED'
+  | 'AWAITING_CUSTOMER_APPROVAL'
+  | 'DELIVERY_BOY_ASSIGNED'
+  | 'ASSIGNMENT_ACCEPTED'
+  | 'ASSIGNMENT_REJECTED'
+  | 'PICKUP_PENDING'
+  | 'PICKED_UP'
+  | 'OUT_FOR_DELIVERY'
+  | 'REACHED_CUSTOMER_LOCATION'
+  | 'DELIVERED'
+  | 'DELIVERY_FAILED'
   | 'REQUESTED'
   | 'PENDING_SELLER_CONFIRMATION'
   | 'PENDING_ASSIGNMENT'
@@ -1120,6 +1157,18 @@ export interface DeliveryRequestItem {
   deliveryMethod: DeliveryMethodType;
   deliverySpeed?: 'STANDARD' | 'EXPRESS';
   vehicleCategory?: DeliveryVehicleType | null;
+  preferredVehicle?: DeliveryVehicleType | null;
+  approvedVehicle?: DeliveryVehicleType | null;
+  vehicleType?: DeliveryVehicleType | null;
+  vehicleDetails?: {
+    type: DeliveryVehicleType;
+    name: string;
+    tagline?: string;
+    description?: string;
+    imageUrl?: string;
+    maxWeightKg?: number;
+    maxDimensionsCm?: { length: number; width: number; height: number };
+  } | null;
   pickupAddress?: { fullName?: string; phone?: string; addressLine?: string; city?: string; state?: string; postalCode?: string };
   deliveryAddress?: { fullName?: string; phone?: string; addressLine?: string; city?: string; state?: string; postalCode?: string };
   distanceKm?: number;
@@ -1132,7 +1181,7 @@ export interface DeliveryRequestItem {
   estimatedDeliveryAt?: string | null;
   deliveryStatus: DeliveryRequestStatusType;
   assignedDeliveryPartnerId?: DeliveryBoyItem | string | null;
-  deliveryBookingId?: string | null;
+  deliveryBookingId?: string | DeliveryBookingItem | null;
   pickupSchedule?: { preferredDate?: string; timeSlot?: string; notes?: string; confirmedAt?: string | null };
   mutualArrangement?: { meetingLocation?: string; proposedDate?: string; proposedTime?: string; lastProposedBy?: 'BUYER' | 'SELLER' | null; notes?: string; confirmedAt?: string | null };
   pickupOtp?: string;
