@@ -1839,3 +1839,164 @@ describe('SWAYYSL Complete Customer-Controlled Delivery Booking & Assignment Sys
     );
   });
 });
+
+
+describe('Delivery Endpoints Auth & Ownership Verification', () => {
+  it('enforces 401/403 panel & role security and strict buyer ownership isolation on my-bookings and delivery-requests/my', async () => {
+    const { sellerToken, listing } = await createApprovedSellerAndHeavyListing();
+    const { adminToken } = await setupAdminAndSuperAdmin();
+    const buyerA = await registerAndLoginUser({
+      name: 'Buyer Alpha',
+      email: 'alpha.buyer@swayysl.in',
+      phone: '+919826100001',
+    });
+    const buyerB = await registerAndLoginUser({
+      name: 'Buyer Beta',
+      email: 'beta.buyer@swayysl.in',
+      phone: '+919826100002',
+    });
+
+    // Unauthenticated callers must get 401 on both protected delivery list endpoints
+    const [unauthBookings, unauthRequests] = await Promise.all([
+      request(app).get('/api/delivery/my-bookings'),
+      request(app).get('/api/delivery-requests/my'),
+    ]);
+    assert.equal(unauthBookings.status, 401);
+    assert.equal(unauthRequests.status, 401);
+
+    // Seller panel mode and pure Admin role must get 403
+    const [sellerBookings, sellerRequests, adminBookings, adminRequests] = await Promise.all([
+      request(app).get('/api/delivery/my-bookings').set('Authorization', `Bearer ${sellerToken}`),
+      request(app).get('/api/delivery-requests/my').set('Authorization', `Bearer ${sellerToken}`),
+      request(app).get('/api/delivery/my-bookings').set('Authorization', `Bearer ${adminToken}`),
+      request(app).get('/api/delivery-requests/my').set('Authorization', `Bearer ${adminToken}`),
+    ]);
+    assert.equal(sellerBookings.status, 403);
+    assert.equal(sellerRequests.status, 403);
+    assert.equal(adminBookings.status, 403);
+    assert.equal(adminRequests.status, 403);
+
+    const listingForReq = await Listing.create({
+      sellerId: listing.sellerId,
+      title: 'Portable Induction Cooktop',
+      category: 'Home Appliances',
+      description: 'Compact 2000W induction stove for kitchen.',
+      condition: 'Good',
+      price: 2500,
+      negotiable: false,
+      checkoutEnabled: true,
+      shippingWeightKg: 4,
+      dimensions: { lengthCm: 35, widthCm: 28, heightCm: 8 },
+      supportedDeliveryMethods: ['SWAYYSL_DELIVERY', 'SELLER_DELIVERY'],
+      inventoryQuantity: 1,
+      location: {
+        state: 'Madhya Pradesh',
+        city: 'Indore',
+        area: 'Vijay Nagar',
+        pincode: '452010',
+        lat: 22.7533,
+        lng: 75.8937,
+      },
+      status: LISTING_STATUSES.ACTIVE,
+    });
+
+    const [ordBookRes, ordReqRes] = await Promise.all([
+      request(app)
+        .post(`/api/orders/listing/${listing._id}`)
+        .set('Authorization', `Bearer ${buyerA.token}`)
+        .send({ fullName: 'Buyer Alpha', line1: '42 Palasia', city: 'Indore', state: 'Madhya Pradesh', pincode: '452001', phone: '9826100001' }),
+      request(app)
+        .post(`/api/orders/listing/${listingForReq._id}`)
+        .set('Authorization', `Bearer ${buyerA.token}`)
+        .send({ fullName: 'Buyer Alpha', line1: '42 Palasia', city: 'Indore', state: 'Madhya Pradesh', pincode: '452001', phone: '9826100001' }),
+    ]);
+    assert.equal(ordBookRes.status, 201);
+    assert.equal(ordReqRes.status, 201);
+
+    const bookOrderId = ordBookRes.body.data.order._id;
+    const reqOrderId = ordReqRes.body.data.order._id;
+
+    const methodRes = await request(app)
+      .patch(`/api/orders/${bookOrderId}/delivery-method`)
+      .set('Authorization', `Bearer ${buyerA.token}`)
+      .send({
+        deliveryMethod: 'SWAYYSL_DELIVERY',
+        shippingAddress: {
+          fullName: 'Buyer Alpha',
+          line1: '42 Palasia',
+          city: 'Indore',
+          state: 'Madhya Pradesh',
+          pincode: '452001',
+          phone: '9826100001',
+        },
+      });
+    assert.equal(methodRes.status, 200);
+
+    const bookRes = await request(app)
+      .post('/api/delivery/book')
+      .set('Authorization', `Bearer ${buyerA.token}`)
+      .send({
+        orderId: bookOrderId,
+        vehicleType: 'MINI_PICKUP',
+        paymentMethod: 'COD_DELIVERY',
+        dropoff: {
+          fullName: 'Buyer Alpha',
+          phone: '9826100001',
+          addressLine: '42 Palasia',
+          city: 'Indore',
+          state: 'Madhya Pradesh',
+          pincode: '452001',
+          lat: 22.7196,
+          lng: 75.8577,
+        },
+      });
+    assert.equal(bookRes.status, 201);
+
+    const drRes = await request(app)
+      .post('/api/delivery-requests')
+      .set('Authorization', `Bearer ${buyerA.token}`)
+      .send({
+        orderId: reqOrderId,
+        deliveryMethod: 'SELLER_DELIVERY',
+        deliveryAddress: {
+          fullName: 'Buyer Alpha',
+          phone: '9826100001',
+          addressLine: '42 Palasia',
+          city: 'Indore',
+          state: 'Madhya Pradesh',
+          postalCode: '452001',
+        },
+      });
+    assert.equal(drRes.status, 201);
+
+    const [aBookings, aRequests, bBookings, bRequests] = await Promise.all([
+      request(app).get('/api/delivery/my-bookings').set('Authorization', `Bearer ${buyerA.token}`),
+      request(app).get('/api/delivery-requests/my').set('Authorization', `Bearer ${buyerA.token}`),
+      request(app).get('/api/delivery/my-bookings').set('Authorization', `Bearer ${buyerB.token}`),
+      request(app).get('/api/delivery-requests/my').set('Authorization', `Bearer ${buyerB.token}`),
+    ]);
+
+    assert.equal(aBookings.status, 200);
+    assert.equal(aBookings.body.data.deliveries.length, 1);
+    assert.equal(aBookings.body.data.deliveries[0]._id, bookRes.body.data.delivery._id);
+
+    assert.equal(aRequests.status, 200);
+    assert.equal(aRequests.body.data.deliveryRequests.length, 1);
+    assert.equal(aRequests.body.data.deliveryRequests[0]._id, drRes.body.data.deliveryRequest._id);
+
+    // Other authenticated buyer must only see their own records (empty)
+    assert.equal(bBookings.status, 200);
+    assert.equal(bBookings.body.data.deliveries.length, 0);
+    assert.equal(bRequests.status, 200);
+    assert.equal(bRequests.body.data.deliveryRequests.length, 0);
+
+    // Suspended buyer account receives 403
+    await User.updateOne({ _id: buyerA.user.id }, { $set: { isActive: false } });
+    const [suspendedBookings, suspendedRequests] = await Promise.all([
+      request(app).get('/api/delivery/my-bookings').set('Authorization', `Bearer ${buyerA.token}`),
+      request(app).get('/api/delivery-requests/my').set('Authorization', `Bearer ${buyerA.token}`),
+    ]);
+    assert.equal(suspendedBookings.status, 403);
+    assert.equal(suspendedRequests.status, 403);
+  });
+});

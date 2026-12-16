@@ -95,6 +95,8 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
   const [loadingTracking, setLoadingTracking] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [requestsError, setRequestsError] = useState('');
+  const [paymentsError, setPaymentsError] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [query, setQuery] = useState('');
 
@@ -113,15 +115,32 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
 
   const loadOrders = useCallback(async () => {
     setError('');
+    setRequestsError('');
+    setPaymentsError('');
     try {
-      const [ordRes, reqRes, payRes] = await Promise.all([
+      const [ordResult, reqResult, payResult] = await Promise.allSettled([
         sellerApi.getBuyerOrders(),
-        deliveryApi.getMyDeliveryRequests().catch(() => null),
-        sellerApi.getBuyerPayments().catch(() => null),
+        deliveryApi.getMyDeliveryRequests(),
+        sellerApi.getBuyerPayments(),
       ]);
-      setOrders(ordRes.data.data.orders || []);
-      if (reqRes?.data?.data?.deliveryRequests) setDeliveryRequests(reqRes.data.data.deliveryRequests);
-      if (payRes?.data?.data?.payments) setPayments(payRes.data.data.payments);
+
+      if (ordResult.status === 'fulfilled') {
+        setOrders(ordResult.value.data.data.orders || []);
+      } else {
+        setError(extractApiError(ordResult.reason, 'Unable to load your orders.'));
+      }
+
+      if (reqResult.status === 'fulfilled') {
+        setDeliveryRequests(reqResult.value.data.data.deliveryRequests || []);
+      } else {
+        setRequestsError(extractApiError(reqResult.reason, 'Unable to load delivery requests.'));
+      }
+
+      if (payResult.status === 'fulfilled') {
+        setPayments(payResult.value.data.data.payments || []);
+      } else {
+        setPaymentsError(extractApiError(payResult.reason, 'Unable to load payment history.'));
+      }
     } catch (err) {
       setError(extractApiError(err, 'Unable to load your orders.'));
     } finally {
@@ -366,17 +385,31 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
       )}
 
       {error && <ErrorRetryBanner message={error} onRetry={loadOrders} />}
+      {view === 'orders' && requestsError && requestsError !== error && panelTab !== 'PAYMENT_HISTORY' && (
+        <ErrorRetryBanner message={requestsError} onRetry={loadOrders} />
+      )}
+      {view === 'orders' && paymentsError && paymentsError !== error && panelTab === 'PAYMENT_HISTORY' && (
+        <ErrorRetryBanner message={paymentsError} onRetry={loadOrders} />
+      )}
 
       {view === 'orders' && panelTab === 'DELIVERY_REQUESTS' ? (
         <div className="space-y-3">
-          {deliveryRequests.length === 0 ? (
-            <EmptyStateCard
-              icon={Truck}
-              title="No delivery requests submitted yet"
-              subtitle="Select a delivery option from any order to submit a Seller Delivery, Self Pickup, Mutual Meetup, or SWAYYSL Delivery request."
-              actionLabel="Go to Delivery Hub"
-              actionTo="/buyer/delivery"
-            />
+          {loading ? (
+            Array.from({ length: 2 }).map((_, i) => (
+              <div key={i} className="customer-card p-5">
+                <SkeletonBlock theme="customer" className="h-20 w-full" />
+              </div>
+            ))
+          ) : deliveryRequests.length === 0 ? (
+            requestsError ? null : (
+              <EmptyStateCard
+                icon={Truck}
+                title="No delivery requests submitted yet"
+                subtitle="Select a delivery option from any order to submit a Seller Delivery, Self Pickup, Mutual Meetup, or SWAYYSL Delivery request."
+                actionLabel="Go to Delivery Hub"
+                actionTo="/buyer/delivery"
+              />
+            )
           ) : (
             deliveryRequests.map((req) => (
               <div key={req._id} className="customer-card p-5 text-xs space-y-2.5">
@@ -432,14 +465,22 @@ export function CustomerOrdersPage({ view = 'orders' }: { view?: 'orders' | 'inv
         </div>
       ) : view === 'orders' && panelTab === 'PAYMENT_HISTORY' ? (
         <div className="space-y-3">
-          {payments.length === 0 ? (
-            <EmptyStateCard
-              icon={CreditCard}
-              title="No payment attempts recorded yet"
-              subtitle="Completed, failed, and refunded Razorpay checkout transactions appear here."
-              actionLabel="Browse Marketplace"
-              actionTo="/"
-            />
+          {loading ? (
+            Array.from({ length: 2 }).map((_, i) => (
+              <div key={i} className="customer-card p-5">
+                <SkeletonBlock theme="customer" className="h-20 w-full" />
+              </div>
+            ))
+          ) : payments.length === 0 ? (
+            paymentsError ? null : (
+              <EmptyStateCard
+                icon={CreditCard}
+                title="No payment attempts recorded yet"
+                subtitle="Completed, failed, and refunded Razorpay checkout transactions appear here."
+                actionLabel="Browse Marketplace"
+                actionTo="/"
+              />
+            )
           ) : (
             payments.map((p) => (
               <div key={p._id} className="customer-card flex flex-wrap items-center justify-between gap-3 p-4 text-xs">

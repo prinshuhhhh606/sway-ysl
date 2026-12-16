@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { ApiError } from '../utils/ApiError.js';
-import { authenticate } from '../middleware/auth.middleware.js';
+import { authenticate, requireActiveAccount } from '../middleware/auth.middleware.js';
 import { authRateLimiter } from '../middleware/rateLimit.middleware.js';
 import { authorizeRoles, requireApprovedRider, requireApprovedSeller } from '../middleware/role.middleware.js';
+import { requireCustomerPanel } from '../middleware/panel.middleware.js';
 import { requireAdminPermission } from '../middleware/adminPermission.middleware.js';
 import { ADMIN_PERMISSIONS } from '../models/AdminRole.js';
 import { requireStaffPermission, resolveSellerTenant } from '../middleware/sellerTenant.middleware.js';
@@ -210,12 +211,12 @@ router.post(
 // @layer   Router Middleware
 // @access  Private (Authenticated User)
 // Ye middleware delivery ke sabhi quotation, booking, tracking aur rider endpoints ko authenticate karta hai.
-router.use(authenticate);
+router.use(authenticate, requireActiveAccount);
 
 router.post('/eligible-vehicles', validate(quoteSchema), deliveryController.getEligibleVehicles);
 router.post('/quote', validate(quoteSchema), deliveryController.quoteDelivery);
 router.post('/book', validate(bookDeliverySchema), deliveryController.bookDelivery);
-router.get('/my-bookings', deliveryController.getMyDeliveryBookings);
+router.get('/my-bookings', requireCustomerPanel, authorizeRoles(USER_ROLES.BUYER), deliveryController.getMyDeliveryBookings);
 
 router.get(
   '/seller/orders',

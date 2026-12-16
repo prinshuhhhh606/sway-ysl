@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -248,23 +248,54 @@ export function CustomerDeliveryPage() {
   const cancelReason = 'Buyer cancelled delivery before pickup';
   const [cancelling, setCancelling] = useState(false);
 
+  const selectedBookingIdRef = useRef(selectedBookingId);
+  selectedBookingIdRef.current = selectedBookingId;
+  const selectedOrderIdRef = useRef(selectedOrderId);
+  selectedOrderIdRef.current = selectedOrderId;
+
   const loadAll = useCallback(async () => {
     setError('');
     try {
-      const [ordersRes, bookingsRes, cfgRes, reqRes] = await Promise.all([
+      const [ordersResult, bookingsResult, cfgResult, reqResult] = await Promise.allSettled([
         sellerApi.getBuyerOrders(),
         deliveryApi.getMyBookings(),
         deliveryApi.getVehiclesAndConfig(),
-        deliveryApi.getMyDeliveryRequests().catch(() => null),
+        deliveryApi.getMyDeliveryRequests(),
       ]);
-      const fetchedOrders = ordersRes.data.data.orders || [];
-      const fetchedBookings = bookingsRes.data.data.deliveries || [];
-      setOrders(fetchedOrders);
-      setBookings(fetchedBookings);
-      setVehicles(cfgRes.data.data.vehicles || []);
-      setPricingConfig(cfgRes.data.data.pricingConfig || null);
-      if (reqRes?.data?.data?.deliveryRequests) {
-        setDeliveryRequests(reqRes.data.data.deliveryRequests);
+
+      const partialErrors: string[] = [];
+      let fetchedOrders: OrderItem[] = [];
+      let fetchedBookings: DeliveryBookingItem[] = [];
+
+      if (ordersResult.status === 'fulfilled') {
+        fetchedOrders = ordersResult.value.data.data.orders || [];
+        setOrders(fetchedOrders);
+      } else {
+        partialErrors.push(extractApiError(ordersResult.reason, 'Could not load your orders.'));
+      }
+
+      if (bookingsResult.status === 'fulfilled') {
+        fetchedBookings = bookingsResult.value.data.data.deliveries || [];
+        setBookings(fetchedBookings);
+      } else {
+        partialErrors.push(extractApiError(bookingsResult.reason, 'Could not load your delivery bookings.'));
+      }
+
+      if (cfgResult.status === 'fulfilled') {
+        setVehicles(cfgResult.value.data.data.vehicles || []);
+        setPricingConfig(cfgResult.value.data.data.pricingConfig || null);
+      } else {
+        partialErrors.push(extractApiError(cfgResult.reason, 'Could not load delivery vehicle options.'));
+      }
+
+      if (reqResult.status === 'fulfilled') {
+        setDeliveryRequests(reqResult.value.data.data.deliveryRequests || []);
+      } else {
+        partialErrors.push(extractApiError(reqResult.reason, 'Could not load delivery requests.'));
+      }
+
+      if (partialErrors.length > 0) {
+        setError(Array.from(new Set(partialErrors)).join(' · '));
       }
 
       if (paramBookingId && fetchedBookings.some((b) => b._id === paramBookingId)) {
@@ -273,12 +304,12 @@ export function CustomerDeliveryPage() {
       } else if (paramOrderId) {
         setSelectedOrderId(paramOrderId);
         setActiveTab('BOOK');
-      } else if (fetchedBookings.length > 0 && !selectedBookingId) {
+      } else if (fetchedBookings.length > 0 && !selectedBookingIdRef.current) {
         const firstActive =
           fetchedBookings.find((b) => !['DELIVERED', 'CANCELLED', 'REFUNDED', 'FAILED'].includes(b.status)) ||
           fetchedBookings[0];
         setSelectedBookingId(firstActive._id);
-      } else if (!selectedOrderId) {
+      } else if (!selectedOrderIdRef.current) {
         const awaiting = fetchedOrders.find(
           (o) =>
             o.status === 'AWAITING_DELIVERY_SELECTION' ||
@@ -296,7 +327,7 @@ export function CustomerDeliveryPage() {
     } finally {
       setLoading(false);
     }
-  }, [paramBookingId, paramOrderId, selectedBookingId, selectedOrderId]);
+  }, [paramBookingId, paramOrderId]);
 
   useEffect(() => {
     loadAll();
