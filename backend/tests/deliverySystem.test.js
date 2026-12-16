@@ -1813,5 +1813,29 @@ describe('SWAYYSL Complete Customer-Controlled Delivery Booking & Assignment Sys
       .send({ reason: 'Item temporarily out for local exhibition pickup' });
     assert.equal(rejectValidRes.status, 200);
     assert.equal(rejectValidRes.body.data.delivery.status, DELIVERY_STATUSES.SELLER_REJECTED);
+
+    // Buyer delivery & delivery-request list endpoints and API catalog registration must never return 404
+    const [myBookingsRes, myReqRes, catalogRes] = await Promise.all([
+      request(app).get('/api/delivery/my-bookings').set('Authorization', `Bearer ${b1.token}`),
+      request(app).get('/api/delivery-requests/my').set('Authorization', `Bearer ${b1.token}`),
+      request(app).get('/api/catalog'),
+    ]);
+    assert.equal(myBookingsRes.status, 200);
+    assert.ok(Array.isArray(myBookingsRes.body.data.deliveries));
+    assert.ok(myBookingsRes.body.data.deliveries.length >= 1);
+
+    assert.equal(myReqRes.status, 200);
+    assert.ok(Array.isArray(myReqRes.body.data.deliveryRequests));
+
+    assert.equal(catalogRes.status, 200);
+    const catalogMods = catalogRes.body.modules || [];
+    assert.equal(
+      catalogMods.find((m) => m.prefix === '/api/delivery')?.module,
+      'delivery.routes.js'
+    );
+    assert.equal(
+      catalogMods.find((m) => m.prefix === '/api/delivery-requests')?.module,
+      'deliveryRequest.routes.js'
+    );
   });
 });

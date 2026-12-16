@@ -533,8 +533,8 @@ const SWAYYSL_BACKEND_API_CATALOG_ENTRIES = Object.freeze([
     ],
   },
   {
-    name: 'Delivery Booking, Dispatch & Rider Panel',
     prefix: '/delivery',
+    module: 'delivery.routes.js',
     router: deliveryRoutes,
     endpoints: [
       'GET /api/delivery/vehicles',
