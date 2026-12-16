@@ -573,4 +573,101 @@ describe('Module 1 — Unified Auth, 4-Panel RBAC & Super Admin Governance', () 
     assert.equal(adminRefresh.status, 200);
     assert.equal(adminRefresh.body.data.user.activeRole, 'ADMIN');
   });
+
+  it('validates JWT_SECRET, JWT_REFRESH_SECRET, aliases, entropy strength & production MONGO_URI without leaking secrets', async () => {
+    const crypto = await import('node:crypto');
+    const { validateAndBuildEnv } = await import('../src/config/env.js');
+
+    const strongAccess = crypto.randomBytes(32).toString('hex');
+    const strongRefresh = crypto.randomBytes(32).toString('base64');
+    const validProdEnv = {
+      NODE_ENV: 'production',
+      MONGO_URI: 'mongodb+srv://appuser:apppass@cluster0.mongodb.net/swayysldb',
+      JWT_SECRET: `  ${strongAccess}  `,
+      JWT_REFRESH_SECRET: strongRefresh,
+      JWT_EXPIRES_IN: '15m',
+      JWT_REFRESH_EXPIRES_IN: '7d',
+    };
+
+    const parsed = validateAndBuildEnv(validProdEnv);
+    assert.equal(parsed.jwtSecret, strongAccess);
+    assert.equal(parsed.jwtRefreshSecret, strongRefresh);
+    assert.equal(parsed.jwtExpiresIn, '15m');
+    assert.equal(parsed.jwtRefreshExpiresIn, '7d');
+
+    // Missing JWT_SECRET must fail safely and never include secret values
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, JWT_SECRET: '' }),
+      /Missing required environment variable: JWT_SECRET/
+    );
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, JWT_REFRESH_SECRET: undefined }),
+      /Missing required environment variable: JWT_REFRESH_SECRET/
+    );
+
+    // Reject placeholders, short secrets, low diversity, and identical production secrets without echoing secret text
+    const badPlaceholder = 'replace_with_strong_random_secret_min_32_chars';
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, JWT_SECRET: badPlaceholder }),
+      (err) => /Insecure placeholder/.test(err.message) && !err.message.includes(badPlaceholder)
+    );
+
+    const shortSecret = 'short_key_12345';
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, JWT_SECRET: shortSecret }),
+      (err) => /at least 32 characters/.test(err.message) && !err.message.includes(shortSecret)
+    );
+
+    const repeatedSecret = 'z'.repeat(48);
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, JWT_SECRET: repeatedSecret }),
+      (err) => /character diversity/.test(err.message) && !err.message.includes(repeatedSecret)
+    );
+
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, JWT_REFRESH_SECRET: strongAccess }),
+      /must be different secrets in production/
+    );
+
+    // Compatible alias support (JWT_ACCESS_SECRET, ACCESS_TOKEN_EXPIRES, REFRESH_TOKEN_EXPIRES)
+    const viaAliases = validateAndBuildEnv({
+      NODE_ENV: 'production',
+      MONGO_URI: validProdEnv.MONGO_URI,
+      JWT_ACCESS_SECRET: strongAccess,
+      JWT_REFRESH_SECRET: strongRefresh,
+      ACCESS_TOKEN_EXPIRES: '30m',
+      REFRESH_TOKEN_EXPIRES: '14d',
+    });
+    assert.equal(viaAliases.jwtSecret, strongAccess);
+    assert.equal(viaAliases.jwtExpiresIn, '30m');
+    assert.equal(viaAliases.jwtRefreshExpiresIn, '14d');
+
+    // Conflicting canonical vs alias secret must fail without leaking either value
+    assert.throws(
+      () =>
+        validateAndBuildEnv({
+          ...validProdEnv,
+          JWT_ACCESS_SECRET: crypto.randomBytes(32).toString('hex'),
+        }),
+      (err) => /Conflicting environment variables/.test(err.message) && !err.message.includes(strongAccess)
+    );
+
+    // Production MONGO_URI checks & invalid duration checks
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, MONGO_URI: '' }),
+      /Missing required environment variable: MONGO_URI/
+    );
+    assert.throws(
+      () =>
+        validateAndBuildEnv({
+          ...validProdEnv,
+          MONGO_URI: 'mongodb+srv://<db_user>:<db_password>@<cluster>.mongodb.net/swayysldb',
+        }),
+      /Invalid or placeholder environment variable: MONGO_URI/
+    );
+    assert.throws(
+      () => validateAndBuildEnv({ ...validProdEnv, JWT_EXPIRES_IN: 'forever' }),
+      /Invalid duration format for environment variable: JWT_EXPIRES_IN/
+    );
+  });
 });

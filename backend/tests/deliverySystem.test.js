@@ -1938,7 +1938,7 @@ describe('Delivery Endpoints Auth & Ownership Verification', () => {
       .send({
         orderId: bookOrderId,
         vehicleType: 'MINI_PICKUP',
-        paymentMethod: 'COD_DELIVERY',
+        paymentMethod: 'RAZORPAY',
         dropoff: {
           fullName: 'Buyer Alpha',
           phone: '9826100001',
