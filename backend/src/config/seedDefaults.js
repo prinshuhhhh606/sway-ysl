@@ -260,7 +260,7 @@ export const DEFAULT_DELIVERY_VEHICLES = [
     tagline: 'Protected cabin transport for electronics, boxes & fragile items',
     description:
       'Enclosed 4-wheeler delivery ideal for laptops, desktops, boxed appliances, musical instruments, and rain-safe city transport.',
-    image: '/vehicles/car-delivery.svg',
+    imageUrl: '/images/vehicles/car.svg',
     isPrimaryVehicle: true,
     suitableFor: ['Electronics', 'Laptops', 'Fragile boxes', 'Audio gear', 'Medium parcels'],
     sampleItems: ['Monitor & PC Tower', 'Microwave Oven', 'Boxed Printer'],
@@ -282,7 +282,7 @@ export const DEFAULT_DELIVERY_VEHICLES = [
     tagline: 'Open-bed utility pickup for home appliances & bulky goods',
     description:
       'Heavy-duty utility pickup truck built for washing machines, refrigerators, wardrobes, scooters, and bulk marketplace orders.',
-    image: '/vehicles/pickup-loader.svg',
+    imageUrl: '/images/vehicles/mini-pickup.svg',
     isPrimaryVehicle: true,
     suitableFor: ['Appliances', 'Washing Machines', 'Refrigerators', 'Medium Furniture'],
     sampleItems: ['Double-Door Fridge', 'Workstation Desk', 'Sofa Loveseat'],

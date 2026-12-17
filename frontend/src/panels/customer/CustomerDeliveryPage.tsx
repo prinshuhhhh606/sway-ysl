@@ -145,10 +145,10 @@ function resolveLifecycleStepIndex(status: string): number {
 }
 
 const VEHICLE_FALLBACK_IMG: Record<DeliveryVehicleType, string> = {
-  BICYCLE: '/images/vehicles/two-wheeler.svg',
+  BICYCLE: '/images/vehicles/bicycle.svg',
   BIKE: '/images/vehicles/two-wheeler.svg',
-  SCOOTER: '/images/vehicles/two-wheeler.svg',
-  CAR: '/images/vehicles/three-wheeler.svg',
+  SCOOTER: '/images/vehicles/scooter.svg',
+  CAR: '/images/vehicles/car.svg',
   PICKUP: '/images/vehicles/mini-pickup.svg',
   E_RICKSHAW: '/images/vehicles/three-wheeler.svg',
   MINI_TRUCK: '/images/vehicles/mini-pickup.svg',

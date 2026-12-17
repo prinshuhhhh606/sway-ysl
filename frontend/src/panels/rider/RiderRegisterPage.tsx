@@ -18,7 +18,7 @@ const DEFAULT_FLEET_CARDS: Array<{
     type: 'BICYCLE',
     name: 'Bicycle',
     maxWeightKg: 5,
-    img: '/images/vehicles/two-wheeler.svg',
+    img: '/images/vehicles/bicycle.svg',
     desc: 'Nearby lightweight parcels',
   },
   {
@@ -32,14 +32,14 @@ const DEFAULT_FLEET_CARDS: Array<{
     type: 'SCOOTER',
     name: 'Scooter',
     maxWeightKg: 28,
-    img: '/images/vehicles/two-wheeler.svg',
+    img: '/images/vehicles/scooter.svg',
     desc: 'Small and medium items',
   },
   {
     type: 'CAR',
     name: 'Car / Hatchback',
     maxWeightKg: 120,
-    img: '/images/vehicles/three-wheeler.svg',
+    img: '/images/vehicles/car.svg',
     desc: 'Electronics, boxes & fragile items',
   },
   {
